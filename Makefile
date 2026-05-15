@@ -18,12 +18,12 @@ SHARED_LIB := $(BUILD_DIR)/$(LIB_NAME).so
 ALIAS_STATIC_LIB := $(BUILD_ROOT)/$(LIB_NAME).a
 ALIAS_SHARED_LIB := $(BUILD_ROOT)/$(LIB_NAME).so
 
-SRC := src/errcode.c src/alloc.c src/log.c src/checksum.c
+SRC := src/errcode.c src/alloc.c src/log.c src/checksum.c src/packet.c src/packet_v2.c
 OBJ := $(SRC:src/%.c=$(OBJ_DIR)/%.o)
 DEP := $(OBJ:.o=.d)
 
 TEST_SUPPORT := tests/test_main.c tests/fixtures/alloc_tracker.c
-TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c
+TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c tests/test_packet_v2.c
 TEST_HDR := tests/test_main.h tests/fixtures/alloc_tracker.h tests/fixtures/ospf_packets.h
 TEST_BIN := $(TEST_SRC:tests/%.c=$(TEST_DIR)/%)
 
@@ -70,6 +70,7 @@ headers:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/types.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/alloc.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/log.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/packet.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/libospf.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only src/internal.h
 

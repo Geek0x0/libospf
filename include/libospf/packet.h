@@ -1,0 +1,71 @@
+#ifndef LIBOSPF_PACKET_H
+#define LIBOSPF_PACKET_H
+
+#include <libospf/types.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum libospf_packet_type {
+    LIBOSPF_PACKET_HELLO = 1,
+    LIBOSPF_PACKET_DB_DESC = 2,
+    LIBOSPF_PACKET_LS_REQ = 3,
+    LIBOSPF_PACKET_LS_UPDATE = 4,
+    LIBOSPF_PACKET_LS_ACK = 5,
+    LIBOSPF_PACKET_UNKNOWN = 255
+} libospf_packet_type_t;
+
+typedef enum libospf_auth_type {
+    LIBOSPF_AUTH_NONE = 0,
+    LIBOSPF_AUTH_SIMPLE = 1,
+    LIBOSPF_AUTH_CRYPTO = 2
+} libospf_auth_type_t;
+
+typedef struct libospf_packet_header {
+    libospf_version_t version;
+    libospf_packet_type_t type;
+    uint16_t length;
+    uint32_t router_id;
+    uint32_t area_id;
+    uint16_t checksum;
+    uint16_t auth_type;
+    uint8_t auth_data[8];
+    uint8_t instance_id;
+    uint8_t reserved;
+} libospf_packet_header_t;
+
+typedef struct libospf_hello_body {
+    uint32_t network_mask;
+    uint16_t hello_interval;
+    uint8_t options;
+    uint8_t priority;
+    uint32_t dead_interval;
+    uint32_t designated_router;
+    uint32_t backup_designated_router;
+    uint32_t interface_id;
+    uint32_t neighbor_count;
+    uint32_t *neighbors;
+} libospf_hello_body_t;
+
+typedef struct libospf_packet {
+    libospf_version_t version;
+    libospf_packet_type_t type;
+    libospf_packet_header_t header;
+    union {
+        libospf_hello_body_t hello;
+    } body;
+    uint8_t *raw_body;
+    size_t raw_body_len;
+    uint8_t raw_type;
+} libospf_packet_t;
+
+LIBOSPF_API void libospf_packet_init(libospf_packet_t *pkt);
+LIBOSPF_API void libospf_packet_destroy(libospf_packet_t *pkt);
+LIBOSPF_API libospf_err_t
+libospf_packet_parse(libospf_packet_t *pkt, libospf_version_t version,
+                     const uint8_t *buf, size_t len, size_t *consumed);
+LIBOSPF_API libospf_err_t
+libospf_packet_write(const libospf_packet_t *pkt, uint8_t *buf, size_t buf_len,
+                     size_t *written);
+
+#endif

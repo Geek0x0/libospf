@@ -1,0 +1,68 @@
+#include <libospf/alloc.h>
+#include <libospf/packet.h>
+
+#include <string.h>
+
+libospf_err_t ospf_packet_parse_v2(libospf_packet_t *pkt, const uint8_t *buf,
+                                   size_t len, size_t *consumed);
+libospf_err_t ospf_packet_write_v2(const libospf_packet_t *pkt, uint8_t *buf,
+                                   size_t buf_len, size_t *written);
+
+void libospf_packet_init(libospf_packet_t *pkt)
+{
+    if (pkt == NULL)
+        return;
+
+    memset(pkt, 0, sizeof(*pkt));
+    pkt->type = LIBOSPF_PACKET_UNKNOWN;
+    pkt->header.type = LIBOSPF_PACKET_UNKNOWN;
+}
+
+void libospf_packet_destroy(libospf_packet_t *pkt)
+{
+    if (pkt == NULL)
+        return;
+
+    libospf_free(pkt->body.hello.neighbors);
+    libospf_free(pkt->raw_body);
+    libospf_packet_init(pkt);
+}
+
+libospf_err_t libospf_packet_parse(libospf_packet_t *pkt,
+                                   libospf_version_t version,
+                                   const uint8_t *buf, size_t len,
+                                   size_t *consumed)
+{
+    if (pkt == NULL || buf == NULL || consumed == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    *consumed = 0;
+
+    switch (version) {
+    case LIBOSPF_VERSION_2:
+        libospf_packet_destroy(pkt);
+        return ospf_packet_parse_v2(pkt, buf, len, consumed);
+    case LIBOSPF_VERSION_3:
+        return LIBOSPF_ERR_UNSUPPORTED;
+    default:
+        return LIBOSPF_ERR_BAD_TYPE;
+    }
+}
+
+libospf_err_t libospf_packet_write(const libospf_packet_t *pkt, uint8_t *buf,
+                                   size_t buf_len, size_t *written)
+{
+    if (pkt == NULL || buf == NULL || written == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    *written = 0;
+
+    switch (pkt->version) {
+    case LIBOSPF_VERSION_2:
+        return ospf_packet_write_v2(pkt, buf, buf_len, written);
+    case LIBOSPF_VERSION_3:
+        return LIBOSPF_ERR_UNSUPPORTED;
+    default:
+        return LIBOSPF_ERR_BAD_TYPE;
+    }
+}

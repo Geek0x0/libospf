@@ -10,6 +10,7 @@
 
 typedef struct captured_log {
     enum libospf_log_level level;
+    unsigned int calls;
     char message[32];
 } captured_log_t;
 
@@ -36,6 +37,13 @@ static void custom_allocator_is_used(void)
     TEST_ASSERT_EQ_INT(1, tracker.frees);
 
     libospf_allocator_reset();
+
+    ptr = libospf_malloc(8);
+    TEST_ASSERT(ptr != NULL);
+    libospf_free(ptr);
+
+    TEST_ASSERT_EQ_INT(1, tracker.allocs);
+    TEST_ASSERT_EQ_INT(1, tracker.frees);
 }
 
 static void capture_log(void *ctx, enum libospf_log_level level,
@@ -44,6 +52,7 @@ static void capture_log(void *ctx, enum libospf_log_level level,
     captured_log_t *captured = ctx;
 
     captured->level = level;
+    captured->calls++;
     snprintf(captured->message, sizeof(captured->message), "%s", message);
 }
 
@@ -61,9 +70,16 @@ static void logger_callback_is_used(void)
     libospf_log(LIBOSPF_LOG_WARN, "hello");
 
     TEST_ASSERT_EQ_INT(LIBOSPF_LOG_WARN, captured.level);
+    TEST_ASSERT_EQ_INT(1, captured.calls);
     TEST_ASSERT(strcmp("hello", captured.message) == 0);
 
     libospf_logger_reset();
+
+    libospf_log(LIBOSPF_LOG_ERROR, "after-reset");
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_LOG_WARN, captured.level);
+    TEST_ASSERT_EQ_INT(1, captured.calls);
+    TEST_ASSERT(strcmp("hello", captured.message) == 0);
 }
 
 int main(void)

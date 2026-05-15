@@ -84,6 +84,13 @@ static inline void ospf_put_u32(uint8_t *buf, uint32_t value)
     buf[3] = (uint8_t)value;
 }
 
+uint16_t ospf_inet_checksum(const uint8_t *buf, size_t len,
+                            size_t checksum_offset);
+int ospf_checksum_valid(const uint8_t *buf, size_t len,
+                        size_t checksum_offset);
+uint16_t ospf_fletcher16(const uint8_t *buf, size_t len,
+                         size_t checksum_offset);
+
 static inline libospf_err_t ospf_memdup(uint8_t **dst, size_t *dst_len,
                                         const uint8_t *src, size_t len)
 {

@@ -18,16 +18,16 @@ SHARED_LIB := $(BUILD_DIR)/$(LIB_NAME).so
 ALIAS_STATIC_LIB := $(BUILD_ROOT)/$(LIB_NAME).a
 ALIAS_SHARED_LIB := $(BUILD_ROOT)/$(LIB_NAME).so
 
-SRC := src/errcode.c src/alloc.c src/log.c
+SRC := src/errcode.c src/alloc.c src/log.c src/checksum.c
 OBJ := $(SRC:src/%.c=$(OBJ_DIR)/%.o)
 DEP := $(OBJ:.o=.d)
 
 TEST_SUPPORT := tests/test_main.c tests/fixtures/alloc_tracker.c
-TEST_SRC := tests/test_headers.c tests/test_alloc_log.c
-TEST_HDR := tests/test_main.h tests/fixtures/alloc_tracker.h
+TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c
+TEST_HDR := tests/test_main.h tests/fixtures/alloc_tracker.h tests/fixtures/ospf_packets.h
 TEST_BIN := $(TEST_SRC:tests/%.c=$(TEST_DIR)/%)
 
-CPPFLAGS := -Iinclude
+CPPFLAGS := -Iinclude -Isrc
 CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror -fPIC -fvisibility=hidden -MMD -MP
 LDFLAGS_SHARED := -shared
 

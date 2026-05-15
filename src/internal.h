@@ -1,0 +1,109 @@
+#ifndef LIBOSPF_INTERNAL_H
+#define LIBOSPF_INTERNAL_H
+
+#include <libospf/alloc.h>
+#include <libospf/types.h>
+
+#include <stdint.h>
+#include <string.h>
+
+#ifdef OSPF_THREADSAFE
+#include <pthread.h>
+
+typedef pthread_mutex_t ospf_lock_t;
+
+static inline int ospf_lock_init(ospf_lock_t *lock)
+{
+    return pthread_mutex_init(lock, NULL);
+}
+
+static inline void ospf_lock_destroy(ospf_lock_t *lock)
+{
+    pthread_mutex_destroy(lock);
+}
+
+static inline void ospf_lock_lock(ospf_lock_t *lock)
+{
+    pthread_mutex_lock(lock);
+}
+
+static inline void ospf_lock_unlock(ospf_lock_t *lock)
+{
+    pthread_mutex_unlock(lock);
+}
+
+#else
+
+typedef unsigned char ospf_lock_t;
+
+static inline int ospf_lock_init(ospf_lock_t *lock)
+{
+    (void)lock;
+    return 0;
+}
+
+static inline void ospf_lock_destroy(ospf_lock_t *lock)
+{
+    (void)lock;
+}
+
+static inline void ospf_lock_lock(ospf_lock_t *lock)
+{
+    (void)lock;
+}
+
+static inline void ospf_lock_unlock(ospf_lock_t *lock)
+{
+    (void)lock;
+}
+
+#endif
+
+static inline uint16_t ospf_get_u16(const uint8_t *buf)
+{
+    return (uint16_t)(((uint16_t)buf[0] << 8) | buf[1]);
+}
+
+static inline uint32_t ospf_get_u32(const uint8_t *buf)
+{
+    return ((uint32_t)buf[0] << 24) | ((uint32_t)buf[1] << 16) |
+           ((uint32_t)buf[2] << 8) | buf[3];
+}
+
+static inline void ospf_put_u16(uint8_t *buf, uint16_t value)
+{
+    buf[0] = (uint8_t)(value >> 8);
+    buf[1] = (uint8_t)value;
+}
+
+static inline void ospf_put_u32(uint8_t *buf, uint32_t value)
+{
+    buf[0] = (uint8_t)(value >> 24);
+    buf[1] = (uint8_t)(value >> 16);
+    buf[2] = (uint8_t)(value >> 8);
+    buf[3] = (uint8_t)value;
+}
+
+static inline libospf_err_t ospf_memdup(uint8_t **dst, size_t *dst_len,
+                                        const uint8_t *src, size_t len)
+{
+    uint8_t *copy;
+
+    if (dst == NULL || dst_len == NULL || (src == NULL && len != 0))
+        return LIBOSPF_ERR_INVALID;
+
+    copy = NULL;
+    if (len != 0) {
+        copy = libospf_malloc(len);
+        if (copy == NULL)
+            return LIBOSPF_ERR_NOMEM;
+
+        memcpy(copy, src, len);
+    }
+
+    *dst = copy;
+    *dst_len = len;
+    return LIBOSPF_OK;
+}
+
+#endif

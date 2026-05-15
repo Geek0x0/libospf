@@ -18,13 +18,14 @@ SHARED_LIB := $(BUILD_DIR)/$(LIB_NAME).so
 ALIAS_STATIC_LIB := $(BUILD_ROOT)/$(LIB_NAME).a
 ALIAS_SHARED_LIB := $(BUILD_ROOT)/$(LIB_NAME).so
 
-SRC := src/errcode.c
+SRC := src/errcode.c src/alloc.c src/log.c
 OBJ := $(SRC:src/%.c=$(OBJ_DIR)/%.o)
 DEP := $(OBJ:.o=.d)
 
-TEST_SRC := tests/test_main.c tests/test_headers.c
-TEST_HDR := tests/test_main.h
-TEST_BIN := $(TEST_DIR)/test_headers
+TEST_SUPPORT := tests/test_main.c tests/fixtures/alloc_tracker.c
+TEST_SRC := tests/test_headers.c tests/test_alloc_log.c
+TEST_HDR := tests/test_main.h tests/fixtures/alloc_tracker.h
+TEST_BIN := $(TEST_SRC:tests/%.c=$(TEST_DIR)/%)
 
 CPPFLAGS := -Iinclude
 CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror -fPIC -fvisibility=hidden -MMD -MP
@@ -58,16 +59,19 @@ $(ALIAS_SHARED_LIB): $(SHARED_LIB) FORCE
 	@mkdir -p $(BUILD_ROOT)
 	cp $< $@
 
-$(TEST_BIN): $(TEST_SRC) $(TEST_HDR) $(STATIC_LIB)
+$(TEST_DIR)/%: tests/%.c $(TEST_SUPPORT) $(TEST_HDR) $(STATIC_LIB)
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(TEST_SRC) $(STATIC_LIB) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(TEST_SUPPORT) $(STATIC_LIB) -o $@
 
 test: $(TEST_BIN)
-	$(TEST_BIN)
+	@for test in $(TEST_BIN); do $$test || exit 1; done
 
 headers:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/types.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/alloc.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/log.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/libospf.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only src/internal.h
 
 examples:
 	@:

@@ -1,12 +1,17 @@
 #include "internal.h"
 
+static int checksum_offset_valid(size_t len, size_t checksum_offset)
+{
+    return checksum_offset < len && len - checksum_offset >= 2;
+}
+
 uint16_t ospf_inet_checksum(const uint8_t *buf, size_t len,
                             size_t checksum_offset)
 {
     uint32_t sum;
     size_t i;
 
-    if (buf == NULL || checksum_offset + 1 >= len)
+    if (buf == NULL || !checksum_offset_valid(len, checksum_offset))
         return 0;
 
     sum = 0;
@@ -34,7 +39,7 @@ uint16_t ospf_inet_checksum(const uint8_t *buf, size_t len,
 
 int ospf_checksum_valid(const uint8_t *buf, size_t len, size_t checksum_offset)
 {
-    if (buf == NULL || checksum_offset + 1 >= len)
+    if (buf == NULL || !checksum_offset_valid(len, checksum_offset))
         return 0;
 
     return ospf_get_u16(buf + checksum_offset) ==
@@ -48,7 +53,7 @@ uint16_t ospf_fletcher16(const uint8_t *buf, size_t len,
     uint16_t c1;
     size_t i;
 
-    if (buf == NULL || checksum_offset + 1 >= len)
+    if (buf == NULL || !checksum_offset_valid(len, checksum_offset))
         return 0;
 
     c0 = 0;

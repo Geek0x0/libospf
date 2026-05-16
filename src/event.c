@@ -40,6 +40,8 @@ const char *libospf_event_name(libospf_event_type_t type)
         return "outgoing-queued";
     case LIBOSPF_EVENT_FEATURE_HOOK:
         return "feature-hook";
+    case LIBOSPF_EVENT_LSA_IGNORED:
+        return "lsa-ignored";
     default:
         return "unknown";
     }

@@ -74,6 +74,8 @@ static void event_name_returns_stable_names(void)
                        libospf_event_name(LIBOSPF_EVENT_LSA_REPLACED)) == 0);
     TEST_ASSERT(strcmp("lsa-flushed",
                        libospf_event_name(LIBOSPF_EVENT_LSA_FLUSHED)) == 0);
+    TEST_ASSERT(strcmp("lsa-ignored",
+                       libospf_event_name(LIBOSPF_EVENT_LSA_IGNORED)) == 0);
     TEST_ASSERT(strcmp("lsdb-sync-complete",
                        libospf_event_name(
                            LIBOSPF_EVENT_LSDB_SYNC_COMPLETE)) == 0);

@@ -17,7 +17,8 @@ typedef enum libospf_event_type {
     LIBOSPF_EVENT_LSA_FLUSHED = 7,
     LIBOSPF_EVENT_LSDB_SYNC_COMPLETE = 8,
     LIBOSPF_EVENT_OUTGOING_QUEUED = 9,
-    LIBOSPF_EVENT_FEATURE_HOOK = 10
+    LIBOSPF_EVENT_FEATURE_HOOK = 10,
+    LIBOSPF_EVENT_LSA_IGNORED = 11
 } libospf_event_type_t;
 
 typedef enum libospf_neighbor_state {

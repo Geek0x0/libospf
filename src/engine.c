@@ -262,8 +262,13 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
 
         existing = libospf_lsdb_lookup(&impl->lsdb, lsa->scope, lsa->type,
                                        lsa->id, lsa->adv_router);
-        if (!lsa_newer_than_existing(lsa, existing))
+        if (!lsa_newer_than_existing(lsa, existing)) {
+            rc = enqueue_lsa_event(impl, LIBOSPF_EVENT_LSA_IGNORED,
+                                   iface->id, lsa);
+            if (rc != LIBOSPF_OK)
+                return rc;
             continue;
+        }
 
         event_type = existing == NULL ? LIBOSPF_EVENT_LSA_INSTALLED
                                       : LIBOSPF_EVENT_LSA_REPLACED;

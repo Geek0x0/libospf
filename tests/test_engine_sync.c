@@ -148,11 +148,84 @@ static void test_ospfv2_ls_update_installs_lsa_and_queues_ack(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_ospfv2_ls_update_reports_ignored_lsa_and_queues_ack(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_lsa_t lsa;
+    uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u + 24u];
+    size_t update_len = 0;
+    libospf_event_t event;
+    libospf_outgoing_t out;
+    int saw_ignored = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    build_router_lsa(&lsa);
+    build_ls_update(update, sizeof(update), &update_len, &lsa);
+    init_meta(&meta);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+    libospf_event_init(&event);
+    while (libospf_engine_pop_event(&engine, &event) == LIBOSPF_OK) {
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_outgoing_destroy(&out);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+    while (libospf_engine_pop_event(&engine, &event) == LIBOSPF_OK) {
+        if (event.type == LIBOSPF_EVENT_LSA_IGNORED &&
+            event.if_id == if_id &&
+            event.data.lsa.lsa_type == LIBOSPF_LSA_ROUTER &&
+            event.data.lsa.lsa_id == lsa.id &&
+            event.data.lsa.advertising_router == lsa.adv_router)
+            saw_ignored = 1;
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    TEST_ASSERT(saw_ignored);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    TEST_ASSERT_EQ_INT(if_id, out.if_id);
+    libospf_outgoing_destroy(&out);
+
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+    libospf_engine_destroy(&engine);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
         {"OSPFv2 LSUpdate installs LSA and queues LSAck",
          test_ospfv2_ls_update_installs_lsa_and_queues_ack},
+        {"OSPFv2 LSUpdate reports ignored LSA and queues LSAck",
+         test_ospfv2_ls_update_reports_ignored_lsa_and_queues_ack},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

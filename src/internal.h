@@ -220,6 +220,13 @@ libospf_err_t ospf_neighbor_on_lsa_ack(ospf_engine_impl_t *impl,
                                        libospf_if_id_t if_id,
                                        uint32_t router_id,
                                        const libospf_lsa_t *header);
+libospf_err_t ospf_origin_build_v2_router_lsa(uint32_t router_id,
+                                              uint32_t peer_router_id,
+                                              uint32_t stub_network,
+                                              uint32_t stub_mask,
+                                              uint16_t cost,
+                                              libospf_lsa_t *lsa);
+libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl);
 #ifdef LIBOSPF_ENABLE_TEST_API
 libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
                                          libospf_if_id_t if_id,

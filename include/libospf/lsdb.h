@@ -1,0 +1,32 @@
+#ifndef LIBOSPF_LSDB_H
+#define LIBOSPF_LSDB_H
+
+#include <libospf/lsa.h>
+
+typedef struct libospf_lsdb {
+    void *impl;
+} libospf_lsdb_t;
+
+typedef struct libospf_lsdb_snapshot {
+    const libospf_lsa_t **items;
+    size_t count;
+} libospf_lsdb_snapshot_t;
+
+LIBOSPF_API libospf_err_t libospf_lsdb_init(libospf_lsdb_t *db);
+LIBOSPF_API void libospf_lsdb_destroy(libospf_lsdb_t *db);
+LIBOSPF_API libospf_err_t libospf_lsdb_install(libospf_lsdb_t *db,
+                                               const libospf_lsa_t *lsa);
+LIBOSPF_API const libospf_lsa_t *
+libospf_lsdb_lookup(const libospf_lsdb_t *db, libospf_lsa_scope_t scope,
+                    libospf_lsa_type_t type, uint32_t id,
+                    uint32_t adv_router);
+LIBOSPF_API size_t libospf_lsdb_count(const libospf_lsdb_t *db);
+LIBOSPF_API libospf_err_t libospf_lsdb_age(libospf_lsdb_t *db,
+                                           uint16_t seconds);
+LIBOSPF_API libospf_err_t
+libospf_lsdb_snapshot(const libospf_lsdb_t *db,
+                      libospf_lsdb_snapshot_t *snapshot);
+LIBOSPF_API void
+libospf_lsdb_snapshot_destroy(libospf_lsdb_snapshot_t *snapshot);
+
+#endif

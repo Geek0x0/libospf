@@ -8,5 +8,6 @@
 #include <libospf/lsa.h>
 #include <libospf/auth.h>
 #include <libospf/event.h>
+#include <libospf/lsdb.h>
 
 #endif

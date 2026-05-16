@@ -7,6 +7,10 @@ libospf_err_t ospf_packet_parse_v2(libospf_packet_t *pkt, const uint8_t *buf,
                                    size_t len, size_t *consumed);
 libospf_err_t ospf_packet_write_v2(const libospf_packet_t *pkt, uint8_t *buf,
                                    size_t buf_len, size_t *written);
+libospf_err_t ospf_packet_parse_v3(libospf_packet_t *pkt, const uint8_t *buf,
+                                   size_t len, size_t *consumed);
+libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
+                                   size_t buf_len, size_t *written);
 
 void libospf_packet_init(libospf_packet_t *pkt)
 {
@@ -43,7 +47,8 @@ libospf_err_t libospf_packet_parse(libospf_packet_t *pkt,
         libospf_packet_destroy(pkt);
         return ospf_packet_parse_v2(pkt, buf, len, consumed);
     case LIBOSPF_VERSION_3:
-        return LIBOSPF_ERR_UNSUPPORTED;
+        libospf_packet_destroy(pkt);
+        return ospf_packet_parse_v3(pkt, buf, len, consumed);
     default:
         return LIBOSPF_ERR_BAD_TYPE;
     }
@@ -61,7 +66,7 @@ libospf_err_t libospf_packet_write(const libospf_packet_t *pkt, uint8_t *buf,
     case LIBOSPF_VERSION_2:
         return ospf_packet_write_v2(pkt, buf, buf_len, written);
     case LIBOSPF_VERSION_3:
-        return LIBOSPF_ERR_UNSUPPORTED;
+        return ospf_packet_write_v3(pkt, buf, buf_len, written);
     default:
         return LIBOSPF_ERR_BAD_TYPE;
     }

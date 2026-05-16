@@ -250,15 +250,22 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
 
     for (i = 0; i < pkt->body.ls_update.lsa_count; i++) {
         const libospf_lsa_t *lsa = &pkt->body.ls_update.lsas[i];
-        const libospf_lsa_t *existing;
-        libospf_event_type_t event_type;
         unsigned int flags;
 
         flags = LIBOSPF_LSA_VALIDATE_LENGTH | LIBOSPF_LSA_VALIDATE_CHECKSUM |
                 LIBOSPF_LSA_VALIDATE_SCOPE;
         rc = libospf_lsa_validate(lsa, flags);
-        if (rc != LIBOSPF_OK)
+        if (rc != LIBOSPF_OK) {
+            (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
+                                       iface->id, NULL, 0, pkt);
             return rc;
+        }
+    }
+
+    for (i = 0; i < pkt->body.ls_update.lsa_count; i++) {
+        const libospf_lsa_t *lsa = &pkt->body.ls_update.lsas[i];
+        const libospf_lsa_t *existing;
+        libospf_event_type_t event_type;
 
         existing = libospf_lsdb_lookup(&impl->lsdb, lsa->scope, lsa->type,
                                        lsa->id, lsa->adv_router);

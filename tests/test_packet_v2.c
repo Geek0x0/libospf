@@ -1,5 +1,7 @@
+#include <libospf/alloc.h>
 #include <libospf/packet.h>
 
+#include "fixtures/alloc_tracker.h"
 #include "fixtures/ospf_packets.h"
 #include "test_main.h"
 
@@ -81,6 +83,33 @@ static void build_simple_auth_hello(uint8_t *buf, size_t len)
     memcpy(buf, fixture_ospfv2_hello_noauth, len);
     test_put_u16(buf + 14, LIBOSPF_AUTH_SIMPLE);
     memcpy(buf + 16, "password", 8);
+    test_put_u16(buf + 12, test_checksum_v2(buf, len));
+}
+
+static void build_v2_lsa(uint8_t *buf, uint8_t type, uint16_t checksum,
+                         uint16_t len)
+{
+    memset(buf, 0, len);
+    test_put_u16(buf, 1);
+    buf[2] = 0x02u;
+    buf[3] = type;
+    test_put_u32(buf + 4, 0x01010101u);
+    test_put_u32(buf + 8, 0x01010101u);
+    test_put_u32(buf + 12, 0x80000001u);
+    test_put_u16(buf + 16, checksum);
+    test_put_u16(buf + 18, len);
+}
+
+static void build_ls_update_packet(uint8_t *buf, size_t len, uint8_t lsa_type,
+                                   uint16_t lsa_len)
+{
+    memset(buf, 0, len);
+    buf[0] = LIBOSPF_VERSION_2;
+    buf[1] = LIBOSPF_PACKET_LS_UPDATE;
+    test_put_u16(buf + 2, (uint16_t)len);
+    test_put_u32(buf + 4, 0x01010101u);
+    test_put_u32(buf + 24, 1);
+    build_v2_lsa(buf + 28, lsa_type, 0x1234u, lsa_len);
     test_put_u16(buf + 12, test_checksum_v2(buf, len));
 }
 
@@ -283,6 +312,58 @@ static void test_reject_v2_db_desc_short_body(void)
     libospf_packet_destroy(&pkt);
 }
 
+static void test_v2_ls_update_parse_failure_clears_lsa_array_state(void)
+{
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    libospf_packet_t pkt;
+    uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u + 24u];
+    size_t consumed = 0;
+    libospf_err_t rc;
+
+    build_ls_update_packet(update, sizeof(update), LIBOSPF_LSA_ROUTER, 24);
+
+    alloc_tracker_reset(&tracker);
+    tracker.fail_after = 1;
+    allocator.malloc_fn = alloc_tracker_malloc;
+    allocator.calloc_fn = alloc_tracker_calloc;
+    allocator.realloc_fn = alloc_tracker_realloc;
+    allocator.free_fn = alloc_tracker_free;
+    allocator.ctx = &tracker;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+
+    libospf_packet_init(&pkt);
+    rc = libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, update, sizeof(update),
+                              &consumed);
+
+    libospf_allocator_reset();
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM, rc);
+    TEST_ASSERT_EQ_SIZE(0, pkt.body.ls_update.lsa_count);
+    TEST_ASSERT(pkt.body.ls_update.lsas == NULL);
+    libospf_packet_destroy(&pkt);
+}
+
+static void test_parse_v2_ls_update_derives_as_external_scope(void)
+{
+    libospf_packet_t pkt;
+    uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u + 36u];
+    size_t consumed = 0;
+
+    build_ls_update_packet(update, sizeof(update), LIBOSPF_LSA_AS_EXTERNAL,
+                           36);
+
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, update,
+                                            sizeof(update), &consumed));
+    TEST_ASSERT_EQ_SIZE(sizeof(update), consumed);
+    TEST_ASSERT_EQ_SIZE(1, pkt.body.ls_update.lsa_count);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_AS_EXTERNAL,
+                       pkt.body.ls_update.lsas[0].type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_SCOPE_AS, pkt.body.ls_update.lsas[0].scope);
+    libospf_packet_destroy(&pkt);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -297,6 +378,10 @@ int main(void)
         {"v2 db desc minimum body roundtrip",
          test_v2_db_desc_minimum_body_roundtrip},
         {"reject v2 db desc short body", test_reject_v2_db_desc_short_body},
+        {"v2 LSUpdate parse failure clears LSA array state",
+         test_v2_ls_update_parse_failure_clears_lsa_array_state},
+        {"parse v2 LSUpdate derives AS external scope",
+         test_parse_v2_ls_update_derives_as_external_scope},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

@@ -226,6 +226,25 @@ static void parse_v2_lsa_header(libospf_lsa_t *lsa, const uint8_t *buf)
     lsa->length = ospf_get_u16(buf + 18);
 }
 
+static libospf_lsa_scope_t v2_lsa_scope_from_raw(uint8_t raw_type)
+{
+    switch (raw_type) {
+    case LIBOSPF_LSA_AS_EXTERNAL:
+    case LIBOSPF_LSA_OPAQUE_AS:
+        return LIBOSPF_LSA_SCOPE_AS;
+    case LIBOSPF_LSA_OPAQUE_LINK:
+        return LIBOSPF_LSA_SCOPE_LINK;
+    case LIBOSPF_LSA_ROUTER:
+    case LIBOSPF_LSA_NETWORK:
+    case LIBOSPF_LSA_SUMMARY:
+    case LIBOSPF_LSA_ASBR_SUMMARY:
+    case LIBOSPF_LSA_NSSA:
+    case LIBOSPF_LSA_OPAQUE_AREA:
+    default:
+        return LIBOSPF_LSA_SCOPE_AREA;
+    }
+}
+
 static void write_v2_lsa_header_only(const libospf_lsa_t *lsa, uint8_t *buf)
 {
     uint16_t length;
@@ -308,10 +327,11 @@ static libospf_err_t parse_v2_ls_update(libospf_packet_t *pkt,
     if (count > (body_len - OSPF_LS_UPDATE_COUNT_LEN) / OSPF_V2_LSA_HEADER_LEN)
         return LIBOSPF_ERR_BAD_LEN;
 
-    pkt->body.ls_update.lsa_count = count;
     if (count == 0) {
         if (body_len != OSPF_LS_UPDATE_COUNT_LEN)
             return LIBOSPF_ERR_BAD_LEN;
+        pkt->body.ls_update.lsa_count = 0;
+        pkt->body.ls_update.lsas = NULL;
         return LIBOSPF_OK;
     }
 
@@ -326,10 +346,12 @@ static libospf_err_t parse_v2_ls_update(libospf_packet_t *pkt,
 
         libospf_lsa_init(&lsas[i]);
         err = libospf_lsa_parse(&lsas[i], LIBOSPF_VERSION_2,
-                                LIBOSPF_LSA_SCOPE_AREA, body + offset,
-                                body_len - offset, &consumed);
+                                v2_lsa_scope_from_raw(body[offset + 3u]),
+                                body + offset, body_len - offset, &consumed);
         if (err != LIBOSPF_OK) {
             destroy_lsa_array(lsas, count);
+            pkt->body.ls_update.lsa_count = 0;
+            pkt->body.ls_update.lsas = NULL;
             return err;
         }
         offset += consumed;
@@ -337,10 +359,13 @@ static libospf_err_t parse_v2_ls_update(libospf_packet_t *pkt,
 
     if (offset != body_len) {
         destroy_lsa_array(lsas, count);
+        pkt->body.ls_update.lsa_count = 0;
+        pkt->body.ls_update.lsas = NULL;
         return LIBOSPF_ERR_BAD_LEN;
     }
 
     pkt->body.ls_update.lsas = lsas;
+    pkt->body.ls_update.lsa_count = count;
     return LIBOSPF_OK;
 }
 
@@ -359,19 +384,24 @@ static libospf_err_t parse_v2_ls_ack(libospf_packet_t *pkt,
         return LIBOSPF_ERR_BAD_LEN;
 
     count = body_len / OSPF_V2_LSA_HEADER_LEN;
-    pkt->body.ls_ack.lsa_count = count;
-    if (count == 0)
+    if (count == 0) {
+        pkt->body.ls_ack.lsa_count = 0;
+        pkt->body.ls_ack.headers = NULL;
         return LIBOSPF_OK;
+    }
 
     pkt->body.ls_ack.headers =
         libospf_calloc(count, sizeof(*pkt->body.ls_ack.headers));
-    if (pkt->body.ls_ack.headers == NULL)
+    if (pkt->body.ls_ack.headers == NULL) {
+        pkt->body.ls_ack.lsa_count = 0;
         return LIBOSPF_ERR_NOMEM;
+    }
 
     for (i = 0; i < count; i++)
         parse_v2_lsa_header(&pkt->body.ls_ack.headers[i],
                             body + (i * OSPF_V2_LSA_HEADER_LEN));
 
+    pkt->body.ls_ack.lsa_count = count;
     return LIBOSPF_OK;
 }
 

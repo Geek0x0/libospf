@@ -302,10 +302,11 @@ static libospf_err_t parse_v3_ls_update(libospf_packet_t *pkt,
     if (count > (body_len - OSPF_LS_UPDATE_COUNT_LEN) / OSPF_V3_LSA_HEADER_LEN)
         return LIBOSPF_ERR_BAD_LEN;
 
-    pkt->body.ls_update.lsa_count = count;
     if (count == 0) {
         if (body_len != OSPF_LS_UPDATE_COUNT_LEN)
             return LIBOSPF_ERR_BAD_LEN;
+        pkt->body.ls_update.lsa_count = 0;
+        pkt->body.ls_update.lsas = NULL;
         return LIBOSPF_OK;
     }
 
@@ -324,6 +325,8 @@ static libospf_err_t parse_v3_ls_update(libospf_packet_t *pkt,
                                 body_len - offset, &consumed);
         if (err != LIBOSPF_OK) {
             destroy_lsa_array(lsas, count);
+            pkt->body.ls_update.lsa_count = 0;
+            pkt->body.ls_update.lsas = NULL;
             return err;
         }
         offset += consumed;
@@ -331,10 +334,13 @@ static libospf_err_t parse_v3_ls_update(libospf_packet_t *pkt,
 
     if (offset != body_len) {
         destroy_lsa_array(lsas, count);
+        pkt->body.ls_update.lsa_count = 0;
+        pkt->body.ls_update.lsas = NULL;
         return LIBOSPF_ERR_BAD_LEN;
     }
 
     pkt->body.ls_update.lsas = lsas;
+    pkt->body.ls_update.lsa_count = count;
     return LIBOSPF_OK;
 }
 
@@ -353,19 +359,24 @@ static libospf_err_t parse_v3_ls_ack(libospf_packet_t *pkt,
         return LIBOSPF_ERR_BAD_LEN;
 
     count = body_len / OSPF_V3_LSA_HEADER_LEN;
-    pkt->body.ls_ack.lsa_count = count;
-    if (count == 0)
+    if (count == 0) {
+        pkt->body.ls_ack.lsa_count = 0;
+        pkt->body.ls_ack.headers = NULL;
         return LIBOSPF_OK;
+    }
 
     pkt->body.ls_ack.headers =
         libospf_calloc(count, sizeof(*pkt->body.ls_ack.headers));
-    if (pkt->body.ls_ack.headers == NULL)
+    if (pkt->body.ls_ack.headers == NULL) {
+        pkt->body.ls_ack.lsa_count = 0;
         return LIBOSPF_ERR_NOMEM;
+    }
 
     for (i = 0; i < count; i++)
         parse_v3_lsa_header(&pkt->body.ls_ack.headers[i],
                             body + (i * OSPF_V3_LSA_HEADER_LEN));
 
+    pkt->body.ls_ack.lsa_count = count;
     return LIBOSPF_OK;
 }
 

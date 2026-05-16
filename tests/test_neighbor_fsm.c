@@ -27,8 +27,15 @@ static void pop_neighbor_transition(libospf_engine_t *engine,
     libospf_err_t rc;
 
     libospf_event_init(&event);
-    rc = libospf_engine_pop_event(engine, &event);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, rc);
+    do {
+        rc = libospf_engine_pop_event(engine, &event);
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK, rc);
+        if (event.type == LIBOSPF_EVENT_NEIGHBOR_STATE)
+            break;
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    } while (rc == LIBOSPF_OK);
+
     TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_NEIGHBOR_STATE, event.type);
     TEST_ASSERT_EQ_INT(if_id, event.if_id);
     TEST_ASSERT_EQ_INT(router_id, event.data.neighbor_state.router_id);

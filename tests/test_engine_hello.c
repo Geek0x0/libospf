@@ -90,6 +90,59 @@ static void test_engine_add_interface_and_initial_deadline(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_p2p_interface_starts_point_to_point(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_2,
+                                   .router_id = 0x02020202u};
+    libospf_interface_config_t ifcfg = {.version = LIBOSPF_VERSION_2,
+                                        .type =
+                                            LIBOSPF_IF_POINT_TO_POINT};
+    libospf_if_id_t if_id = 0;
+    libospf_event_t event;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &event));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_INTERFACE_STATE, event.type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_DOWN,
+                       event.data.interface_state.old_state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_POINT_TO_POINT,
+                       event.data.interface_state.new_state);
+    libospf_event_destroy(&event);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_event(&engine, &event));
+    libospf_engine_destroy(&engine);
+}
+
+static void test_broadcast_interface_starts_waiting(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_2,
+                                   .router_id = 0x02020202u};
+    libospf_interface_config_t ifcfg = {.version = LIBOSPF_VERSION_2,
+                                        .type = LIBOSPF_IF_BROADCAST};
+    libospf_if_id_t if_id = 0;
+    libospf_event_t event;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &event));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_INTERFACE_STATE, event.type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_DOWN,
+                       event.data.interface_state.old_state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_WAITING,
+                       event.data.interface_state.new_state);
+    libospf_event_destroy(&event);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_event(&engine, &event));
+    libospf_engine_destroy(&engine);
+}
+
 static void test_empty_pop_returns_not_found(void)
 {
     libospf_engine_t engine;
@@ -519,12 +572,18 @@ static void assert_next_event_is_reject(libospf_engine_t *engine,
                                         libospf_if_id_t if_id)
 {
     libospf_event_t ev;
+    int saw_reject = 0;
 
     libospf_event_init(&ev);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(engine, &ev));
-    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_PACKET_REJECTED, ev.type);
-    TEST_ASSERT_EQ_INT(if_id, ev.if_id);
-    libospf_event_destroy(&ev);
+    while (libospf_engine_pop_event(engine, &ev) == LIBOSPF_OK) {
+        if (ev.type == LIBOSPF_EVENT_PACKET_REJECTED) {
+            TEST_ASSERT_EQ_INT(if_id, ev.if_id);
+            saw_reject = 1;
+        }
+        libospf_event_destroy(&ev);
+        libospf_event_init(&ev);
+    }
+    TEST_ASSERT(saw_reject);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_engine_pop_event(engine, &ev));
 }
@@ -1262,6 +1321,10 @@ int main(void)
     const test_case_t tests[] = {
         {"engine add interface and initial deadline",
          test_engine_add_interface_and_initial_deadline},
+        {"point-to-point interface starts point-to-point",
+         test_p2p_interface_starts_point_to_point},
+        {"broadcast interface starts waiting",
+         test_broadcast_interface_starts_waiting},
         {"empty pop returns not found", test_empty_pop_returns_not_found},
         {"add multiple interfaces returns increasing ids",
          test_add_multiple_interfaces_returns_increasing_ids},

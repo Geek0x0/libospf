@@ -167,6 +167,11 @@ libospf_err_t ospf_queue_push(ospf_queue_t *queue, void *item);
 void *ospf_queue_pop(ospf_queue_t *queue);
 size_t ospf_queue_count(const ospf_queue_t *queue);
 
+libospf_err_t ospf_interface_enter_initial_state(ospf_engine_impl_t *impl,
+                                                 ospf_interface_t *iface);
+libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
+                                            ospf_interface_t *iface);
+
 libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
                                      const ospf_interface_t *iface,
                                      const libospf_rx_meta_t *meta,

@@ -1462,6 +1462,7 @@ libospf_engine_add_interface(libospf_engine_t *engine,
     rc = ospf_interface_enter_initial_state(impl, iface);
     if (rc != LIBOSPF_OK) {
         impl->interface_count--;
+        impl->next_if_id = iface->id;
         ospf_lock_unlock(&impl->lock);
         return rc;
     }
@@ -1624,7 +1625,7 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
             libospf_packet_destroy(&pkt);
             return rc;
         }
-        ospf_interface_recalculate_dr(impl, current_iface);
+        (void)ospf_interface_recalculate_dr(impl, current_iface);
         dd_sequence = (uint32_t)(impl->now_ms + impl->config.router_id +
                                  pkt.header.router_id);
         if (dd_sequence == 0u)

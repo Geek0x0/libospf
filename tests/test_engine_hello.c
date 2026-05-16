@@ -3,6 +3,7 @@
 #include <libospf/auth.h>
 #include <libospf/packet.h>
 
+#include "fixtures/alloc_tracker.h"
 #include "fixtures/ospf_packets.h"
 #include "test_main.h"
 
@@ -90,6 +91,22 @@ static void test_engine_add_interface_and_initial_deadline(void)
     libospf_engine_destroy(&engine);
 }
 
+static void assert_initial_interface_state_event(
+    libospf_engine_t *engine, libospf_if_id_t if_id,
+    libospf_interface_state_t new_state)
+{
+    libospf_event_t event;
+
+    libospf_event_init(&event);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(engine, &event));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_INTERFACE_STATE, event.type);
+    TEST_ASSERT_EQ_INT(if_id, event.if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_DOWN,
+                       event.data.interface_state.old_state);
+    TEST_ASSERT_EQ_INT(new_state, event.data.interface_state.new_state);
+    libospf_event_destroy(&event);
+}
+
 static void test_p2p_interface_starts_point_to_point(void)
 {
     libospf_engine_t engine = {0};
@@ -105,13 +122,8 @@ static void test_p2p_interface_starts_point_to_point(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_add_interface(&engine, &ifcfg, &if_id));
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &event));
-    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_INTERFACE_STATE, event.type);
-    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_DOWN,
-                       event.data.interface_state.old_state);
-    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_POINT_TO_POINT,
-                       event.data.interface_state.new_state);
-    libospf_event_destroy(&event);
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_POINT_TO_POINT);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_engine_pop_event(&engine, &event));
     libospf_engine_destroy(&engine);
@@ -131,15 +143,52 @@ static void test_broadcast_interface_starts_waiting(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_add_interface(&engine, &ifcfg, &if_id));
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &event));
-    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_INTERFACE_STATE, event.type);
-    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_DOWN,
-                       event.data.interface_state.old_state);
-    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_WAITING,
-                       event.data.interface_state.new_state);
-    libospf_event_destroy(&event);
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_WAITING);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_engine_pop_event(&engine, &event));
+    libospf_engine_destroy(&engine);
+}
+
+static void test_interface_event_enqueue_failure_preserves_next_id(void)
+{
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_2,
+                                   .router_id = 0x02020202u};
+    libospf_interface_config_t ifcfg = {.version = LIBOSPF_VERSION_2,
+                                        .type =
+                                            LIBOSPF_IF_POINT_TO_POINT};
+    libospf_if_id_t if_id = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    TEST_ASSERT_EQ_INT(1, if_id);
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_POINT_TO_POINT);
+
+    alloc_tracker_reset(&tracker);
+    tracker.allocs = 1;
+    tracker.fail_after = 1;
+    allocator.malloc_fn = alloc_tracker_malloc;
+    allocator.calloc_fn = alloc_tracker_calloc;
+    allocator.realloc_fn = alloc_tracker_realloc;
+    allocator.free_fn = alloc_tracker_free;
+    allocator.ctx = &tracker;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    libospf_allocator_reset();
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    TEST_ASSERT_EQ_INT(2, if_id);
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_POINT_TO_POINT);
+
     libospf_engine_destroy(&engine);
 }
 
@@ -572,18 +621,12 @@ static void assert_next_event_is_reject(libospf_engine_t *engine,
                                         libospf_if_id_t if_id)
 {
     libospf_event_t ev;
-    int saw_reject = 0;
 
     libospf_event_init(&ev);
-    while (libospf_engine_pop_event(engine, &ev) == LIBOSPF_OK) {
-        if (ev.type == LIBOSPF_EVENT_PACKET_REJECTED) {
-            TEST_ASSERT_EQ_INT(if_id, ev.if_id);
-            saw_reject = 1;
-        }
-        libospf_event_destroy(&ev);
-        libospf_event_init(&ev);
-    }
-    TEST_ASSERT(saw_reject);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(engine, &ev));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_PACKET_REJECTED, ev.type);
+    TEST_ASSERT_EQ_INT(if_id, ev.if_id);
+    libospf_event_destroy(&ev);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_engine_pop_event(engine, &ev));
 }
@@ -1023,6 +1066,8 @@ static void test_feed_hello_rejects_wrong_area(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        add_test_interface(&engine, LIBOSPF_VERSION_2, &if_id));
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_WAITING);
 
     memcpy(hello, fixture_ospfv2_hello_noauth, sizeof(hello));
     hello[11] = 1;
@@ -1053,6 +1098,8 @@ static void test_feed_hello_rejects_self_router_id(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        add_test_interface(&engine, LIBOSPF_VERSION_2, &if_id));
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_WAITING);
 
     init_test_meta(&meta);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
@@ -1078,6 +1125,8 @@ static void test_feed_hello_rejects_interval_mismatch(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        add_test_interface(&engine, LIBOSPF_VERSION_2, &if_id));
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_WAITING);
 
     memcpy(hello, fixture_ospfv2_hello_noauth, sizeof(hello));
     hello[29] = 5;
@@ -1112,6 +1161,8 @@ static void test_engine_rejects_authenticated_ospfv2_without_keyring(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        add_test_interface(&engine, LIBOSPF_VERSION_2, &if_id));
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_WAITING);
 
     libospf_packet_init(&pkt);
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
@@ -1325,6 +1376,8 @@ int main(void)
          test_p2p_interface_starts_point_to_point},
         {"broadcast interface starts waiting",
          test_broadcast_interface_starts_waiting},
+        {"interface event enqueue failure preserves next ID",
+         test_interface_event_enqueue_failure_preserves_next_id},
         {"empty pop returns not found", test_empty_pop_returns_not_found},
         {"add multiple interfaces returns increasing ids",
          test_add_multiple_interfaces_returns_increasing_ids},

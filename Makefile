@@ -27,6 +27,11 @@ TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c te
 TEST_HDR := tests/test_main.h tests/fixtures/alloc_tracker.h tests/fixtures/ospf_packets.h
 TEST_BIN := $(TEST_SRC:tests/%.c=$(TEST_DIR)/%)
 
+EXAMPLE_SRCS := $(wildcard examples/*.c)
+EXAMPLE_OBJS := $(EXAMPLE_SRCS:%.c=$(BUILD_DIR)/%.o)
+EXAMPLE_BINS := $(EXAMPLE_SRCS:examples/%.c=$(BUILD_DIR)/examples/%)
+EXAMPLE_DEP := $(EXAMPLE_OBJS:.o=.d)
+
 CPPFLAGS := -Iinclude -Isrc
 CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror -fPIC -fvisibility=hidden -MMD -MP
 LDFLAGS_SHARED := -shared
@@ -42,6 +47,10 @@ endif
 all: $(STATIC_LIB) $(SHARED_LIB) $(ALIAS_STATIC_LIB) $(ALIAS_SHARED_LIB)
 
 $(OBJ_DIR)/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/examples/%.o: examples/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
@@ -63,6 +72,10 @@ $(TEST_DIR)/%: tests/%.c $(TEST_SUPPORT) $(TEST_HDR) $(STATIC_LIB)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(TEST_SUPPORT) $(STATIC_LIB) -o $@
 
+$(BUILD_DIR)/examples/%: $(BUILD_DIR)/examples/%.o $(STATIC_LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(STATIC_LIB) $(LDFLAGS_EXTRA) -o $@
+
 test: $(TEST_BIN)
 	@for test in $(TEST_BIN); do $$test || exit 1; done
 
@@ -76,8 +89,7 @@ headers:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/libospf.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only src/internal.h
 
-examples:
-	@:
+examples: $(EXAMPLE_BINS)
 
 symbol-check: $(SHARED_LIB)
 	@nm -D --defined-only $(SHARED_LIB) | awk '$$2 ~ /^[TDB]$$/ && $$3 !~ /^libospf_/ { print "unexpected exported symbol: " $$3; bad=1 } END { exit bad }'
@@ -96,4 +108,4 @@ install: all
 clean:
 	rm -rf $(BUILD_ROOT)
 
--include $(DEP)
+-include $(DEP) $(EXAMPLE_DEP)

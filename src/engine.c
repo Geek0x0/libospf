@@ -85,6 +85,22 @@ static ospf_interface_t *find_interface(ospf_engine_impl_t *impl,
     return NULL;
 }
 
+static int neighbor_state_at_least(const ospf_engine_impl_t *impl,
+                                   libospf_if_id_t if_id, uint32_t router_id,
+                                   libospf_neighbor_state_t state)
+{
+    size_t i;
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+
+        if (neighbor->if_id == if_id && neighbor->router_id == router_id)
+            return neighbor->state >= state;
+    }
+
+    return 0;
+}
+
 static libospf_err_t ensure_interface_capacity(ospf_engine_impl_t *impl)
 {
     ospf_interface_t *grown;
@@ -1612,6 +1628,7 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
     if (pkt.type == LIBOSPF_PACKET_HELLO) {
         ospf_interface_t *current_iface = find_interface(impl, if_id);
         int adjacency_started = 0;
+        int was_two_way_or_higher = 0;
         uint32_t dd_sequence;
 
         if (current_iface == NULL) {
@@ -1619,6 +1636,10 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
             libospf_packet_destroy(&pkt);
             return LIBOSPF_ERR_NOT_FOUND;
         }
+        was_two_way_or_higher =
+            neighbor_state_at_least(impl, current_iface->id,
+                                    pkt.header.router_id,
+                                    LIBOSPF_NEIGHBOR_TWO_WAY);
         rc = ospf_neighbor_on_hello(impl, current_iface, meta, &pkt);
         if (rc != LIBOSPF_OK) {
             ospf_lock_unlock(&impl->lock);
@@ -1630,13 +1651,15 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
                                  pkt.header.router_id);
         if (dd_sequence == 0u)
             dd_sequence = 1u;
-        rc = ospf_neighbor_maybe_start_adjacency(
-            impl, current_iface, pkt.header.router_id, dd_sequence,
-            &adjacency_started);
-        if (rc != LIBOSPF_OK) {
-            ospf_lock_unlock(&impl->lock);
-            libospf_packet_destroy(&pkt);
-            return rc;
+        if (!was_two_way_or_higher) {
+            rc = ospf_neighbor_maybe_start_adjacency(
+                impl, current_iface, pkt.header.router_id, dd_sequence,
+                &adjacency_started);
+            if (rc != LIBOSPF_OK) {
+                ospf_lock_unlock(&impl->lock);
+                libospf_packet_destroy(&pkt);
+                return rc;
+            }
         }
         if (adjacency_started) {
             rc = queue_initial_db_desc(impl, current_iface, meta, dd_sequence);

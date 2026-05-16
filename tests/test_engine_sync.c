@@ -490,6 +490,151 @@ static void advance_test_neighbor(libospf_engine_t *engine,
                                                             router_id, state));
 }
 
+static libospf_interface_config_t make_v2_p2p_ifcfg(void)
+{
+    libospf_interface_config_t if_cfg;
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    if_cfg.area_id = 0;
+    if_cfg.mtu = 1500;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    return if_cfg;
+}
+
+static libospf_rx_meta_t make_v2_meta(uint32_t src, uint32_t dst)
+{
+    libospf_rx_meta_t meta;
+
+    memset(&meta, 0, sizeof(meta));
+    meta.src.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    meta.src.bytes.ipv4[0] = (uint8_t)(src >> 24);
+    meta.src.bytes.ipv4[1] = (uint8_t)(src >> 16);
+    meta.src.bytes.ipv4[2] = (uint8_t)(src >> 8);
+    meta.src.bytes.ipv4[3] = (uint8_t)src;
+    meta.dst.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    meta.dst.bytes.ipv4[0] = (uint8_t)(dst >> 24);
+    meta.dst.bytes.ipv4[1] = (uint8_t)(dst >> 16);
+    meta.dst.bytes.ipv4[2] = (uint8_t)(dst >> 8);
+    meta.dst.bytes.ipv4[3] = (uint8_t)dst;
+    meta.ttl = 1;
+    return meta;
+}
+
+static void build_v2_hello(uint8_t *buf, size_t buf_len, size_t *written,
+                           uint32_t router_id, uint32_t neighbor_id)
+{
+    libospf_packet_t pkt;
+    uint32_t neighbors[1];
+
+    neighbors[0] = neighbor_id;
+    libospf_packet_init(&pkt);
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_HELLO;
+    pkt.raw_type = LIBOSPF_PACKET_HELLO;
+    pkt.header.router_id = router_id;
+    pkt.header.area_id = 0;
+    pkt.body.hello.hello_interval = 10;
+    pkt.body.hello.dead_interval = 40;
+    pkt.body.hello.options = 0x02u;
+    pkt.body.hello.neighbor_count = 1;
+    pkt.body.hello.neighbors = neighbors;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, buf, buf_len, written));
+    pkt.body.hello.neighbor_count = 0;
+    pkt.body.hello.neighbors = NULL;
+    libospf_packet_destroy(&pkt);
+}
+
+static void drain_events(libospf_engine_t *engine)
+{
+    libospf_event_t event;
+
+    libospf_event_init(&event);
+    while (libospf_engine_pop_event(engine, &event) == LIBOSPF_OK) {
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    libospf_event_destroy(&event);
+}
+
+static void test_p2p_two_way_queues_initial_db_desc(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_2,
+                                   .router_id = 0x02020202u};
+    libospf_interface_config_t ifcfg = make_v2_p2p_ifcfg();
+    libospf_if_id_t if_id = 0;
+    uint8_t hello_buf[128];
+    size_t hello_len = 0;
+    libospf_rx_meta_t meta = make_v2_meta(0x0a000001u, 0xe0000005u);
+    libospf_outgoing_t out;
+    libospf_packet_t pkt;
+    size_t consumed = 0;
+
+    build_v2_hello(hello_buf, sizeof(hello_buf), &hello_len, 0x01010101u,
+                   0x02020202u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    drain_events(&engine);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello_buf, hello_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, out.data,
+                                            out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, pkt.type);
+    TEST_ASSERT((pkt.body.db_desc.flags & 0x07u) == 0x07u);
+    libospf_packet_destroy(&pkt);
+    libospf_outgoing_destroy(&out);
+    libospf_engine_destroy(&engine);
+}
+
+static void test_p2p_repeated_two_way_hello_does_not_queue_second_initial_db_desc(
+    void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_2,
+                                   .router_id = 0x02020202u};
+    libospf_interface_config_t ifcfg = make_v2_p2p_ifcfg();
+    libospf_if_id_t if_id = 0;
+    uint8_t hello_buf[128];
+    size_t hello_len = 0;
+    libospf_rx_meta_t meta = make_v2_meta(0x0a000001u, 0xe0000005u);
+    libospf_outgoing_t out;
+
+    build_v2_hello(hello_buf, sizeof(hello_buf), &hello_len, 0x01010101u,
+                   0x02020202u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    drain_events(&engine);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello_buf, hello_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
+    libospf_outgoing_destroy(&out);
+    drain_events(&engine);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello_buf, hello_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine, &out));
+
+    libospf_engine_destroy(&engine);
+}
+
 static void test_ospfv2_ls_update_installs_lsa_and_queues_ack(void)
 {
     libospf_engine_t engine;
@@ -2418,6 +2563,10 @@ static void test_ospfv2_ls_update_rejects_without_synchronized_neighbor(void)
 int main(void)
 {
     const test_case_t tests[] = {
+        {"P2P two-way queues initial DBDesc",
+         test_p2p_two_way_queues_initial_db_desc},
+        {"P2P repeated two-way Hello queues initial DBDesc once",
+         test_p2p_repeated_two_way_hello_does_not_queue_second_initial_db_desc},
         {"OSPFv2 LSUpdate installs LSA and queues LSAck",
          test_ospfv2_ls_update_installs_lsa_and_queues_ack},
         {"OSPFv2 LSUpdate floods new LSA to other area interface",

@@ -8,6 +8,52 @@
 #define OSPF_V2_HELLO_MIN_LEN 44u
 #define OSPF_V2_HELLO_BODY_LEN 20u
 #define OSPF_V2_CHECKSUM_OFFSET 12u
+#define OSPF_V2_AUTH_DATA_OFFSET 16u
+#define OSPF_V2_AUTH_DATA_LEN 8u
+
+static int v2_zeroed_checksum_byte(size_t offset)
+{
+    return offset == OSPF_V2_CHECKSUM_OFFSET ||
+           offset == OSPF_V2_CHECKSUM_OFFSET + 1u ||
+           (offset >= OSPF_V2_AUTH_DATA_OFFSET &&
+            offset - OSPF_V2_AUTH_DATA_OFFSET < OSPF_V2_AUTH_DATA_LEN);
+}
+
+static uint16_t v2_checksum(const uint8_t *buf, size_t len)
+{
+    uint32_t sum;
+    size_t i;
+
+    if (buf == NULL || len < LIBOSPF_OSPFV2_HEADER_LEN)
+        return 0;
+
+    sum = 0;
+    for (i = 0; i < len; i += 2) {
+        uint8_t high;
+        uint8_t low;
+        uint16_t word;
+
+        high = v2_zeroed_checksum_byte(i) ? 0 : buf[i];
+        low = 0;
+        if (i + 1u < len)
+            low = v2_zeroed_checksum_byte(i + 1u) ? 0 : buf[i + 1u];
+
+        word = (uint16_t)(((uint16_t)high << 8) | low);
+        sum += word;
+        while ((sum >> 16) != 0)
+            sum = (sum & 0xffffU) + (sum >> 16);
+    }
+
+    return (uint16_t)(~sum & 0xffffU);
+}
+
+static int v2_checksum_valid(const uint8_t *buf, size_t len)
+{
+    if (buf == NULL || len < LIBOSPF_OSPFV2_HEADER_LEN)
+        return 0;
+
+    return ospf_get_u16(buf + OSPF_V2_CHECKSUM_OFFSET) == v2_checksum(buf, len);
+}
 
 static libospf_packet_type_t packet_type_from_raw(uint8_t type)
 {
@@ -123,7 +169,7 @@ libospf_err_t ospf_packet_parse_v2(libospf_packet_t *pkt, const uint8_t *buf,
 
     auth_type = ospf_get_u16(buf + 14);
     if ((auth_type == LIBOSPF_AUTH_NONE || auth_type == LIBOSPF_AUTH_SIMPLE) &&
-        !ospf_checksum_valid(buf, declared_len, OSPF_V2_CHECKSUM_OFFSET))
+        !v2_checksum_valid(buf, declared_len))
         return LIBOSPF_ERR_CHECKSUM;
 
     parse_v2_header(pkt, buf, declared_len);
@@ -237,8 +283,13 @@ libospf_err_t ospf_packet_write_v2(const libospf_packet_t *pkt, uint8_t *buf,
         memcpy(buf + LIBOSPF_OSPFV2_HEADER_LEN, pkt->raw_body,
                pkt->raw_body_len);
 
-    checksum = ospf_inet_checksum(buf, packet_len, OSPF_V2_CHECKSUM_OFFSET);
-    ospf_put_u16(buf + OSPF_V2_CHECKSUM_OFFSET, checksum);
+    if (pkt->header.auth_type == LIBOSPF_AUTH_CRYPTO) {
+        /* Crypto authentication digest support is handled later. */
+        ospf_put_u16(buf + OSPF_V2_CHECKSUM_OFFSET, 0);
+    } else {
+        checksum = v2_checksum(buf, packet_len);
+        ospf_put_u16(buf + OSPF_V2_CHECKSUM_OFFSET, checksum);
+    }
 
     *written = packet_len;
     return LIBOSPF_OK;

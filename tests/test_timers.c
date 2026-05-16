@@ -1,11 +1,13 @@
 #include <libospf/engine.h>
 #include <libospf/event.h>
 #include <libospf/packet.h>
+#include <libospf/timer_adapter.h>
 
 #include "fixtures/ospf_packets.h"
 #include "test_main.h"
 
 #include <string.h>
+#include <stdint.h>
 
 static void init_engine(libospf_engine_t *engine, uint32_t router_id)
 {
@@ -158,6 +160,33 @@ static void test_tick_neighbor_dead_deadline_transitions_down(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_posix_run_once_without_deadline_is_idle_ok(void)
+{
+    libospf_engine_t engine;
+    libospf_timer_adapter_t adapter;
+    uint64_t deadline = 0;
+
+    memset(&adapter, 0, sizeof(adapter));
+    init_engine(&engine, 0x03030303u);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_timer_adapter_posix_run_once(&adapter, &engine,
+                                                            12345));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_next_deadline(&engine, &deadline));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_posix_sleep_chunk_clamps_huge_delay(void)
+{
+    uint64_t chunk = libospf_timer_adapter_posix_test_sleep_chunk_ms(UINT64_MAX);
+
+    TEST_ASSERT(chunk > 0);
+    TEST_ASSERT(chunk < UINT64_MAX);
+    TEST_ASSERT(chunk <= LIBOSPF_TIMER_ADAPTER_POSIX_MAX_SLEEP_MS);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -167,6 +196,10 @@ int main(void)
          test_next_deadline_includes_neighbor_dead_deadline},
         {"tick neighbor dead deadline transitions down",
          test_tick_neighbor_dead_deadline_transitions_down},
+        {"posix run once without deadline is idle ok",
+         test_posix_run_once_without_deadline_is_idle_ok},
+        {"posix sleep chunk clamps huge delay",
+         test_posix_sleep_chunk_clamps_huge_delay},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

@@ -26,11 +26,25 @@ struct libospf_out_handler {
 LIBOSPF_API libospf_err_t
 libospf_out_handler_init(libospf_out_handler_t *handler);
 LIBOSPF_API void libospf_out_handler_destroy(libospf_out_handler_t *handler);
+/*
+ * Configures a file descriptor transport. The caller owns the descriptor and
+ * must keep it open while the handler uses it. Sends suppress SIGPIPE where
+ * the platform provides MSG_NOSIGNAL; otherwise callers should ignore or
+ * handle SIGPIPE according to their process policy.
+ */
 LIBOSPF_API void
 libospf_out_handler_set_fd(libospf_out_handler_t *handler, int fd);
+/*
+ * Configures callback transport. Passing NULL clears callback transport and
+ * leaves the handler invalid unless a file descriptor is configured later.
+ */
 LIBOSPF_API void
 libospf_out_handler_set_ops(libospf_out_handler_t *handler,
                             const libospf_io_ops_t *ops);
+/*
+ * sent and received may be NULL. Callback return values must be between 0 and
+ * len inclusive; negative or oversized results are reported as LIBOSPF_ERR.
+ */
 LIBOSPF_API libospf_err_t
 libospf_out_handler_send(libospf_out_handler_t *handler, const uint8_t *buf,
                          size_t len, size_t *sent);

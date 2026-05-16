@@ -1,9 +1,15 @@
+#define _GNU_SOURCE
+
 #include <libospf/out_handler.h>
 
 #include "internal.h"
 
 #include <stdbool.h>
 #include <sys/socket.h>
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
 
 typedef struct out_handler_impl {
     int fd;
@@ -136,7 +142,7 @@ libospf_err_t libospf_out_handler_send(libospf_out_handler_t *handler,
     } else {
         if (fd < 0)
             return LIBOSPF_ERR_INVALID;
-        result = send(fd, buf, len, 0);
+        result = send(fd, buf, len, MSG_NOSIGNAL);
     }
 
     return out_handler_finish_result(result, len, sent);

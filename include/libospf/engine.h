@@ -83,4 +83,12 @@ libospf_engine_pop_outgoing(libospf_engine_t *engine,
                             libospf_outgoing_t *out);
 LIBOSPF_API void libospf_outgoing_destroy(libospf_outgoing_t *out);
 
+#ifdef LIBOSPF_ENABLE_TEST_API
+LIBOSPF_API libospf_err_t
+libospf_engine_test_neighbor_advance(libospf_engine_t *engine,
+                                     libospf_if_id_t if_id,
+                                     uint32_t router_id,
+                                     libospf_neighbor_state_t target);
+#endif
+
 #endif

@@ -35,6 +35,19 @@ static ospf_neighbor_t *find_neighbor(ospf_engine_impl_t *impl,
     return NULL;
 }
 
+static int interface_exists(const ospf_engine_impl_t *impl,
+                            libospf_if_id_t if_id)
+{
+    size_t i;
+
+    for (i = 0; i < impl->interface_count; i++) {
+        if (impl->interfaces[i].id == if_id)
+            return 1;
+    }
+
+    return 0;
+}
+
 static libospf_err_t ensure_neighbor_capacity(ospf_engine_impl_t *impl)
 {
     ospf_neighbor_t *grown;
@@ -149,5 +162,79 @@ libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
         ospf_hello_contains_router(pkt, impl->config.router_id))
         return transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_TWO_WAY);
 
+    return LIBOSPF_OK;
+}
+
+libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
+                                         libospf_if_id_t if_id,
+                                         uint32_t router_id,
+                                         libospf_neighbor_state_t target)
+{
+    static const libospf_neighbor_state_t sequence[] = {
+        LIBOSPF_NEIGHBOR_DOWN,     LIBOSPF_NEIGHBOR_INIT,
+        LIBOSPF_NEIGHBOR_TWO_WAY,  LIBOSPF_NEIGHBOR_EXSTART,
+        LIBOSPF_NEIGHBOR_EXCHANGE, LIBOSPF_NEIGHBOR_LOADING,
+        LIBOSPF_NEIGHBOR_FULL,
+    };
+    ospf_engine_impl_t *impl;
+    ospf_neighbor_t *neighbor;
+    size_t current_idx;
+    size_t target_idx;
+    libospf_err_t rc;
+
+    if (engine == NULL || engine->impl == NULL ||
+        target == LIBOSPF_NEIGHBOR_ATTEMPT ||
+        target > LIBOSPF_NEIGHBOR_FULL)
+        return LIBOSPF_ERR_INVALID;
+
+    impl = engine->impl;
+    current_idx = 0;
+    target_idx = 0;
+    while (target_idx < sizeof(sequence) / sizeof(sequence[0]) &&
+           sequence[target_idx] != target)
+        target_idx++;
+    if (target_idx == sizeof(sequence) / sizeof(sequence[0]))
+        return LIBOSPF_ERR_INVALID;
+
+    ospf_lock_lock(&impl->lock);
+    if (!interface_exists(impl, if_id)) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_NOT_FOUND;
+    }
+
+    neighbor = find_neighbor(impl, if_id, router_id);
+    if (neighbor == NULL) {
+        rc = ensure_neighbor_capacity(impl);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            return rc;
+        }
+
+        neighbor = &impl->neighbors[impl->neighbor_count++];
+        memset(neighbor, 0, sizeof(*neighbor));
+        neighbor->if_id = if_id;
+        neighbor->router_id = router_id;
+        neighbor->state = LIBOSPF_NEIGHBOR_DOWN;
+    }
+
+    while (current_idx < sizeof(sequence) / sizeof(sequence[0]) &&
+           sequence[current_idx] != neighbor->state)
+        current_idx++;
+    if (current_idx == sizeof(sequence) / sizeof(sequence[0]) ||
+        current_idx > target_idx) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_INVALID;
+    }
+
+    while (current_idx < target_idx) {
+        current_idx++;
+        rc = transition_neighbor(impl, neighbor, sequence[current_idx]);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            return rc;
+        }
+    }
+
+    ospf_lock_unlock(&impl->lock);
     return LIBOSPF_OK;
 }

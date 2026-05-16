@@ -140,7 +140,7 @@ static void test_tick_and_feed_datagram_return_sensible_status(void)
     libospf_if_id_t if_id = 0;
     libospf_rx_meta_t meta;
     libospf_packet_t pkt;
-    uint8_t hdr[LIBOSPF_OSPFV2_HEADER_LEN];
+    uint8_t hdr[LIBOSPF_OSPFV2_HEADER_LEN + 8u];
     size_t written = 0;
 
     memset(&cfg, 0, sizeof(cfg));
@@ -153,6 +153,10 @@ static void test_tick_and_feed_datagram_return_sensible_status(void)
     pkt.type = LIBOSPF_PACKET_DB_DESC;
     pkt.raw_type = LIBOSPF_PACKET_DB_DESC;
     pkt.header.router_id = 0x01010101u;
+    pkt.body.db_desc.interface_mtu = 1500;
+    pkt.body.db_desc.options = 0x02u;
+    pkt.body.db_desc.flags = 0x07u;
+    pkt.body.db_desc.sequence = 1u;
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_packet_write(&pkt, hdr, sizeof(hdr),
                                             &written));

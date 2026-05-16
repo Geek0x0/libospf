@@ -14,6 +14,14 @@ static void test_put_u16(uint8_t *buf, uint16_t value)
     buf[1] = (uint8_t)value;
 }
 
+static void test_put_u32(uint8_t *buf, uint32_t value)
+{
+    buf[0] = (uint8_t)(value >> 24);
+    buf[1] = (uint8_t)(value >> 16);
+    buf[2] = (uint8_t)(value >> 8);
+    buf[3] = (uint8_t)value;
+}
+
 static uint16_t test_checksum_v2(const uint8_t *buf, size_t len)
 {
     uint32_t sum;
@@ -205,6 +213,76 @@ static void test_reject_v2_bad_length(void)
     libospf_packet_destroy(&pkt);
 }
 
+static void test_v2_db_desc_minimum_body_roundtrip(void)
+{
+    libospf_packet_t pkt;
+    libospf_packet_t parsed;
+    uint8_t out[LIBOSPF_OSPFV2_HEADER_LEN + 8u];
+    size_t consumed;
+    size_t written;
+
+    libospf_packet_init(&pkt);
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_DB_DESC;
+    pkt.raw_type = LIBOSPF_PACKET_DB_DESC;
+    pkt.header.router_id = 0x01010101u;
+    pkt.header.area_id = 0;
+    pkt.body.db_desc.interface_mtu = 1500;
+    pkt.body.db_desc.options = 0x42u;
+    pkt.body.db_desc.flags = 0x07u;
+    pkt.body.db_desc.sequence = 0x10203040u;
+
+    written = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, out, sizeof(out),
+                                            &written));
+    TEST_ASSERT_EQ_SIZE(sizeof(out), written);
+    TEST_ASSERT_EQ_INT(0x05, out[24]);
+    TEST_ASSERT_EQ_INT(0xdc, out[25]);
+    TEST_ASSERT_EQ_INT(0x42, out[26]);
+    TEST_ASSERT_EQ_INT(0x07, out[27]);
+    TEST_ASSERT_EQ_INT(0x10, out[28]);
+    TEST_ASSERT_EQ_INT(0x20, out[29]);
+    TEST_ASSERT_EQ_INT(0x30, out[30]);
+    TEST_ASSERT_EQ_INT(0x40, out[31]);
+
+    consumed = 0;
+    libospf_packet_init(&parsed);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&parsed, LIBOSPF_VERSION_2, out,
+                                            written, &consumed));
+    TEST_ASSERT_EQ_SIZE(written, consumed);
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, parsed.type);
+    TEST_ASSERT_EQ_INT(1500, parsed.body.db_desc.interface_mtu);
+    TEST_ASSERT_EQ_INT(0x42, parsed.body.db_desc.options);
+    TEST_ASSERT_EQ_INT(0x07, parsed.body.db_desc.flags);
+    TEST_ASSERT_EQ_INT(0x10203040, parsed.body.db_desc.sequence);
+    TEST_ASSERT(parsed.raw_body == NULL);
+    TEST_ASSERT_EQ_SIZE(0, parsed.raw_body_len);
+    libospf_packet_destroy(&parsed);
+}
+
+static void test_reject_v2_db_desc_short_body(void)
+{
+    libospf_packet_t pkt;
+    uint8_t fixture[LIBOSPF_OSPFV2_HEADER_LEN + 7u];
+    size_t consumed;
+
+    memset(fixture, 0, sizeof(fixture));
+    fixture[0] = LIBOSPF_VERSION_2;
+    fixture[1] = LIBOSPF_PACKET_DB_DESC;
+    test_put_u16(fixture + 2, (uint16_t)sizeof(fixture));
+    test_put_u32(fixture + 4, 0x01010101u);
+    test_put_u16(fixture + 12, test_checksum_v2(fixture, sizeof(fixture)));
+
+    consumed = 0;
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, fixture,
+                                            sizeof(fixture), &consumed));
+    libospf_packet_destroy(&pkt);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -216,6 +294,9 @@ int main(void)
         {"reject v2 simple auth bad checksum",
          test_reject_v2_simple_auth_bad_checksum},
         {"reject v2 bad length", test_reject_v2_bad_length},
+        {"v2 db desc minimum body roundtrip",
+         test_v2_db_desc_minimum_body_roundtrip},
+        {"reject v2 db desc short body", test_reject_v2_db_desc_short_body},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

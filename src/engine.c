@@ -439,3 +439,12 @@ void libospf_outgoing_destroy(libospf_outgoing_t *out)
     libospf_free(out->data);
     memset(out, 0, sizeof(*out));
 }
+
+libospf_err_t
+libospf_engine_test_neighbor_advance(libospf_engine_t *engine,
+                                     libospf_if_id_t if_id,
+                                     uint32_t router_id,
+                                     libospf_neighbor_state_t target)
+{
+    return ospf_neighbor_test_advance(engine, if_id, router_id, target);
+}

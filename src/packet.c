@@ -27,7 +27,8 @@ void libospf_packet_destroy(libospf_packet_t *pkt)
     if (pkt == NULL)
         return;
 
-    libospf_free(pkt->body.hello.neighbors);
+    if (pkt->type == LIBOSPF_PACKET_HELLO)
+        libospf_free(pkt->body.hello.neighbors);
     libospf_free(pkt->raw_body);
     libospf_packet_init(pkt);
 }

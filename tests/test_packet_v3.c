@@ -147,40 +147,78 @@ static void test_reject_v3_hello_invalid_neighbor_remainder(void)
     libospf_packet_destroy(&pkt);
 }
 
-static void test_v3_raw_db_desc_roundtrip(void)
+static void test_v3_db_desc_minimum_body_roundtrip(void)
 {
     libospf_packet_t pkt;
-    uint8_t fixture[20];
-    uint8_t out[32];
+    libospf_packet_t parsed;
+    uint8_t out[LIBOSPF_OSPFV3_HEADER_LEN + 12u];
     size_t consumed;
     size_t written;
+
+    libospf_packet_init(&pkt);
+    pkt.version = LIBOSPF_VERSION_3;
+    pkt.type = LIBOSPF_PACKET_DB_DESC;
+    pkt.raw_type = LIBOSPF_PACKET_DB_DESC;
+    pkt.header.router_id = 0x01010101u;
+    pkt.header.area_id = 0;
+    pkt.header.instance_id = 3;
+    pkt.body.db_desc.interface_mtu = 1500;
+    pkt.body.db_desc.options = 0x00a1b2c3u;
+    pkt.body.db_desc.flags = 0x07u;
+    pkt.body.db_desc.sequence = 0x10203040u;
+
+    written = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, out, sizeof(out),
+                                            &written));
+    TEST_ASSERT_EQ_SIZE(sizeof(out), written);
+    TEST_ASSERT_EQ_INT(0x00, out[16]);
+    TEST_ASSERT_EQ_INT(0xa1, out[17]);
+    TEST_ASSERT_EQ_INT(0xb2, out[18]);
+    TEST_ASSERT_EQ_INT(0xc3, out[19]);
+    TEST_ASSERT_EQ_INT(0x05, out[20]);
+    TEST_ASSERT_EQ_INT(0xdc, out[21]);
+    TEST_ASSERT_EQ_INT(0x00, out[22]);
+    TEST_ASSERT_EQ_INT(0x07, out[23]);
+    TEST_ASSERT_EQ_INT(0x10, out[24]);
+    TEST_ASSERT_EQ_INT(0x20, out[25]);
+    TEST_ASSERT_EQ_INT(0x30, out[26]);
+    TEST_ASSERT_EQ_INT(0x40, out[27]);
+
+    consumed = 0;
+    libospf_packet_init(&parsed);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&parsed, LIBOSPF_VERSION_3, out,
+                                            written, &consumed));
+    TEST_ASSERT_EQ_SIZE(written, consumed);
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, parsed.type);
+    TEST_ASSERT_EQ_INT(1500, parsed.body.db_desc.interface_mtu);
+    TEST_ASSERT_EQ_INT(0x00a1b2c3, parsed.body.db_desc.options);
+    TEST_ASSERT_EQ_INT(0x07, parsed.body.db_desc.flags);
+    TEST_ASSERT_EQ_INT(0x10203040, parsed.body.db_desc.sequence);
+    TEST_ASSERT(parsed.raw_body == NULL);
+    TEST_ASSERT_EQ_SIZE(0, parsed.raw_body_len);
+    libospf_packet_destroy(&parsed);
+}
+
+static void test_reject_v3_db_desc_short_body(void)
+{
+    libospf_packet_t pkt;
+    uint8_t fixture[LIBOSPF_OSPFV3_HEADER_LEN + 11u];
+    size_t consumed;
 
     memset(fixture, 0, sizeof(fixture));
     fixture[0] = LIBOSPF_VERSION_3;
     fixture[1] = LIBOSPF_PACKET_DB_DESC;
     test_put_u16(fixture + 2, (uint16_t)sizeof(fixture));
-    test_put_u32(fixture + 4, 0x01010101U);
-    fixture[16] = 0xde;
-    fixture[17] = 0xad;
-    fixture[18] = 0xbe;
-    fixture[19] = 0xef;
+    test_put_u32(fixture + 4, 0x01010101u);
     test_put_u16(fixture + 12, test_checksum_v3(fixture, sizeof(fixture)));
 
     consumed = 0;
-    written = 0;
     libospf_packet_init(&pkt);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
                        libospf_packet_parse(&pkt, LIBOSPF_VERSION_3, fixture,
                                             sizeof(fixture), &consumed));
-    TEST_ASSERT_EQ_SIZE(sizeof(fixture), consumed);
-    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, pkt.type);
-    TEST_ASSERT_EQ_SIZE(4u, pkt.raw_body_len);
-    TEST_ASSERT_MEM_EQ(fixture + 16, pkt.raw_body, pkt.raw_body_len);
-
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
-                       libospf_packet_write(&pkt, out, sizeof(out), &written));
-    TEST_ASSERT_EQ_SIZE(sizeof(fixture), written);
-    TEST_ASSERT_MEM_EQ(fixture, out, written);
     libospf_packet_destroy(&pkt);
 }
 
@@ -193,7 +231,9 @@ int main(void)
          test_write_v3_hello_neighbor_after_20_byte_body},
         {"reject v3 hello invalid neighbor remainder",
          test_reject_v3_hello_invalid_neighbor_remainder},
-        {"v3 raw db desc roundtrip", test_v3_raw_db_desc_roundtrip},
+        {"v3 db desc minimum body roundtrip",
+         test_v3_db_desc_minimum_body_roundtrip},
+        {"reject v3 db desc short body", test_reject_v3_db_desc_short_body},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

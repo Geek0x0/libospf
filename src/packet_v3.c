@@ -7,6 +7,7 @@
 
 #define OSPF_V3_HELLO_MIN_LEN 36u
 #define OSPF_V3_HELLO_BODY_LEN 20u
+#define OSPF_V3_DB_DESC_BODY_LEN 12u
 #define OSPF_V3_CHECKSUM_OFFSET 12u
 
 static libospf_packet_type_t packet_type_from_raw(uint8_t type)
@@ -115,6 +116,33 @@ static libospf_err_t parse_v3_hello(libospf_packet_t *pkt, const uint8_t *buf,
                               body_len - OSPF_V3_HELLO_BODY_LEN);
 }
 
+static libospf_err_t parse_v3_db_desc(libospf_packet_t *pkt,
+                                      const uint8_t *buf,
+                                      uint16_t declared_len)
+{
+    const uint8_t *body;
+    size_t body_len;
+    size_t extra_len;
+
+    body = buf + LIBOSPF_OSPFV3_HEADER_LEN;
+    body_len = (size_t)declared_len - LIBOSPF_OSPFV3_HEADER_LEN;
+    if (body_len < OSPF_V3_DB_DESC_BODY_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    pkt->body.db_desc.options = ((uint32_t)body[1] << 16) |
+                                ((uint32_t)body[2] << 8) | body[3];
+    pkt->body.db_desc.interface_mtu = ospf_get_u16(body + 4);
+    pkt->body.db_desc.flags = body[7];
+    pkt->body.db_desc.sequence = ospf_get_u32(body + 8);
+
+    extra_len = body_len - OSPF_V3_DB_DESC_BODY_LEN;
+    if (extra_len == 0)
+        return LIBOSPF_OK;
+
+    return ospf_memdup(&pkt->raw_body, &pkt->raw_body_len,
+                       body + OSPF_V3_DB_DESC_BODY_LEN, extra_len);
+}
+
 libospf_err_t ospf_packet_parse_v3(libospf_packet_t *pkt, const uint8_t *buf,
                                    size_t len, size_t *consumed)
 {
@@ -147,6 +175,10 @@ libospf_err_t ospf_packet_parse_v3(libospf_packet_t *pkt, const uint8_t *buf,
             pkt->body.hello.neighbor_count = 0;
             return err;
         }
+    } else if (pkt->type == LIBOSPF_PACKET_DB_DESC) {
+        err = parse_v3_db_desc(pkt, buf, declared_len);
+        if (err != LIBOSPF_OK)
+            return err;
     } else {
         err = ospf_memdup(&pkt->raw_body, &pkt->raw_body_len,
                           buf + LIBOSPF_OSPFV3_HEADER_LEN,
@@ -173,6 +205,13 @@ static libospf_err_t v3_packet_len(const libospf_packet_t *pkt,
 
         body_len = OSPF_V3_HELLO_BODY_LEN +
                    ((size_t)pkt->body.hello.neighbor_count * 4u);
+    } else if (pkt->type == LIBOSPF_PACKET_DB_DESC) {
+        if (pkt->raw_body_len >
+            UINT16_MAX - LIBOSPF_OSPFV3_HEADER_LEN -
+                OSPF_V3_DB_DESC_BODY_LEN)
+            return LIBOSPF_ERR_BAD_LEN;
+
+        body_len = OSPF_V3_DB_DESC_BODY_LEN + pkt->raw_body_len;
     } else {
         if (pkt->raw_body_len > UINT16_MAX - LIBOSPF_OSPFV3_HEADER_LEN)
             return LIBOSPF_ERR_BAD_LEN;
@@ -189,9 +228,8 @@ static void write_v3_header(const libospf_packet_t *pkt, uint8_t *buf,
 {
     uint8_t raw_type;
 
-    raw_type = pkt->type == LIBOSPF_PACKET_HELLO
-                   ? packet_type_to_raw(pkt->type)
-                   : pkt->raw_type;
+    raw_type = pkt->type == LIBOSPF_PACKET_UNKNOWN ? pkt->raw_type
+                                                   : packet_type_to_raw(pkt->type);
     if (raw_type == 0 && pkt->type != LIBOSPF_PACKET_UNKNOWN)
         raw_type = packet_type_to_raw(pkt->type);
 
@@ -225,6 +263,22 @@ static void write_v3_hello(const libospf_hello_body_t *hello, uint8_t *buf,
                      hello->neighbors[i]);
 }
 
+static void write_v3_db_desc(const libospf_db_desc_body_t *db_desc,
+                             uint8_t *buf)
+{
+    uint8_t *body;
+
+    body = buf + LIBOSPF_OSPFV3_HEADER_LEN;
+    body[0] = 0;
+    body[1] = (uint8_t)(db_desc->options >> 16);
+    body[2] = (uint8_t)(db_desc->options >> 8);
+    body[3] = (uint8_t)db_desc->options;
+    ospf_put_u16(body + 4, db_desc->interface_mtu);
+    body[6] = 0;
+    body[7] = db_desc->flags;
+    ospf_put_u32(body + 8, db_desc->sequence);
+}
+
 libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
                                    size_t buf_len, size_t *written)
 {
@@ -243,6 +297,11 @@ libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
         if (pkt->body.hello.neighbor_count != 0 &&
             pkt->body.hello.neighbors == NULL)
             return LIBOSPF_ERR_INVALID;
+    } else if (pkt->type == LIBOSPF_PACKET_DB_DESC) {
+        if (pkt->body.db_desc.options > 0xffffffu)
+            return LIBOSPF_ERR_INVALID;
+        if (pkt->raw_body_len != 0 && pkt->raw_body == NULL)
+            return LIBOSPF_ERR_INVALID;
     } else if (pkt->raw_body_len != 0 && pkt->raw_body == NULL) {
         return LIBOSPF_ERR_INVALID;
     }
@@ -255,6 +314,12 @@ libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
     if (pkt->type == LIBOSPF_PACKET_HELLO)
         write_v3_hello(&pkt->body.hello, buf,
                        packet_len - LIBOSPF_OSPFV3_HEADER_LEN);
+    else if (pkt->type == LIBOSPF_PACKET_DB_DESC) {
+        write_v3_db_desc(&pkt->body.db_desc, buf);
+        if (pkt->raw_body_len != 0)
+            memcpy(buf + LIBOSPF_OSPFV3_HEADER_LEN + OSPF_V3_DB_DESC_BODY_LEN,
+                   pkt->raw_body, pkt->raw_body_len);
+    }
     else if (pkt->raw_body_len != 0)
         memcpy(buf + LIBOSPF_OSPFV3_HEADER_LEN, pkt->raw_body,
                pkt->raw_body_len);

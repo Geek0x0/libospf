@@ -47,12 +47,20 @@ typedef struct libospf_hello_body {
     uint32_t *neighbors;
 } libospf_hello_body_t;
 
+typedef struct libospf_db_desc_body {
+    uint16_t interface_mtu;
+    uint32_t options;
+    uint8_t flags;
+    uint32_t sequence;
+} libospf_db_desc_body_t;
+
 typedef struct libospf_packet {
     libospf_version_t version;
     libospf_packet_type_t type;
     libospf_packet_header_t header;
     union {
         libospf_hello_body_t hello;
+        libospf_db_desc_body_t db_desc;
     } body;
     uint8_t *raw_body;
     size_t raw_body_len;

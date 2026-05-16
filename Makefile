@@ -23,7 +23,7 @@ OBJ := $(SRC:src/%.c=$(OBJ_DIR)/%.o)
 DEP := $(OBJ:.o=.d)
 
 TEST_SUPPORT := tests/test_main.c tests/fixtures/alloc_tracker.c
-TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c tests/test_packet_v2.c tests/test_packet_v3.c tests/test_lsa_v2.c tests/test_lsa_v3.c tests/test_auth.c tests/test_event_queue.c tests/test_lsdb.c tests/test_engine_hello.c
+TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c tests/test_packet_v2.c tests/test_packet_v3.c tests/test_lsa_v2.c tests/test_lsa_v3.c tests/test_auth.c tests/test_event_queue.c tests/test_lsdb.c tests/test_engine_hello.c tests/test_neighbor_fsm.c
 TEST_HDR := tests/test_main.h tests/fixtures/alloc_tracker.h tests/fixtures/ospf_packets.h
 TEST_BIN := $(TEST_SRC:tests/%.c=$(TEST_DIR)/%)
 
@@ -35,6 +35,7 @@ EXAMPLE_DEP := $(EXAMPLE_OBJS:.o=.d)
 .SECONDARY: $(EXAMPLE_OBJS)
 
 CPPFLAGS := -Iinclude -Isrc
+TEST_CPPFLAGS := $(CPPFLAGS) -DLIBOSPF_ENABLE_TEST_API
 CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror -fPIC -fvisibility=hidden -MMD -MP
 LDFLAGS_SHARED := -shared
 
@@ -72,7 +73,7 @@ $(ALIAS_SHARED_LIB): $(SHARED_LIB) FORCE
 
 $(TEST_DIR)/%: tests/%.c $(TEST_SUPPORT) $(TEST_HDR) $(STATIC_LIB)
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(TEST_SUPPORT) $(STATIC_LIB) -o $@
+	$(CC) $(TEST_CPPFLAGS) $(CFLAGS) $< $(TEST_SUPPORT) $(STATIC_LIB) -o $@
 
 $(BUILD_DIR)/examples/%: $(BUILD_DIR)/examples/%.o $(STATIC_LIB)
 	@mkdir -p $(dir $@)

@@ -44,7 +44,7 @@ EOF_CONF
 
 ip netns exec "$NS" ospfd -f "$TMPDIR_INT/ospfd.conf" -i "$TMPDIR_INT/ospfd.pid" -z "$TMPDIR_INT/zserv.api" -A 127.0.0.1 -P 2604 -d
 
-rtk make examples >/dev/null
+make examples >/dev/null
 ip netns exec "$NS" build/threadsafe-0/examples/frr_ospfv2_peer veth-lib 2.2.2.2 0.0.0.0 10.0.0.2 255.255.255.252 6
 
 if ip netns exec "$NS" vtysh -c "show ip ospf neighbor" | grep -q "Full"; then

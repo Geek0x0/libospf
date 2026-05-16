@@ -1,25 +1,48 @@
 #!/bin/sh
 set -eu
 
-if [ "${LIBOSPF_RUN_INTEGRATION:-0}" != "1" ]; then
-    echo "SKIP frr_ospfv2_full: set LIBOSPF_RUN_INTEGRATION=1 to run"
-    exit 0
-fi
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+. "$SCRIPT_DIR/lib/common.sh"
 
-echo "PLAN frr_ospfv2_full:"
-echo "  - create isolated OSPFv2 topology with FRR ospfd"
-echo "  - attach libospf raw socket peer"
-echo "  - exchange Hello/DBD/LSA traffic"
-echo "  - verify adjacency and LSDB convergence"
+NAME=frr_ospfv2_full
+libospf_int_require_enabled "$NAME"
+libospf_int_require_root "$NAME"
+libospf_int_require_cmd "$NAME" ip
+libospf_int_require_cmd "$NAME" ospfd
+libospf_int_require_cmd "$NAME" vtysh
 
-if [ "$(id -u)" -ne 0 ]; then
-    echo "SKIP frr_ospfv2_full: root or equivalent raw-socket capability required"
-    exit 77
-fi
+TMPDIR_INT=$(libospf_int_tmpdir)
+NS=libospf-ospfv2-$$
+trap 'libospf_int_cleanup_ns "$NS"; rm -rf "$TMPDIR_INT"' EXIT INT TERM
 
-if ! command -v ospfd >/dev/null 2>&1; then
-    echo "SKIP frr_ospfv2_full: ospfd not found in PATH"
-    exit 77
-fi
+ip netns add "$NS"
+ip link add veth-frr type veth peer name veth-lib
+ip link set veth-frr netns "$NS"
+ip link set veth-lib netns "$NS"
+ip -n "$NS" addr add 10.0.0.1/30 dev veth-frr
+ip -n "$NS" addr add 10.0.0.2/30 dev veth-lib
+ip -n "$NS" link set lo up
+ip -n "$NS" link set veth-frr up
+ip -n "$NS" link set veth-lib up
 
-exit 0
+cat >"$TMPDIR_INT/ospfd.conf" <<'EOF_CONF'
+hostname frr
+password zebra
+log file /tmp/libospf-frr-ospfv2.log
+router ospf
+ ospf router-id 1.1.1.1
+ network 10.0.0.0/30 area 0.0.0.0
+!
+interface veth-frr
+ ip ospf network point-to-point
+ ip ospf hello-interval 1
+ ip ospf dead-interval 4
+ ip ospf retransmit-interval 1
+ ip ospf cost 10
+!
+EOF_CONF
+
+ip netns exec "$NS" ospfd -f "$TMPDIR_INT/ospfd.conf" -i "$TMPDIR_INT/ospfd.pid" -z "$TMPDIR_INT/zserv.api" -A 127.0.0.1 -P 2604 -d
+
+echo "FAIL $NAME: libospf raw peer executable is not implemented yet"
+exit 1

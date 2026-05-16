@@ -10,5 +10,8 @@
 #include <libospf/event.h>
 #include <libospf/lsdb.h>
 #include <libospf/engine.h>
+#include <libospf/out_handler.h>
+#include <libospf/io_adapter.h>
+#include <libospf/timer_adapter.h>
 
 #endif

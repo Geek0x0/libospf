@@ -16,6 +16,9 @@ LIBOSPF_API libospf_err_t libospf_lsdb_init(libospf_lsdb_t *db);
 LIBOSPF_API void libospf_lsdb_destroy(libospf_lsdb_t *db);
 LIBOSPF_API libospf_err_t libospf_lsdb_install(libospf_lsdb_t *db,
                                                const libospf_lsa_t *lsa);
+/* Returns a DB-owned pointer invalidated by subsequent mutating operations or
+ * by libospf_lsdb_destroy().
+ */
 LIBOSPF_API const libospf_lsa_t *
 libospf_lsdb_lookup(const libospf_lsdb_t *db, libospf_lsa_scope_t scope,
                     libospf_lsa_type_t type, uint32_t id,

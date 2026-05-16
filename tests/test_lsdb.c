@@ -128,6 +128,67 @@ static void test_same_sequence_and_checksum_is_ignored(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_same_sequence_higher_checksum_replaces(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t first;
+    libospf_lsa_t replacement;
+    const libospf_lsa_t *found;
+    const uint8_t first_body[] = {0xaa};
+    const uint8_t replacement_body[] = {0xbb, 0xcc};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&first, 1, 2, 0x80000001u, 0x1111, first_body,
+             sizeof(first_body));
+    make_lsa(&replacement, 1, 2, 0x80000001u, 0x2222, replacement_body,
+             sizeof(replacement_body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &first));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &replacement));
+    TEST_ASSERT_EQ_SIZE(1, libospf_lsdb_count(&db));
+
+    found = libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                LIBOSPF_LSA_ROUTER, 1, 2);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(0x80000001u, found->sequence);
+    TEST_ASSERT_EQ_INT(0x2222, found->checksum);
+    TEST_ASSERT_EQ_SIZE(sizeof(replacement_body), found->body_len);
+    TEST_ASSERT_MEM_EQ(replacement_body, found->body,
+                       sizeof(replacement_body));
+
+    libospf_lsdb_destroy(&db);
+}
+
+static void test_same_sequence_lower_checksum_is_ignored(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t first;
+    libospf_lsa_t lower_checksum;
+    const libospf_lsa_t *found;
+    const uint8_t first_body[] = {0xaa, 0xbb};
+    const uint8_t lower_body[] = {0xcc};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&first, 1, 2, 0x80000001u, 0x2222, first_body,
+             sizeof(first_body));
+    make_lsa(&lower_checksum, 1, 2, 0x80000001u, 0x1111, lower_body,
+             sizeof(lower_body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &first));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &lower_checksum));
+    TEST_ASSERT_EQ_SIZE(1, libospf_lsdb_count(&db));
+
+    found = libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                LIBOSPF_LSA_ROUTER, 1, 2);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(0x80000001u, found->sequence);
+    TEST_ASSERT_EQ_INT(0x2222, found->checksum);
+    TEST_ASSERT_EQ_SIZE(sizeof(first_body), found->body_len);
+    TEST_ASSERT_MEM_EQ(first_body, found->body, sizeof(first_body));
+
+    libospf_lsdb_destroy(&db);
+}
+
 static void test_older_sequence_is_ignored(void)
 {
     libospf_lsdb_t db;
@@ -178,14 +239,17 @@ static void test_install_deep_copies_body(void)
     libospf_lsdb_destroy(&db);
 }
 
-static void test_snapshot_contains_db_owned_lsas_and_destroy_resets_it(void)
+static void test_snapshot_copies_lsas_and_destroy_resets_it(void)
 {
     libospf_lsdb_t db;
     libospf_lsa_t first;
     libospf_lsa_t second;
+    libospf_lsa_t replacement;
     libospf_lsdb_snapshot_t snapshot;
+    const libospf_lsa_t *found;
     const uint8_t first_body[] = {0x01};
     const uint8_t second_body[] = {0x02};
+    const uint8_t replacement_body[] = {0x03, 0x04};
 
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
     memset(&snapshot, 0xff, sizeof(snapshot));
@@ -193,6 +257,8 @@ static void test_snapshot_contains_db_owned_lsas_and_destroy_resets_it(void)
              sizeof(first_body));
     make_lsa(&second, 3, 4, 0x80000002u, 0x2222, second_body,
              sizeof(second_body));
+    make_lsa(&replacement, 1, 2, 0x80000003u, 0x3333, replacement_body,
+             sizeof(replacement_body));
 
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &first));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &second));
@@ -200,17 +266,38 @@ static void test_snapshot_contains_db_owned_lsas_and_destroy_resets_it(void)
 
     TEST_ASSERT_EQ_SIZE(2, snapshot.count);
     TEST_ASSERT(snapshot.items != NULL);
-    TEST_ASSERT(snapshot.items[0] ==
+    TEST_ASSERT(snapshot.items[0] !=
                 libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
                                     LIBOSPF_LSA_ROUTER, 1, 2));
-    TEST_ASSERT(snapshot.items[1] ==
+    TEST_ASSERT(snapshot.items[1] !=
                 libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
                                     LIBOSPF_LSA_ROUTER, 3, 4));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &replacement));
+
+    found = libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                LIBOSPF_LSA_ROUTER, 1, 2);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(0x80000003u, found->sequence);
+    TEST_ASSERT_EQ_INT(0x3333, found->checksum);
+    TEST_ASSERT_MEM_EQ(replacement_body, found->body, sizeof(replacement_body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_age(&db, 3600));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_age(&db, 1));
+    TEST_ASSERT_EQ_SIZE(0, libospf_lsdb_count(&db));
+    TEST_ASSERT(libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_ROUTER, 1, 2) == NULL);
+
+    TEST_ASSERT_EQ_INT(0x80000001u, snapshot.items[0]->sequence);
+    TEST_ASSERT_EQ_INT(0x1111, snapshot.items[0]->checksum);
+    TEST_ASSERT_EQ_SIZE(sizeof(first_body), snapshot.items[0]->body_len);
+    TEST_ASSERT_MEM_EQ(first_body, snapshot.items[0]->body,
+                       sizeof(first_body));
 
     libospf_lsdb_snapshot_destroy(&snapshot);
     TEST_ASSERT(snapshot.items == NULL);
     TEST_ASSERT_EQ_SIZE(0, snapshot.count);
-    TEST_ASSERT_EQ_SIZE(2, libospf_lsdb_count(&db));
+    TEST_ASSERT_EQ_SIZE(0, libospf_lsdb_count(&db));
 
     libospf_lsdb_destroy(&db);
 }
@@ -295,10 +382,14 @@ int main(void)
          test_install_replaces_newer_sequence},
         {"same sequence and checksum is ignored",
          test_same_sequence_and_checksum_is_ignored},
+        {"same sequence higher checksum replaces",
+         test_same_sequence_higher_checksum_replaces},
+        {"same sequence lower checksum is ignored",
+         test_same_sequence_lower_checksum_is_ignored},
         {"older sequence is ignored", test_older_sequence_is_ignored},
         {"install deep copies body", test_install_deep_copies_body},
-        {"snapshot contains db-owned lsas and destroy resets it",
-         test_snapshot_contains_db_owned_lsas_and_destroy_resets_it},
+        {"snapshot copies lsas and destroy resets it",
+         test_snapshot_copies_lsas_and_destroy_resets_it},
         {"age clamps to max age and removes already max age entries",
          test_age_clamps_to_max_age_and_removes_already_max_age_entries},
         {"null inputs are handled", test_null_inputs_are_handled},

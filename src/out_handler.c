@@ -85,6 +85,7 @@ void libospf_out_handler_set_ops(libospf_out_handler_t *handler,
         return;
 
     ospf_lock_lock(&impl->lock);
+    impl->fd = -1;
     if (ops == NULL) {
         impl->has_ops = false;
         impl->ops.send_fn = NULL;

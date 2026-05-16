@@ -245,8 +245,8 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
     }
 
     declared_len = ospf_get_u16(buf + 2);
-    rc = declared_len < header_len || declared_len > len ? LIBOSPF_ERR_BAD_LEN :
-                                                           LIBOSPF_OK;
+    rc = declared_len < header_len || declared_len != len ? LIBOSPF_ERR_BAD_LEN :
+                                                            LIBOSPF_OK;
     ospf_lock_unlock(&impl->lock);
 
     return rc;

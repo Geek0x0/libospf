@@ -212,6 +212,40 @@ static void test_feed_datagram_rejects_invalid_lengths(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_feed_datagram_rejects_trailing_bytes(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    uint8_t hdr[LIBOSPF_OSPFV2_HEADER_LEN + 1u];
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.hello_interval_ms = 1000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    memset(&meta, 0, sizeof(meta));
+    memset(hdr, 0, sizeof(hdr));
+    hdr[0] = LIBOSPF_VERSION_2;
+    hdr[2] = 0;
+    hdr[3] = LIBOSPF_OSPFV2_HEADER_LEN;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hdr, sizeof(hdr)));
+
+    libospf_engine_destroy(&engine);
+}
+
 static void test_feed_datagram_rejects_wrong_version(void)
 {
     libospf_engine_t engine;
@@ -337,6 +371,8 @@ int main(void)
          test_tick_and_feed_datagram_return_sensible_status},
         {"feed datagram rejects invalid lengths",
          test_feed_datagram_rejects_invalid_lengths},
+        {"feed datagram rejects trailing bytes",
+         test_feed_datagram_rejects_trailing_bytes},
         {"feed datagram rejects wrong version",
          test_feed_datagram_rejects_wrong_version},
         {"outgoing destroy frees and resets", test_outgoing_destroy_frees_and_resets},

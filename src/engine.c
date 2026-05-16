@@ -149,6 +149,136 @@ static libospf_err_t enqueue_packet_event(ospf_engine_impl_t *impl,
     return enqueue_event(impl, &event);
 }
 
+static int lsa_newer_than_existing(const libospf_lsa_t *lsa,
+                                   const libospf_lsa_t *existing)
+{
+    if (existing == NULL)
+        return 1;
+    if (lsa->sequence != existing->sequence)
+        return lsa->sequence > existing->sequence;
+    return lsa->checksum > existing->checksum;
+}
+
+static libospf_err_t enqueue_lsa_event(ospf_engine_impl_t *impl,
+                                       libospf_event_type_t type,
+                                       libospf_if_id_t if_id,
+                                       const libospf_lsa_t *lsa)
+{
+    libospf_event_t event;
+
+    libospf_event_init(&event);
+    event.type = type;
+    event.if_id = if_id;
+    event.data.lsa.lsa_type =
+        lsa->raw_type != 0 ? lsa->raw_type : (uint16_t)lsa->type;
+    event.data.lsa.lsa_id = lsa->id;
+    event.data.lsa.advertising_router = lsa->adv_router;
+    return enqueue_event(impl, &event);
+}
+
+static libospf_err_t enqueue_outgoing(ospf_engine_impl_t *impl,
+                                      const libospf_outgoing_t *out)
+{
+    libospf_outgoing_t *queued;
+    libospf_err_t rc;
+
+    queued = libospf_malloc(sizeof(*queued));
+    if (queued == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    *queued = *out;
+    rc = ospf_queue_push(impl->outgoing, queued);
+    if (rc != LIBOSPF_OK)
+        libospf_free(queued);
+    return rc;
+}
+
+static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
+                                  const ospf_interface_t *iface,
+                                  const libospf_rx_meta_t *meta,
+                                  const libospf_packet_t *update)
+{
+    libospf_packet_t ack;
+    libospf_outgoing_t out;
+    size_t written = 0;
+    libospf_err_t rc;
+
+    memset(&out, 0, sizeof(out));
+    libospf_packet_init(&ack);
+    ack.version = update->version;
+    ack.type = LIBOSPF_PACKET_LS_ACK;
+    ack.raw_type = LIBOSPF_PACKET_LS_ACK;
+    ack.header.router_id = impl->config.router_id;
+    ack.header.area_id = iface->config.area_id;
+    ack.header.instance_id = update->header.instance_id;
+    ack.body.ls_ack.lsa_count = update->body.ls_update.lsa_count;
+    ack.body.ls_ack.headers = update->body.ls_update.lsas;
+
+    out.if_id = iface->id;
+    out.dst = meta->src;
+    out.ttl = 1;
+    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
+    if (out.data == NULL) {
+        ack.body.ls_ack.headers = NULL;
+        libospf_packet_destroy(&ack);
+        return LIBOSPF_ERR_NOMEM;
+    }
+
+    rc = libospf_packet_write(&ack, out.data, LIBOSPF_MAX_PACKET_LEN, &written);
+    ack.body.ls_ack.headers = NULL;
+    ack.body.ls_ack.lsa_count = 0;
+    libospf_packet_destroy(&ack);
+    if (rc != LIBOSPF_OK) {
+        libospf_free(out.data);
+        return rc;
+    }
+
+    out.len = written;
+    rc = enqueue_outgoing(impl, &out);
+    if (rc != LIBOSPF_OK)
+        libospf_outgoing_destroy(&out);
+    return rc;
+}
+
+static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
+                                      const ospf_interface_t *iface,
+                                      const libospf_rx_meta_t *meta,
+                                      const libospf_packet_t *pkt)
+{
+    size_t i;
+    libospf_err_t rc;
+
+    for (i = 0; i < pkt->body.ls_update.lsa_count; i++) {
+        const libospf_lsa_t *lsa = &pkt->body.ls_update.lsas[i];
+        const libospf_lsa_t *existing;
+        libospf_event_type_t event_type;
+        unsigned int flags;
+
+        flags = LIBOSPF_LSA_VALIDATE_LENGTH | LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                LIBOSPF_LSA_VALIDATE_SCOPE;
+        rc = libospf_lsa_validate(lsa, flags);
+        if (rc != LIBOSPF_OK)
+            return rc;
+
+        existing = libospf_lsdb_lookup(&impl->lsdb, lsa->scope, lsa->type,
+                                       lsa->id, lsa->adv_router);
+        if (!lsa_newer_than_existing(lsa, existing))
+            continue;
+
+        event_type = existing == NULL ? LIBOSPF_EVENT_LSA_INSTALLED
+                                      : LIBOSPF_EVENT_LSA_REPLACED;
+        rc = libospf_lsdb_install(&impl->lsdb, lsa);
+        if (rc != LIBOSPF_OK)
+            return rc;
+
+        rc = enqueue_lsa_event(impl, event_type, iface->id, lsa);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    return queue_ls_ack(impl, iface, meta, pkt);
+}
+
 libospf_err_t libospf_engine_init(libospf_engine_t *engine,
                                   const libospf_engine_config_t *cfg)
 {
@@ -163,10 +293,16 @@ libospf_err_t libospf_engine_init(libospf_engine_t *engine,
     if (impl == NULL)
         return LIBOSPF_ERR_NOMEM;
 
+    if (libospf_lsdb_init(&impl->lsdb) != LIBOSPF_OK) {
+        libospf_free(impl);
+        return LIBOSPF_ERR_NOMEM;
+    }
+
     impl->events = ospf_queue_new(free_event_item);
     impl->outgoing = ospf_queue_new(free_outgoing_item);
     if (impl->events == NULL || impl->outgoing == NULL ||
         ospf_lock_init(&impl->lock) != 0) {
+        libospf_lsdb_destroy(&impl->lsdb);
         ospf_queue_free(impl->events);
         ospf_queue_free(impl->outgoing);
         libospf_free(impl);
@@ -189,6 +325,7 @@ void libospf_engine_destroy(libospf_engine_t *engine)
 
     impl = engine->impl;
     ospf_lock_destroy(&impl->lock);
+    libospf_lsdb_destroy(&impl->lsdb);
     ospf_queue_free(impl->events);
     ospf_queue_free(impl->outgoing);
     libospf_free(impl->neighbors);
@@ -327,6 +464,13 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
     ospf_lock_lock(&impl->lock);
     if (pkt.type == LIBOSPF_PACKET_HELLO) {
         rc = ospf_neighbor_on_hello(impl, &iface_snapshot, &pkt);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            libospf_packet_destroy(&pkt);
+            return rc;
+        }
+    } else if (pkt.type == LIBOSPF_PACKET_LS_UPDATE) {
+        rc = handle_ls_update(impl, &iface_snapshot, meta, &pkt);
         if (rc != LIBOSPF_OK) {
             ospf_lock_unlock(&impl->lock);
             libospf_packet_destroy(&pkt);

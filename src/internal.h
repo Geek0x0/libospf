@@ -3,6 +3,7 @@
 
 #include <libospf/alloc.h>
 #include <libospf/engine.h>
+#include <libospf/lsdb.h>
 #include <libospf/packet.h>
 #include <libospf/types.h>
 
@@ -111,6 +112,7 @@ typedef struct ospf_engine_impl {
     size_t neighbor_count;
     size_t neighbor_capacity;
     libospf_if_id_t next_if_id;
+    libospf_lsdb_t lsdb;
     ospf_queue_t *events;
     ospf_queue_t *outgoing;
     uint64_t now_ms;

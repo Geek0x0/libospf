@@ -2,6 +2,7 @@
 #define LIBOSPF_PACKET_H
 
 #include <libospf/types.h>
+#include <libospf/lsa.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -54,6 +55,22 @@ typedef struct libospf_db_desc_body {
     uint32_t sequence;
 } libospf_db_desc_body_t;
 
+typedef struct libospf_ls_request_entry {
+    uint32_t type;
+    uint32_t id;
+    uint32_t adv_router;
+} libospf_ls_request_entry_t;
+
+typedef struct libospf_ls_update_body {
+    size_t lsa_count;
+    libospf_lsa_t *lsas;
+} libospf_ls_update_body_t;
+
+typedef struct libospf_ls_ack_body {
+    size_t lsa_count;
+    libospf_lsa_t *headers;
+} libospf_ls_ack_body_t;
+
 typedef struct libospf_packet {
     libospf_version_t version;
     libospf_packet_type_t type;
@@ -61,6 +78,12 @@ typedef struct libospf_packet {
     union {
         libospf_hello_body_t hello;
         libospf_db_desc_body_t db_desc;
+        struct {
+            size_t request_count;
+            libospf_ls_request_entry_t *requests;
+        } ls_req;
+        libospf_ls_update_body_t ls_update;
+        libospf_ls_ack_body_t ls_ack;
     } body;
     uint8_t *raw_body;
     size_t raw_body_len;

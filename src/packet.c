@@ -24,11 +24,24 @@ void libospf_packet_init(libospf_packet_t *pkt)
 
 void libospf_packet_destroy(libospf_packet_t *pkt)
 {
+    size_t i;
+
     if (pkt == NULL)
         return;
 
     if (pkt->type == LIBOSPF_PACKET_HELLO)
         libospf_free(pkt->body.hello.neighbors);
+    else if (pkt->type == LIBOSPF_PACKET_LS_REQ)
+        libospf_free(pkt->body.ls_req.requests);
+    else if (pkt->type == LIBOSPF_PACKET_LS_UPDATE) {
+        for (i = 0; i < pkt->body.ls_update.lsa_count; i++)
+            libospf_lsa_destroy(&pkt->body.ls_update.lsas[i]);
+        libospf_free(pkt->body.ls_update.lsas);
+    } else if (pkt->type == LIBOSPF_PACKET_LS_ACK) {
+        for (i = 0; i < pkt->body.ls_ack.lsa_count; i++)
+            libospf_lsa_destroy(&pkt->body.ls_ack.headers[i]);
+        libospf_free(pkt->body.ls_ack.headers);
+    }
     libospf_free(pkt->raw_body);
     libospf_packet_init(pkt);
 }

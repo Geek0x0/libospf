@@ -8,7 +8,13 @@
 #define OSPF_V3_HELLO_MIN_LEN 36u
 #define OSPF_V3_HELLO_BODY_LEN 20u
 #define OSPF_V3_DB_DESC_BODY_LEN 12u
+#define OSPF_V3_LSA_HEADER_LEN 20u
+#define OSPF_LS_REQ_ENTRY_LEN 12u
+#define OSPF_LS_UPDATE_COUNT_LEN 4u
 #define OSPF_V3_CHECKSUM_OFFSET 12u
+#define OSPF_V3_LSA_FUNCTION_MASK 0x1fffU
+#define OSPF_V3_LSA_SCOPE_MASK 0x6000U
+#define OSPF_V3_LSA_SCOPE_SHIFT 13u
 
 static libospf_packet_type_t packet_type_from_raw(uint8_t type)
 {
@@ -143,6 +149,226 @@ static libospf_err_t parse_v3_db_desc(libospf_packet_t *pkt,
                        body + OSPF_V3_DB_DESC_BODY_LEN, extra_len);
 }
 
+static libospf_lsa_type_t v3_lsa_type_from_function(uint16_t function)
+{
+    switch (function) {
+    case LIBOSPF_LSA_ROUTER:
+        return LIBOSPF_LSA_ROUTER;
+    case LIBOSPF_LSA_NETWORK:
+        return LIBOSPF_LSA_NETWORK;
+    case LIBOSPF_LSA_SUMMARY:
+        return LIBOSPF_LSA_SUMMARY;
+    case LIBOSPF_LSA_ASBR_SUMMARY:
+        return LIBOSPF_LSA_ASBR_SUMMARY;
+    case LIBOSPF_LSA_AS_EXTERNAL:
+        return LIBOSPF_LSA_AS_EXTERNAL;
+    case LIBOSPF_LSA_NSSA:
+        return LIBOSPF_LSA_NSSA;
+    case LIBOSPF_LSA_V3_LINK:
+        return LIBOSPF_LSA_V3_LINK;
+    case LIBOSPF_LSA_V3_INTRA_AREA_PREFIX:
+        return LIBOSPF_LSA_V3_INTRA_AREA_PREFIX;
+    default:
+        return LIBOSPF_LSA_UNKNOWN;
+    }
+}
+
+static libospf_lsa_scope_t v3_scope_from_raw_type(uint16_t raw_type)
+{
+    switch ((raw_type & OSPF_V3_LSA_SCOPE_MASK) >> OSPF_V3_LSA_SCOPE_SHIFT) {
+    case 0:
+        return LIBOSPF_LSA_SCOPE_LINK;
+    case 1:
+        return LIBOSPF_LSA_SCOPE_AREA;
+    case 2:
+    case 3:
+    default:
+        return LIBOSPF_LSA_SCOPE_AS;
+    }
+}
+
+static uint16_t v3_lsa_type_to_raw(const libospf_lsa_t *lsa)
+{
+    if (lsa->raw_type != 0)
+        return lsa->raw_type;
+
+    switch (lsa->scope) {
+    case LIBOSPF_LSA_SCOPE_LINK:
+        return (uint16_t)lsa->type;
+    case LIBOSPF_LSA_SCOPE_AREA:
+        return (uint16_t)(0x2000U | (uint16_t)lsa->type);
+    case LIBOSPF_LSA_SCOPE_AS:
+    default:
+        return (uint16_t)(0x4000U | (uint16_t)lsa->type);
+    }
+}
+
+static void parse_v3_lsa_header(libospf_lsa_t *lsa, const uint8_t *buf)
+{
+    uint16_t raw_type;
+
+    raw_type = ospf_get_u16(buf + 2);
+    libospf_lsa_init(lsa);
+    lsa->version = LIBOSPF_VERSION_3;
+    lsa->age = ospf_get_u16(buf);
+    lsa->raw_type = raw_type;
+    lsa->type = v3_lsa_type_from_function(raw_type & OSPF_V3_LSA_FUNCTION_MASK);
+    lsa->scope = v3_scope_from_raw_type(raw_type);
+    lsa->id = ospf_get_u32(buf + 4);
+    lsa->adv_router = ospf_get_u32(buf + 8);
+    lsa->sequence = ospf_get_u32(buf + 12);
+    lsa->checksum = ospf_get_u16(buf + 16);
+    lsa->length = ospf_get_u16(buf + 18);
+}
+
+static void write_v3_lsa_header_only(const libospf_lsa_t *lsa, uint8_t *buf)
+{
+    uint16_t length;
+
+    length = lsa->length != 0 ? lsa->length
+                              : (uint16_t)(OSPF_V3_LSA_HEADER_LEN +
+                                           lsa->body_len);
+    ospf_put_u16(buf, lsa->age);
+    ospf_put_u16(buf + 2, v3_lsa_type_to_raw(lsa));
+    ospf_put_u32(buf + 4, lsa->id);
+    ospf_put_u32(buf + 8, lsa->adv_router);
+    ospf_put_u32(buf + 12, lsa->sequence);
+    ospf_put_u16(buf + 16, lsa->checksum);
+    ospf_put_u16(buf + 18, length);
+}
+
+static void destroy_lsa_array(libospf_lsa_t *lsas, size_t count)
+{
+    size_t i;
+
+    if (lsas == NULL)
+        return;
+    for (i = 0; i < count; i++)
+        libospf_lsa_destroy(&lsas[i]);
+    libospf_free(lsas);
+}
+
+static libospf_err_t parse_v3_ls_req(libospf_packet_t *pkt,
+                                     const uint8_t *buf,
+                                     uint16_t declared_len)
+{
+    const uint8_t *body;
+    size_t body_len;
+    size_t count;
+    size_t i;
+
+    body = buf + LIBOSPF_OSPFV3_HEADER_LEN;
+    body_len = (size_t)declared_len - LIBOSPF_OSPFV3_HEADER_LEN;
+    if (body_len % OSPF_LS_REQ_ENTRY_LEN != 0)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    count = body_len / OSPF_LS_REQ_ENTRY_LEN;
+    pkt->body.ls_req.request_count = count;
+    if (count == 0)
+        return LIBOSPF_OK;
+
+    pkt->body.ls_req.requests =
+        libospf_calloc(count, sizeof(*pkt->body.ls_req.requests));
+    if (pkt->body.ls_req.requests == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    for (i = 0; i < count; i++) {
+        const uint8_t *entry = body + (i * OSPF_LS_REQ_ENTRY_LEN);
+
+        pkt->body.ls_req.requests[i].type = ospf_get_u32(entry);
+        pkt->body.ls_req.requests[i].id = ospf_get_u32(entry + 4);
+        pkt->body.ls_req.requests[i].adv_router = ospf_get_u32(entry + 8);
+    }
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t parse_v3_ls_update(libospf_packet_t *pkt,
+                                        const uint8_t *buf,
+                                        uint16_t declared_len)
+{
+    const uint8_t *body;
+    size_t body_len;
+    size_t offset;
+    size_t count;
+    size_t i;
+    libospf_lsa_t *lsas;
+
+    body = buf + LIBOSPF_OSPFV3_HEADER_LEN;
+    body_len = (size_t)declared_len - LIBOSPF_OSPFV3_HEADER_LEN;
+    if (body_len < OSPF_LS_UPDATE_COUNT_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    count = ospf_get_u32(body);
+    if (count > (body_len - OSPF_LS_UPDATE_COUNT_LEN) / OSPF_V3_LSA_HEADER_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    pkt->body.ls_update.lsa_count = count;
+    if (count == 0) {
+        if (body_len != OSPF_LS_UPDATE_COUNT_LEN)
+            return LIBOSPF_ERR_BAD_LEN;
+        return LIBOSPF_OK;
+    }
+
+    lsas = libospf_calloc(count, sizeof(*lsas));
+    if (lsas == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    offset = OSPF_LS_UPDATE_COUNT_LEN;
+    for (i = 0; i < count; i++) {
+        size_t consumed = 0;
+        libospf_err_t err;
+
+        libospf_lsa_init(&lsas[i]);
+        err = libospf_lsa_parse(&lsas[i], LIBOSPF_VERSION_3,
+                                LIBOSPF_LSA_SCOPE_AREA, body + offset,
+                                body_len - offset, &consumed);
+        if (err != LIBOSPF_OK) {
+            destroy_lsa_array(lsas, count);
+            return err;
+        }
+        offset += consumed;
+    }
+
+    if (offset != body_len) {
+        destroy_lsa_array(lsas, count);
+        return LIBOSPF_ERR_BAD_LEN;
+    }
+
+    pkt->body.ls_update.lsas = lsas;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t parse_v3_ls_ack(libospf_packet_t *pkt,
+                                     const uint8_t *buf,
+                                     uint16_t declared_len)
+{
+    const uint8_t *body;
+    size_t body_len;
+    size_t count;
+    size_t i;
+
+    body = buf + LIBOSPF_OSPFV3_HEADER_LEN;
+    body_len = (size_t)declared_len - LIBOSPF_OSPFV3_HEADER_LEN;
+    if (body_len % OSPF_V3_LSA_HEADER_LEN != 0)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    count = body_len / OSPF_V3_LSA_HEADER_LEN;
+    pkt->body.ls_ack.lsa_count = count;
+    if (count == 0)
+        return LIBOSPF_OK;
+
+    pkt->body.ls_ack.headers =
+        libospf_calloc(count, sizeof(*pkt->body.ls_ack.headers));
+    if (pkt->body.ls_ack.headers == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    for (i = 0; i < count; i++)
+        parse_v3_lsa_header(&pkt->body.ls_ack.headers[i],
+                            body + (i * OSPF_V3_LSA_HEADER_LEN));
+
+    return LIBOSPF_OK;
+}
+
 libospf_err_t ospf_packet_parse_v3(libospf_packet_t *pkt, const uint8_t *buf,
                                    size_t len, size_t *consumed)
 {
@@ -179,6 +405,18 @@ libospf_err_t ospf_packet_parse_v3(libospf_packet_t *pkt, const uint8_t *buf,
         err = parse_v3_db_desc(pkt, buf, declared_len);
         if (err != LIBOSPF_OK)
             return err;
+    } else if (pkt->type == LIBOSPF_PACKET_LS_REQ) {
+        err = parse_v3_ls_req(pkt, buf, declared_len);
+        if (err != LIBOSPF_OK)
+            return err;
+    } else if (pkt->type == LIBOSPF_PACKET_LS_UPDATE) {
+        err = parse_v3_ls_update(pkt, buf, declared_len);
+        if (err != LIBOSPF_OK)
+            return err;
+    } else if (pkt->type == LIBOSPF_PACKET_LS_ACK) {
+        err = parse_v3_ls_ack(pkt, buf, declared_len);
+        if (err != LIBOSPF_OK)
+            return err;
     } else {
         err = ospf_memdup(&pkt->raw_body, &pkt->raw_body_len,
                           buf + LIBOSPF_OSPFV3_HEADER_LEN,
@@ -195,6 +433,7 @@ static libospf_err_t v3_packet_len(const libospf_packet_t *pkt,
                                    size_t *packet_len)
 {
     size_t body_len;
+    size_t i;
 
     if (pkt->type == LIBOSPF_PACKET_HELLO) {
         if (pkt->body.hello.neighbor_count >
@@ -212,6 +451,48 @@ static libospf_err_t v3_packet_len(const libospf_packet_t *pkt,
             return LIBOSPF_ERR_BAD_LEN;
 
         body_len = OSPF_V3_DB_DESC_BODY_LEN + pkt->raw_body_len;
+    } else if (pkt->type == LIBOSPF_PACKET_LS_REQ) {
+        if (pkt->raw_body_len != 0) {
+            if (pkt->raw_body_len > UINT16_MAX - LIBOSPF_OSPFV3_HEADER_LEN)
+                return LIBOSPF_ERR_BAD_LEN;
+            body_len = pkt->raw_body_len;
+        } else {
+            if (pkt->body.ls_req.request_count >
+                (UINT16_MAX - LIBOSPF_OSPFV3_HEADER_LEN) /
+                    OSPF_LS_REQ_ENTRY_LEN)
+                return LIBOSPF_ERR_BAD_LEN;
+            body_len = pkt->body.ls_req.request_count * OSPF_LS_REQ_ENTRY_LEN;
+        }
+    } else if (pkt->type == LIBOSPF_PACKET_LS_UPDATE) {
+        if (pkt->raw_body_len != 0) {
+            if (pkt->raw_body_len > UINT16_MAX - LIBOSPF_OSPFV3_HEADER_LEN)
+                return LIBOSPF_ERR_BAD_LEN;
+            body_len = pkt->raw_body_len;
+        } else {
+            body_len = OSPF_LS_UPDATE_COUNT_LEN;
+            for (i = 0; i < pkt->body.ls_update.lsa_count; i++) {
+                const libospf_lsa_t *lsa = &pkt->body.ls_update.lsas[i];
+
+                if (lsa->body_len > UINT16_MAX - OSPF_V3_LSA_HEADER_LEN ||
+                    body_len >
+                        UINT16_MAX - LIBOSPF_OSPFV3_HEADER_LEN -
+                            OSPF_V3_LSA_HEADER_LEN - lsa->body_len)
+                    return LIBOSPF_ERR_BAD_LEN;
+                body_len += OSPF_V3_LSA_HEADER_LEN + lsa->body_len;
+            }
+        }
+    } else if (pkt->type == LIBOSPF_PACKET_LS_ACK) {
+        if (pkt->raw_body_len != 0) {
+            if (pkt->raw_body_len > UINT16_MAX - LIBOSPF_OSPFV3_HEADER_LEN)
+                return LIBOSPF_ERR_BAD_LEN;
+            body_len = pkt->raw_body_len;
+        } else {
+            if (pkt->body.ls_ack.lsa_count >
+                (UINT16_MAX - LIBOSPF_OSPFV3_HEADER_LEN) /
+                    OSPF_V3_LSA_HEADER_LEN)
+                return LIBOSPF_ERR_BAD_LEN;
+            body_len = pkt->body.ls_ack.lsa_count * OSPF_V3_LSA_HEADER_LEN;
+        }
     } else {
         if (pkt->raw_body_len > UINT16_MAX - LIBOSPF_OSPFV3_HEADER_LEN)
             return LIBOSPF_ERR_BAD_LEN;
@@ -279,6 +560,56 @@ static void write_v3_db_desc(const libospf_db_desc_body_t *db_desc,
     ospf_put_u32(body + 8, db_desc->sequence);
 }
 
+static void write_v3_ls_req(const libospf_packet_t *pkt, uint8_t *buf)
+{
+    uint8_t *body;
+    size_t i;
+
+    body = buf + LIBOSPF_OSPFV3_HEADER_LEN;
+    for (i = 0; i < pkt->body.ls_req.request_count; i++) {
+        ospf_put_u32(body + (i * OSPF_LS_REQ_ENTRY_LEN),
+                     pkt->body.ls_req.requests[i].type);
+        ospf_put_u32(body + (i * OSPF_LS_REQ_ENTRY_LEN) + 4,
+                     pkt->body.ls_req.requests[i].id);
+        ospf_put_u32(body + (i * OSPF_LS_REQ_ENTRY_LEN) + 8,
+                     pkt->body.ls_req.requests[i].adv_router);
+    }
+}
+
+static libospf_err_t write_v3_ls_update(const libospf_packet_t *pkt,
+                                        uint8_t *buf)
+{
+    uint8_t *body;
+    size_t offset;
+    size_t i;
+
+    body = buf + LIBOSPF_OSPFV3_HEADER_LEN;
+    ospf_put_u32(body, (uint32_t)pkt->body.ls_update.lsa_count);
+    offset = OSPF_LS_UPDATE_COUNT_LEN;
+    for (i = 0; i < pkt->body.ls_update.lsa_count; i++) {
+        size_t written = 0;
+        libospf_err_t err;
+
+        err = libospf_lsa_write(&pkt->body.ls_update.lsas[i], body + offset,
+                                UINT16_MAX - offset, &written);
+        if (err != LIBOSPF_OK)
+            return err;
+        offset += written;
+    }
+    return LIBOSPF_OK;
+}
+
+static void write_v3_ls_ack(const libospf_packet_t *pkt, uint8_t *buf)
+{
+    uint8_t *body;
+    size_t i;
+
+    body = buf + LIBOSPF_OSPFV3_HEADER_LEN;
+    for (i = 0; i < pkt->body.ls_ack.lsa_count; i++)
+        write_v3_lsa_header_only(&pkt->body.ls_ack.headers[i],
+                                 body + (i * OSPF_V3_LSA_HEADER_LEN));
+}
+
 libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
                                    size_t buf_len, size_t *written)
 {
@@ -302,6 +633,26 @@ libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
             return LIBOSPF_ERR_INVALID;
         if (pkt->raw_body_len != 0 && pkt->raw_body == NULL)
             return LIBOSPF_ERR_INVALID;
+    } else if (pkt->type == LIBOSPF_PACKET_LS_REQ) {
+        if (pkt->raw_body_len != 0 && pkt->raw_body == NULL)
+            return LIBOSPF_ERR_INVALID;
+        if (pkt->raw_body_len == 0 && pkt->body.ls_req.request_count != 0 &&
+            pkt->body.ls_req.requests == NULL)
+            return LIBOSPF_ERR_INVALID;
+    } else if (pkt->type == LIBOSPF_PACKET_LS_UPDATE) {
+        if (pkt->raw_body_len != 0 && pkt->raw_body == NULL)
+            return LIBOSPF_ERR_INVALID;
+        if (pkt->raw_body_len == 0 &&
+            (pkt->body.ls_update.lsa_count > UINT32_MAX ||
+             (pkt->body.ls_update.lsa_count != 0 &&
+              pkt->body.ls_update.lsas == NULL)))
+            return LIBOSPF_ERR_INVALID;
+    } else if (pkt->type == LIBOSPF_PACKET_LS_ACK) {
+        if (pkt->raw_body_len != 0 && pkt->raw_body == NULL)
+            return LIBOSPF_ERR_INVALID;
+        if (pkt->raw_body_len == 0 && pkt->body.ls_ack.lsa_count != 0 &&
+            pkt->body.ls_ack.headers == NULL)
+            return LIBOSPF_ERR_INVALID;
     } else if (pkt->raw_body_len != 0 && pkt->raw_body == NULL) {
         return LIBOSPF_ERR_INVALID;
     }
@@ -319,10 +670,31 @@ libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
         if (pkt->raw_body_len != 0)
             memcpy(buf + LIBOSPF_OSPFV3_HEADER_LEN + OSPF_V3_DB_DESC_BODY_LEN,
                    pkt->raw_body, pkt->raw_body_len);
-    }
-    else if (pkt->raw_body_len != 0)
+    } else if (pkt->type == LIBOSPF_PACKET_LS_REQ) {
+        if (pkt->raw_body_len != 0)
+            memcpy(buf + LIBOSPF_OSPFV3_HEADER_LEN, pkt->raw_body,
+                   pkt->raw_body_len);
+        else
+            write_v3_ls_req(pkt, buf);
+    } else if (pkt->type == LIBOSPF_PACKET_LS_UPDATE) {
+        if (pkt->raw_body_len != 0)
+            memcpy(buf + LIBOSPF_OSPFV3_HEADER_LEN, pkt->raw_body,
+                   pkt->raw_body_len);
+        else {
+            err = write_v3_ls_update(pkt, buf);
+            if (err != LIBOSPF_OK)
+                return err;
+        }
+    } else if (pkt->type == LIBOSPF_PACKET_LS_ACK) {
+        if (pkt->raw_body_len != 0)
+            memcpy(buf + LIBOSPF_OSPFV3_HEADER_LEN, pkt->raw_body,
+                   pkt->raw_body_len);
+        else
+            write_v3_ls_ack(pkt, buf);
+    } else if (pkt->raw_body_len != 0) {
         memcpy(buf + LIBOSPF_OSPFV3_HEADER_LEN, pkt->raw_body,
                pkt->raw_body_len);
+    }
 
     checksum = ospf_inet_checksum(buf, packet_len, OSPF_V3_CHECKSUM_OFFSET);
     ospf_put_u16(buf + OSPF_V3_CHECKSUM_OFFSET, checksum);

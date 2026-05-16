@@ -41,6 +41,7 @@ symbols. The test archive is built with `LIBOSPF_ENABLE_TEST_API` and may expose
 the documented test-only allowlist:
 
 - `libospf_engine_test_neighbor_advance`
+- `libospf_timer_adapter_posix_test_sleep_chunk_ms`
 - `ospf_neighbor_test_advance`
 
 ## Optional FRR integration

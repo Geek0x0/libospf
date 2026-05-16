@@ -47,7 +47,9 @@ LDFLAGS_SHARED := -shared
 LDFLAGS_EXTRA ?=
 SANITIZER_CFLAGS ?= -fsanitize=address,undefined -fno-omit-frame-pointer
 SANITIZER_LDFLAGS ?= -fsanitize=address,undefined
-TEST_ONLY_SYMBOLS := libospf_engine_test_neighbor_advance ospf_neighbor_test_advance
+TEST_ONLY_SYMBOLS := libospf_engine_test_neighbor_advance \
+	libospf_timer_adapter_posix_test_sleep_chunk_ms \
+	ospf_neighbor_test_advance
 
 ifeq ($(THREADSAFE),1)
 CPPFLAGS += -DOSPF_THREADSAFE
@@ -133,8 +135,8 @@ integration:
 	done
 
 symbol-check: $(STATIC_LIB) $(TEST_STATIC_LIB) $(SHARED_LIB)
-	@readelf -Ws $(STATIC_LIB) | awk -v tests="$(TEST_ONLY_SYMBOLS)" 'BEGIN { split(tests, allowed); for (i in allowed) test_only[allowed[i]]=1 } $$4 ~ /^(FUNC|OBJECT|NOTYPE)$$/ && $$5 ~ /^(GLOBAL|WEAK)$$/ && $$6 == "DEFAULT" && $$7 != "UND" && $$7 != "ABS" { if ($$8 !~ /^libospf_/) { print "unexpected public static symbol: " $$8; bad=1 } if ($$8 in test_only) { print "test-only symbol in static library: " $$8; bad=1 } } END { exit bad }'
-	@readelf -Ws $(TEST_STATIC_LIB) | awk -v tests="$(TEST_ONLY_SYMBOLS)" 'BEGIN { split(tests, allowed); for (i in allowed) test_only[allowed[i]]=1 } $$4 ~ /^(FUNC|OBJECT|NOTYPE)$$/ && $$5 ~ /^(GLOBAL|WEAK)$$/ && $$6 == "DEFAULT" && $$7 != "UND" && $$7 != "ABS" && $$8 !~ /^libospf_/ && !($$8 in test_only) { print "unexpected public test static symbol: " $$8; bad=1 } END { exit bad }'
+	@readelf -Ws $(STATIC_LIB) | awk -v tests="$(TEST_ONLY_SYMBOLS)" 'BEGIN { split(tests, allowed); for (i in allowed) test_only[allowed[i]]=1 } $$4 ~ /^(FUNC|OBJECT|NOTYPE)$$/ && $$5 ~ /^(GLOBAL|WEAK)$$/ && $$7 != "UND" && $$7 != "ABS" { if ($$6 == "DEFAULT" && $$8 !~ /^libospf_/) { print "unexpected public static symbol: " $$8; bad=1 } if ($$8 in test_only) { print "test-only symbol in static library: " $$8; bad=1 } } END { exit bad }'
+	@readelf -Ws $(TEST_STATIC_LIB) | awk -v tests="$(TEST_ONLY_SYMBOLS)" 'BEGIN { split(tests, allowed); for (i in allowed) test_only[allowed[i]]=1 } $$4 ~ /^(FUNC|OBJECT|NOTYPE)$$/ && $$5 ~ /^(GLOBAL|WEAK)$$/ && $$7 != "UND" && $$7 != "ABS" { if ($$6 == "DEFAULT" && $$8 !~ /^libospf_/ && !($$8 in test_only)) { print "unexpected public test static symbol: " $$8; bad=1 } if ($$8 ~ /(^|_)test(_|$$)/ && !($$8 in test_only)) { print "test-only symbol missing from allowlist: " $$8; bad=1 } if ($$8 in test_only) seen[$$8]=1 } END { for (name in test_only) { if (!(name in seen)) { print "expected test-only symbol missing from test archive: " name; bad=1 } } exit bad }'
 	@readelf -Ws $(SHARED_LIB) | awk '$$4 ~ /^(FUNC|OBJECT|NOTYPE)$$/ && $$5 ~ /^(GLOBAL|WEAK)$$/ && $$6 == "DEFAULT" && $$7 != "UND" && $$7 != "ABS" && $$8 !~ /^libospf_/ { print "unexpected exported shared symbol: " $$8; bad=1 } END { exit bad }'
 	@readelf -Ws $(SHARED_LIB) | awk '$$4 ~ /^(FUNC|OBJECT|NOTYPE)$$/ && $$5 ~ /^(GLOBAL|WEAK)$$/ && $$6 == "DEFAULT" && $$7 != "UND" && $$8 == "libospf_strerror" { found=1 } END { exit found ? 0 : 1 }'
 

@@ -2,6 +2,8 @@
 #define LIBOSPF_INTERNAL_H
 
 #include <libospf/alloc.h>
+#include <libospf/engine.h>
+#include <libospf/packet.h>
 #include <libospf/types.h>
 
 #include <stdint.h>
@@ -59,6 +61,9 @@ static inline void ospf_lock_unlock(ospf_lock_t *lock)
 
 #endif
 
+typedef void (*ospf_queue_free_fn)(void *item);
+typedef struct ospf_queue ospf_queue_t;
+
 static inline uint16_t ospf_get_u16(const uint8_t *buf)
 {
     return (uint16_t)(((uint16_t)buf[0] << 8) | buf[1]);
@@ -84,6 +89,34 @@ static inline void ospf_put_u32(uint8_t *buf, uint32_t value)
     buf[3] = (uint8_t)value;
 }
 
+typedef struct ospf_interface {
+    libospf_if_id_t id;
+    libospf_interface_config_t config;
+    uint64_t hello_deadline_ms;
+} ospf_interface_t;
+
+typedef struct ospf_neighbor {
+    libospf_if_id_t if_id;
+    uint32_t router_id;
+    libospf_neighbor_state_t state;
+    uint64_t dead_deadline_ms;
+} ospf_neighbor_t;
+
+typedef struct ospf_engine_impl {
+    libospf_engine_config_t config;
+    ospf_interface_t *interfaces;
+    size_t interface_count;
+    size_t interface_capacity;
+    ospf_neighbor_t *neighbors;
+    size_t neighbor_count;
+    size_t neighbor_capacity;
+    libospf_if_id_t next_if_id;
+    ospf_queue_t *events;
+    ospf_queue_t *outgoing;
+    uint64_t now_ms;
+    ospf_lock_t lock;
+} ospf_engine_impl_t;
+
 uint16_t ospf_inet_checksum(const uint8_t *buf, size_t len,
                             size_t checksum_offset);
 int ospf_checksum_valid(const uint8_t *buf, size_t len,
@@ -91,14 +124,15 @@ int ospf_checksum_valid(const uint8_t *buf, size_t len,
 uint16_t ospf_fletcher16(const uint8_t *buf, size_t len,
                          size_t checksum_offset);
 
-typedef void (*ospf_queue_free_fn)(void *item);
-typedef struct ospf_queue ospf_queue_t;
-
 ospf_queue_t *ospf_queue_new(ospf_queue_free_fn free_fn);
 void ospf_queue_free(ospf_queue_t *queue);
 libospf_err_t ospf_queue_push(ospf_queue_t *queue, void *item);
 void *ospf_queue_pop(ospf_queue_t *queue);
 size_t ospf_queue_count(const ospf_queue_t *queue);
+
+libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
+                                     const ospf_interface_t *iface,
+                                     const libospf_packet_t *pkt);
 
 static inline libospf_err_t ospf_memdup(uint8_t **dst, size_t *dst_len,
                                         const uint8_t *src, size_t len)

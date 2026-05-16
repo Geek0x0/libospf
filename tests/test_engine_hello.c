@@ -391,13 +391,40 @@ static int add_test_interface(libospf_engine_t *engine,
     return libospf_engine_add_interface(engine, &if_cfg, if_id);
 }
 
+static void assert_drained_events_include_neighbor_transition_and_accept(
+    libospf_engine_t *engine, libospf_if_id_t if_id, uint32_t router_id,
+    libospf_neighbor_state_t old_state, libospf_neighbor_state_t new_state)
+{
+    libospf_event_t ev;
+    int saw_neighbor = 0;
+    int saw_accept = 0;
+
+    libospf_event_init(&ev);
+    while (libospf_engine_pop_event(engine, &ev) == LIBOSPF_OK) {
+        if (ev.type == LIBOSPF_EVENT_NEIGHBOR_STATE &&
+            ev.if_id == if_id &&
+            ev.data.neighbor_state.router_id == router_id &&
+            ev.data.neighbor_state.old_state == old_state &&
+            ev.data.neighbor_state.new_state == new_state)
+            saw_neighbor = 1;
+
+        if (ev.type == LIBOSPF_EVENT_PACKET_ACCEPTED && ev.if_id == if_id)
+            saw_accept = 1;
+
+        libospf_event_destroy(&ev);
+        libospf_event_init(&ev);
+    }
+
+    TEST_ASSERT(saw_neighbor);
+    TEST_ASSERT(saw_accept);
+}
+
 static void test_feed_ospfv2_hello_creates_init_neighbor_event(void)
 {
     libospf_engine_t engine;
     libospf_engine_config_t cfg;
     libospf_if_id_t if_id = 0;
     libospf_rx_meta_t meta;
-    libospf_event_t ev;
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
@@ -412,16 +439,9 @@ static void test_feed_ospfv2_hello_creates_init_neighbor_event(void)
                            &engine, if_id, &meta, fixture_ospfv2_hello_noauth,
                            sizeof(fixture_ospfv2_hello_noauth)));
 
-    libospf_event_init(&ev);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &ev));
-    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_NEIGHBOR_STATE, ev.type);
-    TEST_ASSERT_EQ_INT(if_id, ev.if_id);
-    TEST_ASSERT_EQ_INT(0x01010101u, ev.data.neighbor_state.router_id);
-    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_DOWN,
-                       ev.data.neighbor_state.old_state);
-    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_INIT,
-                       ev.data.neighbor_state.new_state);
-    libospf_event_destroy(&ev);
+    assert_drained_events_include_neighbor_transition_and_accept(
+        &engine, if_id, 0x01010101u, LIBOSPF_NEIGHBOR_DOWN,
+        LIBOSPF_NEIGHBOR_INIT);
 
     libospf_engine_destroy(&engine);
 }
@@ -432,7 +452,6 @@ static void test_feed_ospfv3_hello_creates_init_neighbor_event(void)
     libospf_engine_config_t cfg;
     libospf_if_id_t if_id = 0;
     libospf_rx_meta_t meta;
-    libospf_event_t ev;
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
@@ -447,22 +466,18 @@ static void test_feed_ospfv3_hello_creates_init_neighbor_event(void)
                                                    fixture_ospfv3_hello,
                                                    sizeof(fixture_ospfv3_hello)));
 
-    libospf_event_init(&ev);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &ev));
-    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_NEIGHBOR_STATE, ev.type);
-    TEST_ASSERT_EQ_INT(if_id, ev.if_id);
-    TEST_ASSERT_EQ_INT(0x01010101u, ev.data.neighbor_state.router_id);
-    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_DOWN,
-                       ev.data.neighbor_state.old_state);
-    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_INIT,
-                       ev.data.neighbor_state.new_state);
-    libospf_event_destroy(&ev);
+    assert_drained_events_include_neighbor_transition_and_accept(
+        &engine, if_id, 0x01010101u, LIBOSPF_NEIGHBOR_DOWN,
+        LIBOSPF_NEIGHBOR_INIT);
 
     libospf_engine_destroy(&engine);
 }
 
-static void build_ospfv2_hello_with_neighbor(uint32_t neighbor_id, uint8_t *buf,
-                                             size_t buf_len, size_t *written)
+static void build_hello_with_neighbor(libospf_version_t version,
+                                      const uint8_t *fixture,
+                                      size_t fixture_len,
+                                      uint32_t neighbor_id, uint8_t *buf,
+                                      size_t buf_len, size_t *written)
 {
     libospf_packet_t pkt;
     uint32_t *neighbors;
@@ -470,10 +485,8 @@ static void build_ospfv2_hello_with_neighbor(uint32_t neighbor_id, uint8_t *buf,
 
     libospf_packet_init(&pkt);
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
-                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2,
-                                            fixture_ospfv2_hello_noauth,
-                                            sizeof(fixture_ospfv2_hello_noauth),
-                                            &consumed));
+                       libospf_packet_parse(&pkt, version, fixture,
+                                            fixture_len, &consumed));
     neighbors = libospf_malloc(sizeof(*neighbors));
     TEST_ASSERT(neighbors != NULL);
     neighbors[0] = neighbor_id;
@@ -484,13 +497,12 @@ static void build_ospfv2_hello_with_neighbor(uint32_t neighbor_id, uint8_t *buf,
     libospf_packet_destroy(&pkt);
 }
 
-static void test_feed_hello_listing_us_advances_neighbor_to_two_way(void)
+static void test_feed_ospfv2_hello_listing_us_advances_neighbor_to_two_way(void)
 {
     libospf_engine_t engine;
     libospf_engine_config_t cfg;
     libospf_if_id_t if_id = 0;
     libospf_rx_meta_t meta;
-    libospf_event_t ev;
     uint8_t hello[64];
     size_t hello_len = 0;
 
@@ -500,37 +512,64 @@ static void test_feed_hello_listing_us_advances_neighbor_to_two_way(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        add_test_interface(&engine, LIBOSPF_VERSION_2, &if_id));
-    build_ospfv2_hello_with_neighbor(cfg.router_id, hello, sizeof(hello),
-                                     &hello_len);
+    build_hello_with_neighbor(LIBOSPF_VERSION_2, fixture_ospfv2_hello_noauth,
+                              sizeof(fixture_ospfv2_hello_noauth),
+                              cfg.router_id, hello, sizeof(hello),
+                              &hello_len);
 
     init_test_meta(&meta);
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_feed_datagram(
                            &engine, if_id, &meta, fixture_ospfv2_hello_noauth,
                            sizeof(fixture_ospfv2_hello_noauth)));
-    libospf_event_init(&ev);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &ev));
-    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_INIT,
-                       ev.data.neighbor_state.new_state);
-    libospf_event_destroy(&ev);
-    libospf_event_init(&ev);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &ev));
-    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_PACKET_ACCEPTED, ev.type);
-    libospf_event_destroy(&ev);
+    assert_drained_events_include_neighbor_transition_and_accept(
+        &engine, if_id, 0x01010101u, LIBOSPF_NEIGHBOR_DOWN,
+        LIBOSPF_NEIGHBOR_INIT);
 
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_feed_datagram(&engine, if_id, &meta,
                                                    hello, hello_len));
-    libospf_event_init(&ev);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &ev));
-    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_NEIGHBOR_STATE, ev.type);
-    TEST_ASSERT_EQ_INT(if_id, ev.if_id);
-    TEST_ASSERT_EQ_INT(0x01010101u, ev.data.neighbor_state.router_id);
-    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_INIT,
-                       ev.data.neighbor_state.old_state);
-    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_TWO_WAY,
-                       ev.data.neighbor_state.new_state);
-    libospf_event_destroy(&ev);
+    assert_drained_events_include_neighbor_transition_and_accept(
+        &engine, if_id, 0x01010101u, LIBOSPF_NEIGHBOR_INIT,
+        LIBOSPF_NEIGHBOR_TWO_WAY);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_feed_ospfv3_hello_listing_us_advances_neighbor_to_two_way(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    uint8_t hello[64];
+    size_t hello_len = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       add_test_interface(&engine, LIBOSPF_VERSION_3, &if_id));
+    build_hello_with_neighbor(LIBOSPF_VERSION_3, fixture_ospfv3_hello,
+                              sizeof(fixture_ospfv3_hello), cfg.router_id,
+                              hello, sizeof(hello), &hello_len);
+
+    init_test_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   fixture_ospfv3_hello,
+                                                   sizeof(fixture_ospfv3_hello)));
+    assert_drained_events_include_neighbor_transition_and_accept(
+        &engine, if_id, 0x01010101u, LIBOSPF_NEIGHBOR_DOWN,
+        LIBOSPF_NEIGHBOR_INIT);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello, hello_len));
+    assert_drained_events_include_neighbor_transition_and_accept(
+        &engine, if_id, 0x01010101u, LIBOSPF_NEIGHBOR_INIT,
+        LIBOSPF_NEIGHBOR_TWO_WAY);
 
     libospf_engine_destroy(&engine);
 }
@@ -559,8 +598,10 @@ int main(void)
          test_feed_ospfv2_hello_creates_init_neighbor_event},
         {"feed OSPFv3 hello creates init neighbor event",
          test_feed_ospfv3_hello_creates_init_neighbor_event},
-        {"feed hello listing us advances neighbor to two-way",
-         test_feed_hello_listing_us_advances_neighbor_to_two_way},
+        {"feed OSPFv2 hello listing us advances neighbor to two-way",
+         test_feed_ospfv2_hello_listing_us_advances_neighbor_to_two_way},
+        {"feed OSPFv3 hello listing us advances neighbor to two-way",
+         test_feed_ospfv3_hello_listing_us_advances_neighbor_to_two_way},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

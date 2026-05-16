@@ -6,36 +6,6 @@
 #include <stdint.h>
 #include <string.h>
 
-typedef struct ospf_interface {
-    libospf_if_id_t id;
-    libospf_interface_config_t config;
-    uint64_t hello_deadline_ms;
-} ospf_interface_t;
-
-typedef struct ospf_neighbor {
-    libospf_if_id_t if_id;
-    uint32_t router_id;
-    libospf_neighbor_state_t state;
-    uint64_t dead_deadline_ms;
-} ospf_neighbor_t;
-
-typedef struct ospf_engine_impl {
-    libospf_engine_config_t config;
-    ospf_interface_t *interfaces;
-    size_t interface_count;
-    size_t interface_capacity;
-    ospf_neighbor_t *neighbors;
-    size_t neighbor_count;
-    size_t neighbor_capacity;
-    libospf_if_id_t next_if_id;
-    ospf_queue_t *events;
-    ospf_queue_t *outgoing;
-    uint64_t now_ms;
-    ospf_lock_t lock;
-} ospf_engine_impl_t;
-
-int ospf_hello_contains_router(const libospf_packet_t *pkt, uint32_t router_id);
-
 static void free_event_item(void *item)
 {
     libospf_event_t *event = item;
@@ -106,21 +76,6 @@ static ospf_interface_t *find_interface(ospf_engine_impl_t *impl,
     return NULL;
 }
 
-static ospf_neighbor_t *find_neighbor(ospf_engine_impl_t *impl,
-                                      libospf_if_id_t if_id,
-                                      uint32_t router_id)
-{
-    size_t i;
-
-    for (i = 0; i < impl->neighbor_count; i++) {
-        if (impl->neighbors[i].if_id == if_id &&
-            impl->neighbors[i].router_id == router_id)
-            return &impl->neighbors[i];
-    }
-
-    return NULL;
-}
-
 static libospf_err_t ensure_interface_capacity(ospf_engine_impl_t *impl)
 {
     ospf_interface_t *grown;
@@ -146,34 +101,6 @@ static libospf_err_t ensure_interface_capacity(ospf_engine_impl_t *impl)
 
     impl->interfaces = grown;
     impl->interface_capacity = new_capacity;
-    return LIBOSPF_OK;
-}
-
-static libospf_err_t ensure_neighbor_capacity(ospf_engine_impl_t *impl)
-{
-    ospf_neighbor_t *grown;
-    size_t new_capacity;
-
-    if (impl->neighbor_count < impl->neighbor_capacity)
-        return LIBOSPF_OK;
-
-    if (impl->neighbor_capacity == 0) {
-        new_capacity = 4;
-    } else {
-        if (impl->neighbor_capacity > SIZE_MAX / 2u)
-            return LIBOSPF_ERR_NOMEM;
-        new_capacity = impl->neighbor_capacity * 2u;
-    }
-    if (new_capacity > SIZE_MAX / sizeof(*impl->neighbors))
-        return LIBOSPF_ERR_NOMEM;
-
-    grown = libospf_realloc(impl->neighbors,
-                            new_capacity * sizeof(*impl->neighbors));
-    if (grown == NULL)
-        return LIBOSPF_ERR_NOMEM;
-
-    impl->neighbors = grown;
-    impl->neighbor_capacity = new_capacity;
     return LIBOSPF_OK;
 }
 
@@ -220,68 +147,6 @@ static libospf_err_t enqueue_packet_event(ospf_engine_impl_t *impl,
     }
 
     return enqueue_event(impl, &event);
-}
-
-static libospf_err_t transition_neighbor(ospf_engine_impl_t *impl,
-                                         ospf_neighbor_t *neighbor,
-                                         libospf_neighbor_state_t new_state)
-{
-    libospf_event_t event;
-    libospf_neighbor_state_t old_state;
-    libospf_err_t rc;
-
-    if (neighbor->state == new_state)
-        return LIBOSPF_OK;
-
-    old_state = neighbor->state;
-    libospf_event_init(&event);
-    event.type = LIBOSPF_EVENT_NEIGHBOR_STATE;
-    event.if_id = neighbor->if_id;
-    event.data.neighbor_state.router_id = neighbor->router_id;
-    event.data.neighbor_state.old_state = old_state;
-    event.data.neighbor_state.new_state = new_state;
-
-    rc = enqueue_event(impl, &event);
-    if (rc != LIBOSPF_OK)
-        return rc;
-
-    neighbor->state = new_state;
-    return LIBOSPF_OK;
-}
-
-static libospf_err_t on_hello(ospf_engine_impl_t *impl,
-                              const ospf_interface_t *iface,
-                              const libospf_packet_t *pkt)
-{
-    ospf_neighbor_t *neighbor;
-    libospf_err_t rc;
-
-    neighbor = find_neighbor(impl, iface->id, pkt->header.router_id);
-    if (neighbor == NULL) {
-        rc = ensure_neighbor_capacity(impl);
-        if (rc != LIBOSPF_OK)
-            return rc;
-
-        neighbor = &impl->neighbors[impl->neighbor_count++];
-        memset(neighbor, 0, sizeof(*neighbor));
-        neighbor->if_id = iface->id;
-        neighbor->router_id = pkt->header.router_id;
-        neighbor->state = LIBOSPF_NEIGHBOR_DOWN;
-    }
-
-    neighbor->dead_deadline_ms = impl->now_ms + iface->config.dead_interval_ms;
-
-    if (neighbor->state == LIBOSPF_NEIGHBOR_DOWN) {
-        rc = transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_INIT);
-        if (rc != LIBOSPF_OK)
-            return rc;
-    }
-
-    if (neighbor->state == LIBOSPF_NEIGHBOR_INIT &&
-        ospf_hello_contains_router(pkt, impl->config.router_id))
-        return transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_TWO_WAY);
-
-    return LIBOSPF_OK;
 }
 
 libospf_err_t libospf_engine_init(libospf_engine_t *engine,
@@ -379,6 +244,7 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
 {
     ospf_engine_impl_t *impl;
     ospf_interface_t *iface;
+    ospf_interface_t iface_snapshot;
     libospf_packet_t pkt;
     size_t header_len;
     uint16_t declared_len;
@@ -397,8 +263,11 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
         ospf_lock_unlock(&impl->lock);
         return LIBOSPF_ERR_NOT_FOUND;
     }
+    iface_snapshot = *iface;
+    ospf_lock_unlock(&impl->lock);
 
     if (buf == NULL || len == 0) {
+        ospf_lock_lock(&impl->lock);
         (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED, if_id,
                                    buf, len, NULL);
         ospf_lock_unlock(&impl->lock);
@@ -406,23 +275,26 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
     }
 
     if (len > LIBOSPF_MAX_PACKET_LEN) {
+        ospf_lock_lock(&impl->lock);
         (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED, if_id,
                                    buf, len, NULL);
         ospf_lock_unlock(&impl->lock);
         return LIBOSPF_ERR_BAD_LEN;
     }
 
-    if (len != 0 && buf[0] != (uint8_t)iface->config.version) {
+    if (len != 0 && buf[0] != (uint8_t)iface_snapshot.config.version) {
+        ospf_lock_lock(&impl->lock);
         (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED, if_id,
                                    buf, len, NULL);
         ospf_lock_unlock(&impl->lock);
         return LIBOSPF_ERR_BAD_TYPE;
     }
 
-    header_len = iface->config.version == LIBOSPF_VERSION_2 ?
+    header_len = iface_snapshot.config.version == LIBOSPF_VERSION_2 ?
                      LIBOSPF_OSPFV2_HEADER_LEN :
                      LIBOSPF_OSPFV3_HEADER_LEN;
     if (len < header_len) {
+        ospf_lock_lock(&impl->lock);
         (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED, if_id,
                                    buf, len, NULL);
         ospf_lock_unlock(&impl->lock);
@@ -431,6 +303,7 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
 
     declared_len = ospf_get_u16(buf + 2);
     if (declared_len < header_len || declared_len != len) {
+        ospf_lock_lock(&impl->lock);
         (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED, if_id,
                                    buf, len, NULL);
         ospf_lock_unlock(&impl->lock);
@@ -438,10 +311,12 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
     }
 
     consumed = 0;
-    rc = libospf_packet_parse(&pkt, iface->config.version, buf, len, &consumed);
+    rc = libospf_packet_parse(&pkt, iface_snapshot.config.version, buf, len,
+                              &consumed);
     if (rc == LIBOSPF_OK && consumed != len)
         rc = LIBOSPF_ERR_BAD_LEN;
     if (rc != LIBOSPF_OK) {
+        ospf_lock_lock(&impl->lock);
         (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED, if_id,
                                    buf, len, NULL);
         ospf_lock_unlock(&impl->lock);
@@ -449,8 +324,9 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
         return rc;
     }
 
+    ospf_lock_lock(&impl->lock);
     if (pkt.type == LIBOSPF_PACKET_HELLO) {
-        rc = on_hello(impl, iface, &pkt);
+        rc = ospf_neighbor_on_hello(impl, &iface_snapshot, &pkt);
         if (rc != LIBOSPF_OK) {
             ospf_lock_unlock(&impl->lock);
             libospf_packet_destroy(&pkt);

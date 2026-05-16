@@ -1,7 +1,6 @@
 /*
  * Integration-only peer for tests/integration/frr_ospfv2_full.sh.
- * This first version drives libospf_engine_tick() without raw packet
- * send/receive; socket I/O lands in a later task.
+ * It owns the raw OSPFv2 socket and feeds datagrams to libospf.
  */
 #define _DEFAULT_SOURCE
 
@@ -9,11 +8,19 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <net/if.h>
+#include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef IPPROTO_OSPF
+#define IPPROTO_OSPF 89
+#endif
 
 static uint64_t now_ms(void)
 {
@@ -60,12 +67,132 @@ static int parse_duration_ms(const char *text, uint64_t *out)
     return 1;
 }
 
+static int open_ospf_socket(const char *ifname)
+{
+    int fd;
+    struct ip_mreqn mreq;
+    unsigned int ifindex;
+
+    ifindex = if_nametoindex(ifname);
+    if (ifindex == 0) {
+        perror("if_nametoindex");
+        return -1;
+    }
+
+    fd = socket(AF_INET, SOCK_RAW, IPPROTO_OSPF);
+    if (fd < 0) {
+        perror("socket");
+        return -1;
+    }
+
+    if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, ifname,
+                   strlen(ifname) + 1u) != 0) {
+        perror("SO_BINDTODEVICE");
+        close(fd);
+        return -1;
+    }
+
+    memset(&mreq, 0, sizeof(mreq));
+    mreq.imr_multiaddr.s_addr = inet_addr("224.0.0.5");
+    mreq.imr_address.s_addr = htonl(INADDR_ANY);
+    mreq.imr_ifindex = (int)ifindex;
+    if (setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &mreq,
+                   sizeof(mreq)) != 0) {
+        perror("IP_MULTICAST_IF");
+        close(fd);
+        return -1;
+    }
+    if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq,
+                   sizeof(mreq)) != 0) {
+        perror("IP_ADD_MEMBERSHIP");
+        close(fd);
+        return -1;
+    }
+
+    return fd;
+}
+
+static int recv_one(int fd, libospf_engine_t *engine, libospf_if_id_t if_id)
+{
+    uint8_t buf[65535];
+    ssize_t n;
+    size_t ip_hlen;
+    libospf_rx_meta_t meta;
+
+    n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+            return 0;
+        perror("recv");
+        return -1;
+    }
+
+    if (n < 20 || (buf[0] >> 4) != 4)
+        return 0;
+
+    ip_hlen = (size_t)(buf[0] & 0x0f) * 4u;
+    if (ip_hlen < 20 || ip_hlen >= (size_t)n)
+        return 0;
+
+    memset(&meta, 0, sizeof(meta));
+    meta.src.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    memcpy(meta.src.bytes.ipv4, buf + 12, 4);
+    meta.dst.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    memcpy(meta.dst.bytes.ipv4, buf + 16, 4);
+    meta.ttl = buf[8];
+
+    (void)libospf_engine_feed_datagram(engine, if_id, &meta, buf + ip_hlen,
+                                       (size_t)n - ip_hlen);
+    return 1;
+}
+
+static int send_outgoing(int fd, libospf_engine_t *engine)
+{
+    libospf_outgoing_t out;
+
+    while (libospf_engine_pop_outgoing(engine, &out) == LIBOSPF_OK) {
+        struct sockaddr_in dst;
+        int ttl = out.ttl;
+
+        if (out.dst.family != LIBOSPF_ADDR_FAMILY_IPV4) {
+            libospf_outgoing_destroy(&out);
+            continue;
+        }
+
+        if (setsockopt(fd, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl)) != 0) {
+            perror("IP_TTL");
+            libospf_outgoing_destroy(&out);
+            return -1;
+        }
+        if (setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl,
+                       sizeof(ttl)) != 0) {
+            perror("IP_MULTICAST_TTL");
+            libospf_outgoing_destroy(&out);
+            return -1;
+        }
+
+        memset(&dst, 0, sizeof(dst));
+        dst.sin_family = AF_INET;
+        memcpy(&dst.sin_addr.s_addr, out.dst.bytes.ipv4, 4);
+        if (sendto(fd, out.data, out.len, 0, (struct sockaddr *)&dst,
+                   sizeof(dst)) < 0) {
+            perror("sendto");
+            libospf_outgoing_destroy(&out);
+            return -1;
+        }
+        libospf_outgoing_destroy(&out);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     libospf_engine_t engine = {0};
     libospf_engine_config_t cfg = {0};
     libospf_interface_config_t ifcfg = {0};
     libospf_if_id_t if_id = 0;
+    int fd = -1;
+    int rc = 0;
     uint64_t deadline = 0;
     uint64_t duration_ms = 0;
     uint64_t start = 0;
@@ -87,9 +214,15 @@ int main(int argc, char **argv)
         return 2;
     if (!parse_duration_ms(argv[6], &duration_ms))
         return 2;
+
+    fd = open_ospf_socket(argv[1]);
+    if (fd < 0)
+        return 1;
+
     start = now_ms();
     if (duration_ms > UINT64_MAX - start) {
         fprintf(stderr, "invalid duration\n");
+        close(fd);
         return 2;
     }
 
@@ -101,22 +234,42 @@ int main(int argc, char **argv)
     ifcfg.dead_interval_ms = 4000;
     ifcfg.rxmt_interval_ms = 1000;
 
-    if (libospf_engine_init(&engine, &cfg) != LIBOSPF_OK)
+    if (libospf_engine_init(&engine, &cfg) != LIBOSPF_OK) {
+        close(fd);
         return 1;
+    }
     if (libospf_engine_add_interface(&engine, &ifcfg, &if_id) != LIBOSPF_OK) {
         libospf_engine_destroy(&engine);
+        close(fd);
         return 1;
     }
 
     stop = start + duration_ms;
     while (now_ms() < stop) {
-        (void)libospf_engine_tick(&engine, now_ms());
+        int recv_rc;
+        uint64_t loop_now = now_ms();
+
+        do {
+            recv_rc = recv_one(fd, &engine, if_id);
+            if (recv_rc < 0) {
+                rc = 1;
+                goto out;
+            }
+        } while (recv_rc > 0);
+
+        (void)libospf_engine_tick(&engine, loop_now);
         while (libospf_engine_next_deadline(&engine, &deadline) == LIBOSPF_OK &&
-               deadline <= now_ms())
-            (void)libospf_engine_tick(&engine, now_ms());
+               deadline <= loop_now)
+            (void)libospf_engine_tick(&engine, loop_now);
+        if (send_outgoing(fd, &engine) != 0) {
+            rc = 1;
+            goto out;
+        }
         usleep(10000);
     }
 
+out:
     libospf_engine_destroy(&engine);
-    return 0;
+    close(fd);
+    return rc;
 }

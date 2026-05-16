@@ -137,16 +137,20 @@ static void test_tick_and_feed_datagram_return_sensible_status(void)
     libospf_interface_config_t if_cfg;
     libospf_if_id_t if_id = 0;
     libospf_rx_meta_t meta;
-    uint8_t byte = 0;
+    uint8_t hdr[LIBOSPF_OSPFV2_HEADER_LEN];
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
 
     memset(&meta, 0, sizeof(meta));
+    memset(hdr, 0, sizeof(hdr));
+    hdr[0] = LIBOSPF_VERSION_2;
+    hdr[2] = 0;
+    hdr[3] = sizeof(hdr);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
-                       libospf_engine_feed_datagram(&engine, 99, &meta, &byte,
-                                                   sizeof(byte)));
+                       libospf_engine_feed_datagram(&engine, 99, &meta, hdr,
+                                                   sizeof(hdr)));
 
     memset(&if_cfg, 0, sizeof(if_cfg));
     if_cfg.version = LIBOSPF_VERSION_2;
@@ -158,7 +162,86 @@ static void test_tick_and_feed_datagram_return_sensible_status(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 1234));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_feed_datagram(&engine, if_id, &meta,
-                                                   &byte, sizeof(byte)));
+                                                   hdr, sizeof(hdr)));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_feed_datagram_rejects_invalid_lengths(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    uint8_t short_hdr[LIBOSPF_OSPFV2_HEADER_LEN - 1];
+    uint8_t too_long[LIBOSPF_OSPFV2_HEADER_LEN];
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.hello_interval_ms = 1000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    memset(&meta, 0, sizeof(meta));
+    memset(short_hdr, 0, sizeof(short_hdr));
+    short_hdr[0] = LIBOSPF_VERSION_2;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   NULL, 0));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   short_hdr,
+                                                   sizeof(short_hdr)));
+
+    memset(too_long, 0, sizeof(too_long));
+    too_long[0] = LIBOSPF_VERSION_2;
+    too_long[2] = 0;
+    too_long[3] = sizeof(too_long) + 1u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   too_long,
+                                                   sizeof(too_long)));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_feed_datagram_rejects_wrong_version(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    uint8_t hdr[LIBOSPF_OSPFV2_HEADER_LEN];
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.hello_interval_ms = 1000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    memset(&meta, 0, sizeof(meta));
+    memset(hdr, 0, sizeof(hdr));
+    hdr[0] = LIBOSPF_VERSION_3;
+    hdr[2] = 0;
+    hdr[3] = sizeof(hdr);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_TYPE,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hdr, sizeof(hdr)));
 
     libospf_engine_destroy(&engine);
 }
@@ -252,6 +335,10 @@ int main(void)
         {"empty engine has no deadline", test_empty_engine_has_no_deadline},
         {"tick and feed datagram return sensible status",
          test_tick_and_feed_datagram_return_sensible_status},
+        {"feed datagram rejects invalid lengths",
+         test_feed_datagram_rejects_invalid_lengths},
+        {"feed datagram rejects wrong version",
+         test_feed_datagram_rejects_wrong_version},
         {"outgoing destroy frees and resets", test_outgoing_destroy_frees_and_resets},
         {"null input handling", test_null_input_handling},
     };

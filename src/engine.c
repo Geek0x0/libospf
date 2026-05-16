@@ -2,6 +2,7 @@
 
 #include "internal.h"
 
+#include <stdint.h>
 #include <string.h>
 
 typedef struct ospf_interface {
@@ -21,8 +22,6 @@ typedef struct ospf_engine_impl {
     uint64_t now_ms;
     ospf_lock_t lock;
 } ospf_engine_impl_t;
-
-int ospf_interface_config_valid(const libospf_interface_config_t *cfg);
 
 static void free_event_item(void *item)
 {
@@ -59,6 +58,28 @@ static int engine_allows_version(const ospf_engine_impl_t *impl,
     return version == LIBOSPF_VERSION_3;
 }
 
+static int valid_interface_version(libospf_version_t version)
+{
+    return version == LIBOSPF_VERSION_2 || version == LIBOSPF_VERSION_3;
+}
+
+static int valid_interface_type(libospf_interface_type_t type)
+{
+    return type == LIBOSPF_IF_BROADCAST ||
+           type == LIBOSPF_IF_POINT_TO_POINT || type == LIBOSPF_IF_NBMA ||
+           type == LIBOSPF_IF_POINT_TO_MULTIPOINT ||
+           type == LIBOSPF_IF_VIRTUAL_LINK;
+}
+
+static int interface_config_valid(const libospf_interface_config_t *cfg)
+{
+    if (cfg == NULL)
+        return 0;
+
+    return valid_interface_version(cfg->version) &&
+           valid_interface_type(cfg->type);
+}
+
 static ospf_interface_t *find_interface(ospf_engine_impl_t *impl,
                                         libospf_if_id_t if_id)
 {
@@ -80,7 +101,16 @@ static libospf_err_t ensure_interface_capacity(ospf_engine_impl_t *impl)
     if (impl->interface_count < impl->interface_capacity)
         return LIBOSPF_OK;
 
-    new_capacity = impl->interface_capacity == 0 ? 4 : impl->interface_capacity * 2;
+    if (impl->interface_capacity == 0) {
+        new_capacity = 4;
+    } else {
+        if (impl->interface_capacity > SIZE_MAX / 2u)
+            return LIBOSPF_ERR_NOMEM;
+        new_capacity = impl->interface_capacity * 2u;
+    }
+    if (new_capacity > SIZE_MAX / sizeof(*impl->interfaces))
+        return LIBOSPF_ERR_NOMEM;
+
     grown = libospf_realloc(impl->interfaces,
                             new_capacity * sizeof(*impl->interfaces));
     if (grown == NULL)
@@ -148,7 +178,7 @@ libospf_engine_add_interface(libospf_engine_t *engine,
     libospf_err_t rc;
 
     if (engine == NULL || engine->impl == NULL || cfg == NULL ||
-        if_id == NULL || !ospf_interface_config_valid(cfg))
+        if_id == NULL || !interface_config_valid(cfg))
         return LIBOSPF_ERR_INVALID;
 
     impl = engine->impl;
@@ -160,6 +190,11 @@ libospf_engine_add_interface(libospf_engine_t *engine,
     if (rc != LIBOSPF_OK) {
         ospf_lock_unlock(&impl->lock);
         return rc;
+    }
+
+    if (impl->next_if_id == 0) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_INVALID;
     }
 
     iface = &impl->interfaces[impl->interface_count++];
@@ -179,6 +214,9 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
                                            const uint8_t *buf, size_t len)
 {
     ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    size_t header_len;
+    uint16_t declared_len;
     libospf_err_t rc;
 
     if (engine == NULL || engine->impl == NULL || meta == NULL ||
@@ -187,8 +225,28 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
 
     impl = engine->impl;
     ospf_lock_lock(&impl->lock);
-    rc = find_interface(impl, if_id) == NULL ? LIBOSPF_ERR_NOT_FOUND :
-                                                LIBOSPF_OK;
+    iface = find_interface(impl, if_id);
+    if (iface == NULL) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_NOT_FOUND;
+    }
+
+    header_len = iface->config.version == LIBOSPF_VERSION_2 ?
+                     LIBOSPF_OSPFV2_HEADER_LEN :
+                     LIBOSPF_OSPFV3_HEADER_LEN;
+    if (len < header_len || len > LIBOSPF_MAX_PACKET_LEN) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_BAD_LEN;
+    }
+
+    if (buf[0] != (uint8_t)iface->config.version) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_BAD_TYPE;
+    }
+
+    declared_len = ospf_get_u16(buf + 2);
+    rc = declared_len < header_len || declared_len > len ? LIBOSPF_ERR_BAD_LEN :
+                                                           LIBOSPF_OK;
     ospf_lock_unlock(&impl->lock);
 
     return rc;
@@ -212,7 +270,7 @@ libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
 libospf_err_t libospf_engine_next_deadline(const libospf_engine_t *engine,
                                            uint64_t *deadline_ms)
 {
-    const ospf_engine_impl_t *impl;
+    ospf_engine_impl_t *impl;
     uint64_t earliest = 0;
     size_t i;
     int found = 0;
@@ -221,6 +279,7 @@ libospf_err_t libospf_engine_next_deadline(const libospf_engine_t *engine,
         return LIBOSPF_ERR_INVALID;
 
     impl = engine->impl;
+    ospf_lock_lock(&impl->lock);
     for (i = 0; i < impl->interface_count; i++) {
         uint64_t candidate = impl->interfaces[i].hello_deadline_ms;
 
@@ -230,10 +289,13 @@ libospf_err_t libospf_engine_next_deadline(const libospf_engine_t *engine,
         }
     }
 
-    if (!found)
+    if (!found) {
+        ospf_lock_unlock(&impl->lock);
         return LIBOSPF_ERR_NOT_FOUND;
+    }
 
     *deadline_ms = earliest;
+    ospf_lock_unlock(&impl->lock);
     return LIBOSPF_OK;
 }
 

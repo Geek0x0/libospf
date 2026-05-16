@@ -18,12 +18,12 @@ SHARED_LIB := $(BUILD_DIR)/$(LIB_NAME).so
 ALIAS_STATIC_LIB := $(BUILD_ROOT)/$(LIB_NAME).a
 ALIAS_SHARED_LIB := $(BUILD_ROOT)/$(LIB_NAME).so
 
-SRC := src/errcode.c src/alloc.c src/log.c src/checksum.c src/packet.c src/packet_v2.c src/packet_v3.c src/lsa.c src/lsa_v2.c src/lsa_v3.c src/auth.c src/event.c src/queue.c src/lsdb.c
+SRC := src/errcode.c src/alloc.c src/log.c src/checksum.c src/packet.c src/packet_v2.c src/packet_v3.c src/lsa.c src/lsa_v2.c src/lsa_v3.c src/auth.c src/event.c src/queue.c src/lsdb.c src/engine.c src/interface.c
 OBJ := $(SRC:src/%.c=$(OBJ_DIR)/%.o)
 DEP := $(OBJ:.o=.d)
 
 TEST_SUPPORT := tests/test_main.c tests/fixtures/alloc_tracker.c
-TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c tests/test_packet_v2.c tests/test_packet_v3.c tests/test_lsa_v2.c tests/test_lsa_v3.c tests/test_auth.c tests/test_event_queue.c tests/test_lsdb.c
+TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c tests/test_packet_v2.c tests/test_packet_v3.c tests/test_lsa_v2.c tests/test_lsa_v3.c tests/test_auth.c tests/test_event_queue.c tests/test_lsdb.c tests/test_engine_hello.c
 TEST_HDR := tests/test_main.h tests/fixtures/alloc_tracker.h tests/fixtures/ospf_packets.h
 TEST_BIN := $(TEST_SRC:tests/%.c=$(TEST_DIR)/%)
 
@@ -90,6 +90,7 @@ headers:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/auth.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/event.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/lsdb.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/engine.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/libospf.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only src/internal.h
 

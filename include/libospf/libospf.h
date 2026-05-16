@@ -9,5 +9,6 @@
 #include <libospf/auth.h>
 #include <libospf/event.h>
 #include <libospf/lsdb.h>
+#include <libospf/engine.h>
 
 #endif

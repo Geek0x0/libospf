@@ -152,6 +152,27 @@ libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
     return LIBOSPF_OK;
 }
 
+libospf_err_t ospf_neighbor_on_deadline(ospf_engine_impl_t *impl,
+                                        ospf_neighbor_t *neighbor,
+                                        uint64_t now_ms)
+{
+    libospf_err_t rc;
+
+    if (impl == NULL || neighbor == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    if (neighbor->state == LIBOSPF_NEIGHBOR_DOWN ||
+        neighbor->dead_deadline_ms > now_ms)
+        return LIBOSPF_OK;
+
+    rc = transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_DOWN);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    neighbor->dead_deadline_ms = UINT64_MAX;
+    return LIBOSPF_OK;
+}
+
 #ifdef LIBOSPF_ENABLE_TEST_API
 static int interface_exists(const ospf_engine_impl_t *impl,
                             libospf_if_id_t if_id)

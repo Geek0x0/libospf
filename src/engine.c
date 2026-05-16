@@ -6,6 +6,14 @@
 #include <stdint.h>
 #include <string.h>
 
+static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
+{
+    if (UINT64_MAX - a < b)
+        return UINT64_MAX;
+
+    return a + b;
+}
+
 static void free_event_item(void *item)
 {
     libospf_event_t *event = item;
@@ -191,6 +199,127 @@ static libospf_err_t enqueue_outgoing(ospf_engine_impl_t *impl,
     if (rc != LIBOSPF_OK)
         libospf_free(queued);
     return rc;
+}
+
+static libospf_err_t collect_hello_neighbors(const ospf_engine_impl_t *impl,
+                                             libospf_if_id_t if_id,
+                                             uint32_t **neighbors,
+                                             uint32_t *neighbor_count)
+{
+    uint32_t *list;
+    size_t i;
+    uint32_t count = 0;
+
+    *neighbors = NULL;
+    *neighbor_count = 0;
+    for (i = 0; i < impl->neighbor_count; i++) {
+        if (impl->neighbors[i].if_id == if_id &&
+            impl->neighbors[i].state != LIBOSPF_NEIGHBOR_DOWN)
+            count++;
+    }
+
+    if (count == 0)
+        return LIBOSPF_OK;
+
+    list = libospf_calloc(count, sizeof(*list));
+    if (list == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    count = 0;
+    for (i = 0; i < impl->neighbor_count; i++) {
+        if (impl->neighbors[i].if_id == if_id &&
+            impl->neighbors[i].state != LIBOSPF_NEIGHBOR_DOWN)
+            list[count++] = impl->neighbors[i].router_id;
+    }
+
+    *neighbors = list;
+    *neighbor_count = count;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t queue_hello(ospf_engine_impl_t *impl,
+                                 const ospf_interface_t *iface)
+{
+    libospf_packet_t hello;
+    libospf_outgoing_t out;
+    uint32_t *neighbors = NULL;
+    uint32_t neighbor_count = 0;
+    size_t written = 0;
+    libospf_err_t rc;
+
+    rc = collect_hello_neighbors(impl, iface->id, &neighbors, &neighbor_count);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    memset(&out, 0, sizeof(out));
+    libospf_packet_init(&hello);
+    hello.version = iface->config.version;
+    hello.type = LIBOSPF_PACKET_HELLO;
+    hello.raw_type = LIBOSPF_PACKET_HELLO;
+    hello.header.router_id = impl->config.router_id;
+    hello.header.area_id = iface->config.area_id;
+    hello.body.hello.network_mask = iface->config.ipv4_mask;
+    hello.body.hello.hello_interval =
+        (uint16_t)(iface->config.hello_interval_ms / 1000u);
+    hello.body.hello.dead_interval =
+        (uint32_t)(iface->config.dead_interval_ms / 1000u);
+    hello.body.hello.priority = iface->config.priority;
+    hello.body.hello.interface_id = iface->config.interface_id;
+    hello.body.hello.neighbor_count = neighbor_count;
+    hello.body.hello.neighbors = neighbors;
+
+    out.if_id = iface->id;
+    out.ttl = 1;
+    if (iface->config.version == LIBOSPF_VERSION_2) {
+        out.dst.family = LIBOSPF_ADDR_FAMILY_IPV4;
+        out.dst.bytes.ipv4[0] = 224;
+        out.dst.bytes.ipv4[3] = 5;
+    } else {
+        out.dst.family = LIBOSPF_ADDR_FAMILY_IPV6;
+        out.dst.bytes.ipv6[0] = 0xff;
+        out.dst.bytes.ipv6[1] = 0x02;
+        out.dst.bytes.ipv6[15] = 0x05;
+    }
+
+    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
+    if (out.data == NULL) {
+        libospf_packet_destroy(&hello);
+        return LIBOSPF_ERR_NOMEM;
+    }
+
+    rc = libospf_packet_write(&hello, out.data, LIBOSPF_MAX_PACKET_LEN,
+                              &written);
+    libospf_packet_destroy(&hello);
+    if (rc != LIBOSPF_OK) {
+        libospf_free(out.data);
+        return rc;
+    }
+
+    out.len = written;
+    rc = enqueue_outgoing(impl, &out);
+    if (rc != LIBOSPF_OK)
+        libospf_outgoing_destroy(&out);
+    return rc;
+}
+
+static void advance_deadline_past(uint64_t *deadline, uint64_t interval,
+                                  uint64_t now_ms)
+{
+    uint64_t next;
+
+    if (interval == 0) {
+        *deadline = UINT64_MAX;
+        return;
+    }
+
+    while (*deadline <= now_ms) {
+        next = saturating_add_u64(*deadline, interval);
+        if (next <= *deadline) {
+            *deadline = UINT64_MAX;
+            return;
+        }
+        *deadline = next;
+    }
 }
 
 static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
@@ -501,6 +630,8 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
 libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
 {
     ospf_engine_impl_t *impl;
+    size_t i;
+    libospf_err_t rc = LIBOSPF_OK;
 
     if (engine == NULL || engine->impl == NULL)
         return LIBOSPF_ERR_INVALID;
@@ -508,9 +639,27 @@ libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
     impl = engine->impl;
     ospf_lock_lock(&impl->lock);
     impl->now_ms = now_ms;
+    for (i = 0; i < impl->interface_count; i++) {
+        ospf_interface_t *iface = &impl->interfaces[i];
+
+        if (iface->hello_deadline_ms <= now_ms) {
+            rc = queue_hello(impl, iface);
+            if (rc != LIBOSPF_OK)
+                break;
+            advance_deadline_past(&iface->hello_deadline_ms,
+                                  iface->config.hello_interval_ms, now_ms);
+        }
+    }
+    if (rc == LIBOSPF_OK) {
+        for (i = 0; i < impl->neighbor_count; i++) {
+            rc = ospf_neighbor_on_deadline(impl, &impl->neighbors[i], now_ms);
+            if (rc != LIBOSPF_OK)
+                break;
+        }
+    }
     ospf_lock_unlock(&impl->lock);
 
-    return LIBOSPF_OK;
+    return rc;
 }
 
 libospf_err_t libospf_engine_next_deadline(const libospf_engine_t *engine,
@@ -529,6 +678,16 @@ libospf_err_t libospf_engine_next_deadline(const libospf_engine_t *engine,
     for (i = 0; i < impl->interface_count; i++) {
         uint64_t candidate = impl->interfaces[i].hello_deadline_ms;
 
+        if (!found || candidate < earliest) {
+            earliest = candidate;
+            found = 1;
+        }
+    }
+    for (i = 0; i < impl->neighbor_count; i++) {
+        uint64_t candidate = impl->neighbors[i].dead_deadline_ms;
+
+        if (impl->neighbors[i].state == LIBOSPF_NEIGHBOR_DOWN)
+            continue;
         if (!found || candidate < earliest) {
             earliest = candidate;
             found = 1;

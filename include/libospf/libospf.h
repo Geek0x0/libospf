@@ -5,5 +5,6 @@
 #include <libospf/alloc.h>
 #include <libospf/log.h>
 #include <libospf/packet.h>
+#include <libospf/lsa.h>
 
 #endif

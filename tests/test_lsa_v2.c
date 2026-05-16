@@ -1,0 +1,148 @@
+#include <libospf/lsa.h>
+
+#include "test_main.h"
+
+static const uint8_t router_lsa_v2[24] = {
+    0x00, 0x01, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x02, 0x02, 0x02, 0x02, 0x80, 0x00, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00
+};
+
+static void test_parse_router_lsa_v2(void)
+{
+    libospf_lsa_t lsa;
+    size_t consumed = 0;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA,
+                                         router_lsa_v2,
+                                         sizeof(router_lsa_v2), &consumed));
+    TEST_ASSERT_EQ_SIZE(sizeof(router_lsa_v2), consumed);
+    TEST_ASSERT_EQ_INT(LIBOSPF_VERSION_2, lsa.version);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_ROUTER, lsa.type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_SCOPE_AREA, lsa.scope);
+    TEST_ASSERT_EQ_INT(1, lsa.age);
+    TEST_ASSERT_EQ_INT(0x02, lsa.options);
+    TEST_ASSERT_EQ_INT(0x01010101, lsa.id);
+    TEST_ASSERT_EQ_INT(0x02020202, lsa.adv_router);
+    TEST_ASSERT_EQ_INT(0x80000001, lsa.sequence);
+    TEST_ASSERT_EQ_INT(24, lsa.length);
+    TEST_ASSERT_EQ_SIZE(4, lsa.body_len);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH));
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_write_router_lsa_v2_roundtrip(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t out[32];
+    size_t consumed = 0;
+    size_t written = 0;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA,
+                                         router_lsa_v2,
+                                         sizeof(router_lsa_v2), &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_write(&lsa, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_SIZE(sizeof(router_lsa_v2), written);
+    TEST_ASSERT_MEM_EQ(router_lsa_v2, out, written);
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_parse_rejects_short_header(void)
+{
+    libospf_lsa_t lsa;
+    size_t consumed = 123;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA,
+                                         router_lsa_v2, 19, &consumed));
+    TEST_ASSERT_EQ_SIZE(0, consumed);
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_parse_rejects_declared_length_larger_than_input(void)
+{
+    uint8_t bad_lsa[sizeof(router_lsa_v2)];
+    libospf_lsa_t lsa;
+    size_t consumed = 123;
+
+    memcpy(bad_lsa, router_lsa_v2, sizeof(bad_lsa));
+    bad_lsa[18] = 0x00;
+    bad_lsa[19] = 0x1c;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA, bad_lsa,
+                                         sizeof(bad_lsa), &consumed));
+    TEST_ASSERT_EQ_SIZE(0, consumed);
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_write_rejects_small_buffer(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t out[23];
+    size_t consumed = 0;
+    size_t written = 123;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA,
+                                         router_lsa_v2,
+                                         sizeof(router_lsa_v2), &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BUFFER,
+                       libospf_lsa_write(&lsa, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_SIZE(0, written);
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_unknown_raw_type_roundtrip(void)
+{
+    uint8_t unknown_lsa[24];
+    libospf_lsa_t lsa;
+    uint8_t out[24];
+    size_t consumed = 0;
+    size_t written = 0;
+
+    memcpy(unknown_lsa, router_lsa_v2, sizeof(unknown_lsa));
+    unknown_lsa[3] = 42;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA, unknown_lsa,
+                                         sizeof(unknown_lsa), &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_UNKNOWN, lsa.type);
+    TEST_ASSERT_EQ_INT(42, lsa.raw_type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_write(&lsa, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_SIZE(sizeof(unknown_lsa), written);
+    TEST_ASSERT_MEM_EQ(unknown_lsa, out, written);
+    libospf_lsa_destroy(&lsa);
+}
+
+int main(void)
+{
+    const test_case_t tests[] = {
+        {"parse router lsa v2", test_parse_router_lsa_v2},
+        {"write router lsa v2 roundtrip", test_write_router_lsa_v2_roundtrip},
+        {"parse rejects short lsa header", test_parse_rejects_short_header},
+        {"parse rejects oversized declared length",
+         test_parse_rejects_declared_length_larger_than_input},
+        {"write rejects small lsa buffer", test_write_rejects_small_buffer},
+        {"unknown lsa raw type roundtrip", test_unknown_raw_type_roundtrip},
+    };
+    return run_tests(tests, sizeof(tests) / sizeof(tests[0]));
+}

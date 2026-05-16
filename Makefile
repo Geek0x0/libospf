@@ -35,6 +35,7 @@ EXAMPLE_SRCS := $(wildcard examples/*.c)
 EXAMPLE_OBJS := $(EXAMPLE_SRCS:%.c=$(BUILD_DIR)/%.o)
 EXAMPLE_BINS := $(EXAMPLE_SRCS:examples/%.c=$(BUILD_DIR)/examples/%)
 EXAMPLE_DEP := $(EXAMPLE_OBJS:.o=.d)
+INTEGRATION_SCRIPTS := $(wildcard tests/integration/*.sh)
 
 .SECONDARY: $(EXAMPLE_OBJS)
 
@@ -49,7 +50,7 @@ CFLAGS += -pthread
 LDFLAGS_SHARED += -pthread
 endif
 
-.PHONY: all test headers examples symbol-check verify release-check install clean FORCE
+.PHONY: all test headers examples integration symbol-check verify release-check install clean FORCE
 
 all: $(STATIC_LIB) $(SHARED_LIB) $(ALIAS_STATIC_LIB) $(ALIAS_SHARED_LIB)
 
@@ -111,6 +112,9 @@ headers:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only src/internal.h
 
 examples: $(EXAMPLE_BINS)
+
+integration:
+	@for script in $(INTEGRATION_SCRIPTS); do $$script || exit 1; done
 
 symbol-check: $(STATIC_LIB) $(SHARED_LIB)
 	@nm -g --defined-only $(STATIC_LIB) | awk '$$3 ~ /^(libospf_engine_test_neighbor_advance|ospf_neighbor_test_advance)$$/ { print "test-only symbol in static library: " $$3; bad=1 } END { exit bad }'

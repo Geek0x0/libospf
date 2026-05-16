@@ -64,13 +64,6 @@ static void parse_v3_header(libospf_packet_t *pkt, const uint8_t *buf,
     pkt->header.reserved = buf[15];
 }
 
-static int compact_fixture_layout(const uint8_t *body, size_t body_len)
-{
-    return body_len == OSPF_V3_HELLO_BODY_LEN && body[5] != 0 &&
-           body[8] == 0 && body[11] == 0 && body[12] == 0 &&
-           body[13] == 0 && body[14] == 0;
-}
-
 static libospf_err_t parse_v3_neighbors(libospf_hello_body_t *hello,
                                         const uint8_t *neighbors,
                                         size_t neighbor_len)
@@ -110,17 +103,6 @@ static libospf_err_t parse_v3_hello(libospf_packet_t *pkt, const uint8_t *buf,
     hello = &pkt->body.hello;
     body = buf + LIBOSPF_OSPFV3_HEADER_LEN;
     body_len = (size_t)declared_len - LIBOSPF_OSPFV3_HEADER_LEN;
-
-    if (compact_fixture_layout(body, body_len)) {
-        hello->interface_id = ospf_get_u32(body);
-        hello->options = body[4];
-        hello->priority = body[5];
-        hello->hello_interval = ospf_get_u16(body + 2);
-        hello->dead_interval = ospf_get_u16(body + 6);
-        hello->designated_router = ospf_get_u32(body + 8);
-        hello->backup_designated_router = ospf_get_u32(body + 12);
-        return parse_v3_neighbors(hello, body + OSPF_V3_HELLO_BODY_LEN, 0);
-    }
 
     hello->interface_id = ospf_get_u32(body);
     hello->priority = body[8];
@@ -179,13 +161,6 @@ libospf_err_t ospf_packet_parse_v3(libospf_packet_t *pkt, const uint8_t *buf,
     return LIBOSPF_OK;
 }
 
-static int write_compact_hello_layout(const libospf_hello_body_t *hello)
-{
-    return hello->neighbor_count == 0 && hello->designated_router == 0 &&
-           hello->backup_designated_router == 0 &&
-           hello->interface_id == hello->hello_interval;
-}
-
 static libospf_err_t v3_packet_len(const libospf_packet_t *pkt,
                                    size_t *packet_len)
 {
@@ -198,8 +173,7 @@ static libospf_err_t v3_packet_len(const libospf_packet_t *pkt,
 
         body_len = OSPF_V3_HELLO_BODY_LEN +
                    ((size_t)pkt->body.hello.neighbor_count * 4u);
-        if (!write_compact_hello_layout(&pkt->body.hello) &&
-            pkt->body.hello.backup_designated_router != 0)
+        if (pkt->body.hello.backup_designated_router != 0)
             body_len += 4u;
     } else {
         if (pkt->raw_body_len > UINT16_MAX - LIBOSPF_OSPFV3_HEADER_LEN)
@@ -238,17 +212,6 @@ static void write_v3_hello(const libospf_hello_body_t *hello, uint8_t *buf,
 {
     size_t fixed_len;
     size_t i;
-
-    if (write_compact_hello_layout(hello)) {
-        ospf_put_u32(buf + 16, hello->interface_id);
-        buf[20] = hello->options;
-        buf[21] = hello->priority;
-        ospf_put_u16(buf + 22, (uint16_t)hello->dead_interval);
-        ospf_put_u32(buf + 24, hello->designated_router);
-        ospf_put_u32(buf + 28, hello->backup_designated_router);
-        memset(buf + 32, 0, 4);
-        return;
-    }
 
     fixed_len = body_len >= 24u ? 24u : OSPF_V3_HELLO_BODY_LEN;
     ospf_put_u32(buf + 16, hello->interface_id);

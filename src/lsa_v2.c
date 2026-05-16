@@ -265,18 +265,20 @@ libospf_err_t ospf_lsa_checksum_v2(const libospf_lsa_t *lsa,
         uint16_t fletcher;
         uint16_t c0;
         uint16_t c1;
-        uint32_t x;
-        uint32_t y;
+        int32_t x;
+        int32_t y;
 
         fletcher = ospf_fletcher16(buf, len, OSPF_V2_LSA_CHECKSUM_OFFSET);
         c0 = (uint16_t)(fletcher & 0xffU);
         c1 = (uint16_t)(fletcher >> 8);
 
-        x = (((len - OSPF_V2_LSA_CHECKSUM_OFFSET - 1u) * c0) + 255U - c1) %
-            255U;
-        y = 510U - c0 - x;
-        if (y > 255U)
-            y -= 255U;
+        x = ((int32_t)(len - OSPF_V2_LSA_CHECKSUM_OFFSET - 1u) * c0 - c1) %
+            255;
+        if (x <= 0)
+            x += 255;
+        y = 510 - c0 - x;
+        if (y > 255)
+            y -= 255;
 
         *checksum = (uint16_t)((x << 8) | y);
     }

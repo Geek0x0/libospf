@@ -25,6 +25,10 @@ static libospf_lsa_type_t lsa_type_from_function(uint16_t function)
         return LIBOSPF_LSA_ROUTER;
     case LIBOSPF_LSA_NETWORK:
         return LIBOSPF_LSA_NETWORK;
+    case LIBOSPF_LSA_SUMMARY:
+        return LIBOSPF_LSA_SUMMARY;
+    case LIBOSPF_LSA_ASBR_SUMMARY:
+        return LIBOSPF_LSA_ASBR_SUMMARY;
     case LIBOSPF_LSA_AS_EXTERNAL:
         return LIBOSPF_LSA_AS_EXTERNAL;
     case LIBOSPF_LSA_NSSA:
@@ -43,6 +47,8 @@ static uint16_t lsa_function_from_type(libospf_lsa_type_t type)
     switch (type) {
     case LIBOSPF_LSA_ROUTER:
     case LIBOSPF_LSA_NETWORK:
+    case LIBOSPF_LSA_SUMMARY:
+    case LIBOSPF_LSA_ASBR_SUMMARY:
     case LIBOSPF_LSA_AS_EXTERNAL:
     case LIBOSPF_LSA_NSSA:
     case LIBOSPF_LSA_V3_LINK:
@@ -98,6 +104,9 @@ static uint16_t lsa_type_to_raw(const libospf_lsa_t *lsa)
 
 static int scope_valid(const libospf_lsa_t *lsa)
 {
+    if ((lsa->raw_type & OSPF_V3_LSA_SCOPE_MASK) == OSPF_V3_LSA_SCOPE_MASK)
+        return 0;
+
     switch (lsa->type) {
     case LIBOSPF_LSA_V3_LINK:
         return lsa->scope == LIBOSPF_LSA_SCOPE_LINK;
@@ -105,6 +114,8 @@ static int scope_valid(const libospf_lsa_t *lsa)
         return lsa->scope == LIBOSPF_LSA_SCOPE_AS;
     case LIBOSPF_LSA_ROUTER:
     case LIBOSPF_LSA_NETWORK:
+    case LIBOSPF_LSA_SUMMARY:
+    case LIBOSPF_LSA_ASBR_SUMMARY:
     case LIBOSPF_LSA_NSSA:
     case LIBOSPF_LSA_V3_INTRA_AREA_PREFIX:
         return lsa->scope == LIBOSPF_LSA_SCOPE_AREA;
@@ -294,18 +305,20 @@ libospf_err_t ospf_lsa_checksum_v3(const libospf_lsa_t *lsa,
         uint16_t fletcher;
         uint16_t c0;
         uint16_t c1;
-        uint32_t x;
-        uint32_t y;
+        int32_t x;
+        int32_t y;
 
         fletcher = ospf_fletcher16(buf, len, OSPF_V3_LSA_CHECKSUM_OFFSET);
         c0 = (uint16_t)(fletcher & 0xffU);
         c1 = (uint16_t)(fletcher >> 8);
 
-        x = (((len - OSPF_V3_LSA_CHECKSUM_OFFSET - 1u) * c0) + 255U - c1) %
-            255U;
-        y = 510U - c0 - x;
-        if (y > 255U)
-            y -= 255U;
+        x = ((int32_t)(len - OSPF_V3_LSA_CHECKSUM_OFFSET - 1u) * c0 - c1) %
+            255;
+        if (x <= 0)
+            x += 255;
+        y = 510 - c0 - x;
+        if (y > 255)
+            y -= 255;
 
         *checksum = (uint16_t)((x << 8) | y);
     }

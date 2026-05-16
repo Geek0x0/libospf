@@ -3,6 +3,10 @@
 
 #include <string.h>
 
+#define OSPF_LSA_VALIDATE_KNOWN_FLAGS                                          \
+    (LIBOSPF_LSA_VALIDATE_LENGTH | LIBOSPF_LSA_VALIDATE_CHECKSUM |             \
+     LIBOSPF_LSA_VALIDATE_SCOPE)
+
 libospf_err_t ospf_lsa_parse_v2(libospf_lsa_t *lsa,
                                 libospf_lsa_scope_t scope_hint,
                                 const uint8_t *buf, size_t len,
@@ -88,6 +92,9 @@ libospf_err_t libospf_lsa_validate(const libospf_lsa_t *lsa,
 {
     if (lsa == NULL)
         return LIBOSPF_ERR_INVALID;
+
+    if ((flags & ~OSPF_LSA_VALIDATE_KNOWN_FLAGS) != 0)
+        return LIBOSPF_ERR_UNSUPPORTED;
 
     switch (lsa->version) {
     case LIBOSPF_VERSION_2:

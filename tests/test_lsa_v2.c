@@ -122,6 +122,49 @@ static void test_router_lsa_v2_known_good_checksum(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_lsa_checksum_v2_canonicalizes_zero_high_byte(void)
+{
+    uint8_t checksum_body[] = {0x44};
+    libospf_lsa_t lsa;
+    uint16_t checksum = 0;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_2;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.age = 1;
+    lsa.options = 0x02;
+    lsa.id = 1;
+    lsa.adv_router = 0x02020202;
+    lsa.sequence = 0x80000001;
+    lsa.length = 21;
+    lsa.body = checksum_body;
+    lsa.body_len = sizeof(checksum_body);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsa_checksum(&lsa, &checksum));
+    TEST_ASSERT_EQ_INT(0xff19, checksum);
+
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_validate_v2_rejects_unknown_flags(void)
+{
+    libospf_lsa_t lsa;
+    size_t consumed = 0;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA,
+                                         router_lsa_v2,
+                                         sizeof(router_lsa_v2), &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_UNSUPPORTED,
+                       libospf_lsa_validate(&lsa, 1u << 8));
+    libospf_lsa_destroy(&lsa);
+}
+
 static void test_parse_allocation_failure_leaves_lsa_empty(void)
 {
     libospf_allocator_t allocator;
@@ -257,6 +300,10 @@ int main(void)
          test_validate_rejects_network_lsa_without_attached_router},
         {"router lsa v2 known good checksum",
          test_router_lsa_v2_known_good_checksum},
+        {"LSA checksum v2 canonicalizes zero high byte",
+         test_lsa_checksum_v2_canonicalizes_zero_high_byte},
+        {"validate v2 rejects unknown flags",
+         test_validate_v2_rejects_unknown_flags},
         {"parse allocation failure leaves lsa empty",
          test_parse_allocation_failure_leaves_lsa_empty},
         {"write router lsa v2 roundtrip", test_write_router_lsa_v2_roundtrip},

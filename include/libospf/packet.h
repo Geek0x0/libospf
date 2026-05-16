@@ -61,6 +61,17 @@ typedef struct libospf_ls_request_entry {
     uint32_t adv_router;
 } libospf_ls_request_entry_t;
 
+typedef struct libospf_ls_request_body {
+    union {
+        size_t entry_count;
+        size_t request_count;
+    };
+    union {
+        libospf_ls_request_entry_t *entries;
+        libospf_ls_request_entry_t *requests;
+    };
+} libospf_ls_request_body_t;
+
 typedef struct libospf_ls_update_body {
     size_t lsa_count;
     libospf_lsa_t *lsas;
@@ -78,10 +89,7 @@ typedef struct libospf_packet {
     union {
         libospf_hello_body_t hello;
         libospf_db_desc_body_t db_desc;
-        struct {
-            size_t request_count;
-            libospf_ls_request_entry_t *requests;
-        } ls_req;
+        libospf_ls_request_body_t ls_req;
         libospf_ls_update_body_t ls_update;
         libospf_ls_ack_body_t ls_ack;
     } body;

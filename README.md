@@ -34,7 +34,10 @@ Hello parameters, basic Neighbor FSM transitions, basic broadcast DR/BDR
 selection, LSDB install/compare rules, DD ExStart slave negotiation, empty DD
 exchange completion, multi-header LS Request generation, and LS Update
 admission from synchronized neighbors. Received self-originated LSAs are
-ignored instead of installed into the LSDB. LS Request packets from synchronized
+ignored instead of installed into the LSDB. For OSPFv2 point-to-point
+adjacencies, the engine self-originates a minimal Router-LSA after Full,
+installs it locally, and floods it to synchronized same-area neighbors.
+LS Request packets from synchronized
 neighbors are answered from the local LSDB with unicast LS Updates,
 unacknowledged response LSAs are retransmitted on the interface retransmission
 timer, and newly installed LSAs are flooded to other same-area interfaces.

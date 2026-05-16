@@ -3,6 +3,12 @@
 
 #include <string.h>
 
+static uint32_t get_be32(const uint8_t *buf)
+{
+    return ((uint32_t)buf[0] << 24) | ((uint32_t)buf[1] << 16) |
+           ((uint32_t)buf[2] << 8) | buf[3];
+}
+
 static void test_v2_router_lsa_p2p_body_has_peer_and_stub_links(void)
 {
     libospf_lsa_t lsa;
@@ -20,8 +26,14 @@ static void test_v2_router_lsa_p2p_body_has_peer_and_stub_links(void)
     TEST_ASSERT_EQ_INT(28u, lsa.body_len);
     TEST_ASSERT_EQ_INT(0, lsa.body[0]);
     TEST_ASSERT_EQ_INT(2, lsa.body[3]);
-    TEST_ASSERT_EQ_INT(1, lsa.body[8]);
-    TEST_ASSERT_EQ_INT(3, lsa.body[20]);
+    TEST_ASSERT_EQ_INT(0x01010101u, get_be32(lsa.body + 4));
+    TEST_ASSERT_EQ_INT(0u, get_be32(lsa.body + 8));
+    TEST_ASSERT_EQ_INT(1, lsa.body[12]);
+    TEST_ASSERT_EQ_INT(10, (int)((lsa.body[14] << 8) | lsa.body[15]));
+    TEST_ASSERT_EQ_INT(0x0a000000u, get_be32(lsa.body + 16));
+    TEST_ASSERT_EQ_INT(0xfffffffcu, get_be32(lsa.body + 20));
+    TEST_ASSERT_EQ_INT(3, lsa.body[24]);
+    TEST_ASSERT_EQ_INT(10, (int)((lsa.body[26] << 8) | lsa.body[27]));
 
     libospf_lsa_destroy(&lsa);
 }
@@ -74,8 +86,10 @@ static void test_refresh_installs_and_floods_v2_p2p_self_router_lsa(void)
                                     0x02020202u);
     TEST_ASSERT(installed != NULL);
     TEST_ASSERT_EQ_INT(28u, installed->body_len);
-    TEST_ASSERT_EQ_INT(1, installed->body[8]);
-    TEST_ASSERT_EQ_INT(3, installed->body[20]);
+    TEST_ASSERT_EQ_INT(0u, get_be32(installed->body + 8));
+    TEST_ASSERT_EQ_INT(1, installed->body[12]);
+    TEST_ASSERT_EQ_INT(0xfffffffcu, get_be32(installed->body + 20));
+    TEST_ASSERT_EQ_INT(3, installed->body[24]);
 
     libospf_event_init(&event);
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &event));

@@ -199,13 +199,11 @@ libospf_err_t ospf_origin_build_v2_router_lsa(uint32_t router_id,
     ospf_put_u16(body + 2, 2);
     ospf_put_u32(body + 4, peer_router_id);
     ospf_put_u32(body + 8, 0);
-    body[8] = 1;
     body[12] = 1;
     body[13] = 0;
     ospf_put_u16(body + 14, cost);
     ospf_put_u32(body + 16, stub_network);
     ospf_put_u32(body + 20, stub_mask);
-    body[20] = 3;
     body[24] = 3;
     body[25] = 0;
     ospf_put_u16(body + 26, cost);

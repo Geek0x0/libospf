@@ -38,10 +38,8 @@ typedef enum libospf_err {
 } libospf_err_t;
 
 typedef enum libospf_version {
-    VERSION_2 = 2,
-    VERSION_3 = 3,
-    LIBOSPF_VERSION_2 = VERSION_2,
-    LIBOSPF_VERSION_3 = VERSION_3
+    LIBOSPF_VERSION_2 = 2,
+    LIBOSPF_VERSION_3 = 3
 } libospf_version_t;
 
 typedef struct libospf_packet libospf_packet_t;

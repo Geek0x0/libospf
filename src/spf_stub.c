@@ -19,7 +19,9 @@ libospf_err_t libospf_spf_init(libospf_spf_context_t *spf,
     if (spf == NULL || cfg == NULL)
         return LIBOSPF_ERR_INVALID;
 
-    spf->impl = NULL;
+    if (spf->impl != NULL)
+        return LIBOSPF_ERR_EXISTS;
+
     if (!spf_version_is_valid(cfg->version))
         return LIBOSPF_ERR_INVALID;
 
@@ -66,9 +68,7 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
 libospf_err_t libospf_spf_pop_route(libospf_spf_context_t *spf,
                                     libospf_route_t *route)
 {
-    (void)route;
-
-    if (spf == NULL || spf->impl == NULL)
+    if (spf == NULL || spf->impl == NULL || route == NULL)
         return LIBOSPF_ERR_INVALID;
 
     return LIBOSPF_ERR_NOT_FOUND;

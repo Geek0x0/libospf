@@ -19,6 +19,9 @@ struct libospf_spf_context {
     void *impl;
 };
 
+/* Initializes a zeroed context. Returns LIBOSPF_ERR_EXISTS if the context is
+ * already initialized.
+ */
 LIBOSPF_API libospf_err_t
 libospf_spf_init(libospf_spf_context_t *spf,
                  const libospf_spf_config_t *cfg);

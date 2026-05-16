@@ -1,6 +1,8 @@
 #include <libospf/engine.h>
 #include <libospf/alloc.h>
+#include <libospf/packet.h>
 
+#include "fixtures/ospf_packets.h"
 #include "test_main.h"
 
 #include <string.h>
@@ -137,17 +139,25 @@ static void test_tick_and_feed_datagram_return_sensible_status(void)
     libospf_interface_config_t if_cfg;
     libospf_if_id_t if_id = 0;
     libospf_rx_meta_t meta;
+    libospf_packet_t pkt;
     uint8_t hdr[LIBOSPF_OSPFV2_HEADER_LEN];
+    size_t written = 0;
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
 
     memset(&meta, 0, sizeof(meta));
-    memset(hdr, 0, sizeof(hdr));
-    hdr[0] = LIBOSPF_VERSION_2;
-    hdr[2] = 0;
-    hdr[3] = sizeof(hdr);
+    libospf_packet_init(&pkt);
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_DB_DESC;
+    pkt.raw_type = LIBOSPF_PACKET_DB_DESC;
+    pkt.header.router_id = 0x01010101u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, hdr, sizeof(hdr),
+                                            &written));
+    TEST_ASSERT_EQ_SIZE(sizeof(hdr), written);
+    libospf_packet_destroy(&pkt);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_engine_feed_datagram(&engine, 99, &meta, hdr,
                                                    sizeof(hdr)));
@@ -357,6 +367,174 @@ static void test_null_input_handling(void)
     libospf_engine_destroy(&engine);
 }
 
+static void init_test_meta(libospf_rx_meta_t *meta)
+{
+    memset(meta, 0, sizeof(*meta));
+    meta->src.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    meta->src.bytes.ipv4[0] = 192;
+    meta->src.bytes.ipv4[1] = 0;
+    meta->src.bytes.ipv4[2] = 2;
+    meta->src.bytes.ipv4[3] = 1;
+}
+
+static int add_test_interface(libospf_engine_t *engine,
+                              libospf_version_t version,
+                              libospf_if_id_t *if_id)
+{
+    libospf_interface_config_t if_cfg;
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = version;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    return libospf_engine_add_interface(engine, &if_cfg, if_id);
+}
+
+static void test_feed_ospfv2_hello_creates_init_neighbor_event(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_event_t ev;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       add_test_interface(&engine, LIBOSPF_VERSION_2, &if_id));
+
+    init_test_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(
+                           &engine, if_id, &meta, fixture_ospfv2_hello_noauth,
+                           sizeof(fixture_ospfv2_hello_noauth)));
+
+    libospf_event_init(&ev);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &ev));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_NEIGHBOR_STATE, ev.type);
+    TEST_ASSERT_EQ_INT(if_id, ev.if_id);
+    TEST_ASSERT_EQ_INT(0x01010101u, ev.data.neighbor_state.router_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_DOWN,
+                       ev.data.neighbor_state.old_state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_INIT,
+                       ev.data.neighbor_state.new_state);
+    libospf_event_destroy(&ev);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_feed_ospfv3_hello_creates_init_neighbor_event(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_event_t ev;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       add_test_interface(&engine, LIBOSPF_VERSION_3, &if_id));
+
+    init_test_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   fixture_ospfv3_hello,
+                                                   sizeof(fixture_ospfv3_hello)));
+
+    libospf_event_init(&ev);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &ev));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_NEIGHBOR_STATE, ev.type);
+    TEST_ASSERT_EQ_INT(if_id, ev.if_id);
+    TEST_ASSERT_EQ_INT(0x01010101u, ev.data.neighbor_state.router_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_DOWN,
+                       ev.data.neighbor_state.old_state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_INIT,
+                       ev.data.neighbor_state.new_state);
+    libospf_event_destroy(&ev);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void build_ospfv2_hello_with_neighbor(uint32_t neighbor_id, uint8_t *buf,
+                                             size_t buf_len, size_t *written)
+{
+    libospf_packet_t pkt;
+    uint32_t *neighbors;
+    size_t consumed = 0;
+
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2,
+                                            fixture_ospfv2_hello_noauth,
+                                            sizeof(fixture_ospfv2_hello_noauth),
+                                            &consumed));
+    neighbors = libospf_malloc(sizeof(*neighbors));
+    TEST_ASSERT(neighbors != NULL);
+    neighbors[0] = neighbor_id;
+    pkt.body.hello.neighbor_count = 1;
+    pkt.body.hello.neighbors = neighbors;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, buf, buf_len, written));
+    libospf_packet_destroy(&pkt);
+}
+
+static void test_feed_hello_listing_us_advances_neighbor_to_two_way(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_event_t ev;
+    uint8_t hello[64];
+    size_t hello_len = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       add_test_interface(&engine, LIBOSPF_VERSION_2, &if_id));
+    build_ospfv2_hello_with_neighbor(cfg.router_id, hello, sizeof(hello),
+                                     &hello_len);
+
+    init_test_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(
+                           &engine, if_id, &meta, fixture_ospfv2_hello_noauth,
+                           sizeof(fixture_ospfv2_hello_noauth)));
+    libospf_event_init(&ev);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &ev));
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_INIT,
+                       ev.data.neighbor_state.new_state);
+    libospf_event_destroy(&ev);
+    libospf_event_init(&ev);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &ev));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_PACKET_ACCEPTED, ev.type);
+    libospf_event_destroy(&ev);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello, hello_len));
+    libospf_event_init(&ev);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &ev));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_NEIGHBOR_STATE, ev.type);
+    TEST_ASSERT_EQ_INT(if_id, ev.if_id);
+    TEST_ASSERT_EQ_INT(0x01010101u, ev.data.neighbor_state.router_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_INIT,
+                       ev.data.neighbor_state.old_state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_TWO_WAY,
+                       ev.data.neighbor_state.new_state);
+    libospf_event_destroy(&ev);
+
+    libospf_engine_destroy(&engine);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -377,6 +555,12 @@ int main(void)
          test_feed_datagram_rejects_wrong_version},
         {"outgoing destroy frees and resets", test_outgoing_destroy_frees_and_resets},
         {"null input handling", test_null_input_handling},
+        {"feed OSPFv2 hello creates init neighbor event",
+         test_feed_ospfv2_hello_creates_init_neighbor_event},
+        {"feed OSPFv3 hello creates init neighbor event",
+         test_feed_ospfv3_hello_creates_init_neighbor_event},
+        {"feed hello listing us advances neighbor to two-way",
+         test_feed_hello_listing_us_advances_neighbor_to_two_way},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

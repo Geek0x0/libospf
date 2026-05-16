@@ -32,6 +32,8 @@ EXAMPLE_OBJS := $(EXAMPLE_SRCS:%.c=$(BUILD_DIR)/%.o)
 EXAMPLE_BINS := $(EXAMPLE_SRCS:examples/%.c=$(BUILD_DIR)/examples/%)
 EXAMPLE_DEP := $(EXAMPLE_OBJS:.o=.d)
 
+.SECONDARY: $(EXAMPLE_OBJS)
+
 CPPFLAGS := -Iinclude -Isrc
 CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror -fPIC -fvisibility=hidden -MMD -MP
 LDFLAGS_SHARED := -shared

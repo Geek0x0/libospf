@@ -93,13 +93,48 @@ static inline void ospf_put_u32(uint8_t *buf, uint32_t value)
 typedef struct ospf_interface {
     libospf_if_id_t id;
     libospf_interface_config_t config;
+    libospf_interface_state_t state;
+    uint32_t designated_router;
+    uint32_t backup_designated_router;
     uint64_t hello_deadline_ms;
 } ospf_interface_t;
+
+typedef struct ospf_lsa_key {
+    uint32_t raw_type;
+    uint32_t id;
+    uint32_t adv_router;
+} ospf_lsa_key_t;
+
+typedef struct ospf_retrans_entry {
+    ospf_lsa_key_t key;
+    uint16_t age;
+    uint32_t sequence;
+    uint16_t checksum;
+    libospf_addr_t dst;
+    uint64_t next_rxmt_ms;
+} ospf_retrans_entry_t;
 
 typedef struct ospf_neighbor {
     libospf_if_id_t if_id;
     uint32_t router_id;
+    uint32_t ipv4_addr;
     libospf_neighbor_state_t state;
+    uint8_t priority;
+    uint32_t designated_router;
+    uint32_t backup_designated_router;
+    uint32_t dd_sequence;
+    uint8_t dd_flags;
+    int dd_master;
+    int request_pending;
+    uint32_t request_raw_type;
+    uint32_t request_id;
+    uint32_t request_adv_router;
+    ospf_lsa_key_t *requests;
+    size_t request_count;
+    size_t request_capacity;
+    ospf_retrans_entry_t *retransmissions;
+    size_t retrans_count;
+    size_t retrans_capacity;
     uint64_t dead_deadline_ms;
 } ospf_neighbor_t;
 
@@ -134,10 +169,52 @@ size_t ospf_queue_count(const ospf_queue_t *queue);
 
 libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
                                      const ospf_interface_t *iface,
+                                     const libospf_rx_meta_t *meta,
                                      const libospf_packet_t *pkt);
+libospf_err_t ospf_neighbor_maybe_start_adjacency(ospf_engine_impl_t *impl,
+                                                  const ospf_interface_t *iface,
+                                                  uint32_t router_id,
+                                                  uint32_t dd_sequence,
+                                                  int *started);
 libospf_err_t ospf_neighbor_on_deadline(ospf_engine_impl_t *impl,
                                         ospf_neighbor_t *neighbor,
                                         uint64_t now_ms);
+libospf_err_t ospf_neighbor_restart_exchange(ospf_engine_impl_t *impl,
+                                             libospf_if_id_t if_id,
+                                             uint32_t router_id);
+libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
+                                       libospf_if_id_t if_id,
+                                       uint32_t router_id,
+                                       uint32_t local_router_id,
+                                       uint8_t flags, uint32_t sequence);
+libospf_err_t ospf_neighbor_dd_master(const ospf_engine_impl_t *impl,
+                                      libospf_if_id_t if_id,
+                                      uint32_t router_id,
+                                      int *is_master);
+libospf_err_t ospf_neighbor_on_exchange_done(ospf_engine_impl_t *impl,
+                                             libospf_if_id_t if_id,
+                                             uint32_t router_id,
+                                             int has_requests);
+libospf_err_t ospf_neighbor_record_request(ospf_engine_impl_t *impl,
+                                           libospf_if_id_t if_id,
+                                           uint32_t router_id,
+                                           uint32_t raw_type,
+                                           uint32_t id,
+                                           uint32_t adv_router);
+libospf_err_t ospf_neighbor_on_lsa_received(ospf_engine_impl_t *impl,
+                                            libospf_if_id_t if_id,
+                                            uint32_t router_id,
+                                            const libospf_lsa_t *lsa);
+libospf_err_t ospf_neighbor_record_retransmission(ospf_engine_impl_t *impl,
+                                                  libospf_if_id_t if_id,
+                                                  uint32_t router_id,
+                                                  const libospf_lsa_t *lsa,
+                                                  const libospf_addr_t *dst,
+                                                  uint64_t next_rxmt_ms);
+libospf_err_t ospf_neighbor_on_lsa_ack(ospf_engine_impl_t *impl,
+                                       libospf_if_id_t if_id,
+                                       uint32_t router_id,
+                                       const libospf_lsa_t *header);
 #ifdef LIBOSPF_ENABLE_TEST_API
 libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
                                          libospf_if_id_t if_id,

@@ -7,6 +7,7 @@
 #include <string.h>
 
 #define LIBOSPF_LSDB_MAX_AGE 3600u
+#define LIBOSPF_LSDB_MAX_AGE_DIFF 900u
 
 typedef struct ospf_lsdb_impl {
     libospf_lsa_t *items;
@@ -24,14 +25,32 @@ static int lsdb_key_matches(const libospf_lsa_t *lsa,
            lsa->adv_router == adv_router;
 }
 
+static uint32_t lsdb_wire_type_key(const libospf_lsa_t *lsa)
+{
+    return lsa->raw_type != 0 ? lsa->raw_type : (uint32_t)lsa->type;
+}
+
+static int lsdb_raw_key_matches(const libospf_lsa_t *lsa,
+                                libospf_lsa_scope_t scope, uint32_t raw_type,
+                                uint32_t id, uint32_t adv_router)
+{
+    return lsa->scope == scope && lsdb_wire_type_key(lsa) == raw_type &&
+           lsa->id == id && lsa->adv_router == adv_router;
+}
+
+static int lsdb_lsa_keys_equal(const libospf_lsa_t *a, const libospf_lsa_t *b)
+{
+    return a->scope == b->scope && lsdb_wire_type_key(a) == lsdb_wire_type_key(b) &&
+           a->id == b->id && a->adv_router == b->adv_router;
+}
+
 static size_t lsdb_find_index(const ospf_lsdb_impl_t *impl,
                               const libospf_lsa_t *lsa)
 {
     size_t i;
 
     for (i = 0; i < impl->count; i++) {
-        if (lsdb_key_matches(&impl->items[i], lsa->scope, lsa->type, lsa->id,
-                             lsa->adv_router))
+        if (lsdb_lsa_keys_equal(&impl->items[i], lsa))
             return i;
     }
 
@@ -79,6 +98,32 @@ static libospf_err_t lsdb_ensure_capacity(ospf_lsdb_impl_t *impl)
     impl->items = items;
     impl->capacity = capacity;
     return LIBOSPF_OK;
+}
+
+static int lsa_newer_than_existing(const libospf_lsa_t *lsa,
+                                   const libospf_lsa_t *existing)
+{
+    uint16_t age_diff;
+
+    if (existing == NULL)
+        return 1;
+    if (lsa->sequence != existing->sequence)
+        return lsa->sequence > existing->sequence;
+    if (lsa->checksum != existing->checksum)
+        return lsa->checksum > existing->checksum;
+    if (lsa->age == LIBOSPF_LSDB_MAX_AGE &&
+        existing->age != LIBOSPF_LSDB_MAX_AGE)
+        return 1;
+    if (existing->age == LIBOSPF_LSDB_MAX_AGE &&
+        lsa->age != LIBOSPF_LSDB_MAX_AGE)
+        return 0;
+
+    age_diff = lsa->age > existing->age ? (uint16_t)(lsa->age - existing->age)
+                                        : (uint16_t)(existing->age - lsa->age);
+    if (age_diff > LIBOSPF_LSDB_MAX_AGE_DIFF)
+        return lsa->age < existing->age;
+
+    return 0;
 }
 
 static void lsdb_remove_index(ospf_lsdb_impl_t *impl, size_t index)
@@ -151,9 +196,7 @@ libospf_err_t libospf_lsdb_install(libospf_lsdb_t *db,
     if (index < impl->count) {
         libospf_lsa_t *existing = &impl->items[index];
 
-        if (lsa->sequence < existing->sequence ||
-            (lsa->sequence == existing->sequence &&
-             lsa->checksum <= existing->checksum)) {
+        if (!lsa_newer_than_existing(lsa, existing)) {
             ospf_lock_unlock(&impl->lock);
             return LIBOSPF_OK;
         }
@@ -205,6 +248,33 @@ libospf_lsdb_lookup(const libospf_lsdb_t *db, libospf_lsa_scope_t scope,
     ospf_lock_lock(&impl->lock);
     for (i = 0; i < impl->count; i++) {
         if (lsdb_key_matches(&impl->items[i], scope, type, id, adv_router)) {
+            found = &impl->items[i];
+            break;
+        }
+    }
+    ospf_lock_unlock(&impl->lock);
+
+    return found;
+}
+
+const libospf_lsa_t *
+libospf_lsdb_lookup_raw_type(const libospf_lsdb_t *db,
+                             libospf_lsa_scope_t scope, uint32_t raw_type,
+                             uint32_t id, uint32_t adv_router)
+{
+    ospf_lsdb_impl_t *impl;
+    const libospf_lsa_t *found;
+    size_t i;
+
+    if (db == NULL || db->impl == NULL)
+        return NULL;
+
+    impl = db->impl;
+    found = NULL;
+    ospf_lock_lock(&impl->lock);
+    for (i = 0; i < impl->count; i++) {
+        if (lsdb_raw_key_matches(&impl->items[i], scope, raw_type, id,
+                                 adv_router)) {
             found = &impl->items[i];
             break;
         }

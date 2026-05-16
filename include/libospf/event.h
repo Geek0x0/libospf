@@ -32,6 +32,16 @@ typedef enum libospf_neighbor_state {
     LIBOSPF_NEIGHBOR_FULL = 7
 } libospf_neighbor_state_t;
 
+typedef enum libospf_interface_state {
+    LIBOSPF_INTERFACE_DOWN = 0,
+    LIBOSPF_INTERFACE_LOOPBACK = 1,
+    LIBOSPF_INTERFACE_WAITING = 2,
+    LIBOSPF_INTERFACE_POINT_TO_POINT = 3,
+    LIBOSPF_INTERFACE_DROTHER = 4,
+    LIBOSPF_INTERFACE_BACKUP = 5,
+    LIBOSPF_INTERFACE_DR = 6
+} libospf_interface_state_t;
+
 typedef struct libospf_event {
     libospf_event_type_t type;
     libospf_if_id_t if_id;

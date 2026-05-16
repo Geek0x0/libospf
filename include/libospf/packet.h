@@ -22,6 +22,8 @@ typedef enum libospf_auth_type {
     LIBOSPF_AUTH_CRYPTO = 2
 } libospf_auth_type_t;
 
+#define LIBOSPF_OSPFV2_CRYPTO_DIGEST_MAX 255u
+
 typedef struct libospf_packet_header {
     libospf_version_t version;
     libospf_packet_type_t type;
@@ -31,6 +33,10 @@ typedef struct libospf_packet_header {
     uint16_t checksum;
     uint16_t auth_type;
     uint8_t auth_data[8];
+    uint8_t crypto_key_id;
+    uint8_t crypto_auth_data_len;
+    uint32_t crypto_sequence;
+    uint8_t crypto_digest[LIBOSPF_OSPFV2_CRYPTO_DIGEST_MAX];
     uint8_t instance_id;
     uint8_t reserved;
 } libospf_packet_header_t;
@@ -38,7 +44,7 @@ typedef struct libospf_packet_header {
 typedef struct libospf_hello_body {
     uint32_t network_mask;
     uint16_t hello_interval;
-    uint8_t options;
+    uint32_t options;
     uint8_t priority;
     uint32_t dead_interval;
     uint32_t designated_router;
@@ -98,13 +104,29 @@ typedef struct libospf_packet {
     uint8_t raw_type;
 } libospf_packet_t;
 
+typedef struct libospf_packet_io_context {
+    libospf_addr_t src;
+    libospf_addr_t dst;
+} libospf_packet_io_context_t;
+
 LIBOSPF_API void libospf_packet_init(libospf_packet_t *pkt);
 LIBOSPF_API void libospf_packet_destroy(libospf_packet_t *pkt);
 LIBOSPF_API libospf_err_t
 libospf_packet_parse(libospf_packet_t *pkt, libospf_version_t version,
                      const uint8_t *buf, size_t len, size_t *consumed);
 LIBOSPF_API libospf_err_t
+libospf_packet_parse_with_context(libospf_packet_t *pkt,
+                                  libospf_version_t version,
+                                  const libospf_packet_io_context_t *ctx,
+                                  const uint8_t *buf, size_t len,
+                                  size_t *consumed);
+LIBOSPF_API libospf_err_t
 libospf_packet_write(const libospf_packet_t *pkt, uint8_t *buf, size_t buf_len,
                      size_t *written);
+LIBOSPF_API libospf_err_t
+libospf_packet_write_with_context(const libospf_packet_t *pkt,
+                                  const libospf_packet_io_context_t *ctx,
+                                  uint8_t *buf, size_t buf_len,
+                                  size_t *written);
 
 #endif

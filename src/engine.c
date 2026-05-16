@@ -1,4 +1,5 @@
 #include <libospf/engine.h>
+#include <libospf/auth.h>
 #include <libospf/packet.h>
 
 #include "internal.h"
@@ -157,14 +158,174 @@ static libospf_err_t enqueue_packet_event(ospf_engine_impl_t *impl,
     return enqueue_event(impl, &event);
 }
 
+static const ospf_neighbor_t *find_neighbor_const(const ospf_engine_impl_t *impl,
+                                                  libospf_if_id_t if_id,
+                                                  uint32_t router_id)
+{
+    size_t i;
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        if (impl->neighbors[i].if_id == if_id &&
+            impl->neighbors[i].router_id == router_id)
+            return &impl->neighbors[i];
+    }
+
+    return NULL;
+}
+
+static int neighbor_allows_database_exchange(const ospf_engine_impl_t *impl,
+                                             libospf_if_id_t if_id,
+                                             uint32_t router_id)
+{
+    const ospf_neighbor_t *neighbor =
+        find_neighbor_const(impl, if_id, router_id);
+
+    return neighbor != NULL && neighbor->state >= LIBOSPF_NEIGHBOR_EXCHANGE;
+}
+
+static int election_better(uint8_t priority, uint32_t router_id,
+                           uint8_t best_priority, uint32_t best_router_id)
+{
+    if (priority != best_priority)
+        return priority > best_priority;
+    return router_id > best_router_id;
+}
+
+static void election_consider(uint8_t priority, uint32_t router_id,
+                              uint8_t *best_priority, uint32_t *best_router_id)
+{
+    if (priority == 0)
+        return;
+    if (*best_router_id == 0 ||
+        election_better(priority, router_id, *best_priority, *best_router_id)) {
+        *best_priority = priority;
+        *best_router_id = router_id;
+    }
+}
+
+static void emit_interface_state_event(ospf_engine_impl_t *impl,
+                                       const ospf_interface_t *iface,
+                                       libospf_interface_state_t old_state)
+{
+    libospf_event_t event;
+
+    if (old_state == iface->state)
+        return;
+
+    libospf_event_init(&event);
+    event.type = LIBOSPF_EVENT_INTERFACE_STATE;
+    event.if_id = iface->id;
+    event.data.interface_state.old_state = old_state;
+    event.data.interface_state.new_state = iface->state;
+    (void)enqueue_event(impl, &event);
+}
+
+static void ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
+                                          ospf_interface_t *iface)
+{
+    uint8_t dr_priority = 0;
+    uint8_t bdr_priority = 0;
+    uint8_t declared_dr_priority = 0;
+    uint8_t declared_bdr_priority = 0;
+    uint32_t dr = 0;
+    uint32_t bdr = 0;
+    uint32_t declared_dr = 0;
+    uint32_t declared_bdr = 0;
+    libospf_interface_state_t old_state;
+    size_t i;
+
+    if (iface->config.type != LIBOSPF_IF_BROADCAST &&
+        iface->config.type != LIBOSPF_IF_NBMA)
+        return;
+
+    old_state = iface->state;
+    election_consider(iface->config.priority, impl->config.router_id,
+                      &dr_priority, &dr);
+    if (iface->designated_router == impl->config.router_id)
+        election_consider(iface->config.priority, impl->config.router_id,
+                          &declared_dr_priority, &declared_dr);
+    if (iface->backup_designated_router == impl->config.router_id)
+        election_consider(iface->config.priority, impl->config.router_id,
+                          &declared_bdr_priority, &declared_bdr);
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+
+        if (neighbor->if_id != iface->id ||
+            neighbor->state < LIBOSPF_NEIGHBOR_TWO_WAY ||
+            neighbor->priority == 0)
+            continue;
+
+        election_consider(neighbor->priority, neighbor->router_id,
+                          &dr_priority, &dr);
+        if (neighbor->designated_router == neighbor->router_id)
+            election_consider(neighbor->priority, neighbor->router_id,
+                              &declared_dr_priority, &declared_dr);
+        if (neighbor->backup_designated_router == neighbor->router_id)
+            election_consider(neighbor->priority, neighbor->router_id,
+                              &declared_bdr_priority, &declared_bdr);
+    }
+
+    if (declared_dr != 0) {
+        dr = declared_dr;
+        dr_priority = declared_dr_priority;
+    } else if (declared_bdr != 0) {
+        dr = declared_bdr;
+        dr_priority = declared_bdr_priority;
+    }
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+
+        if (neighbor->if_id != iface->id ||
+            neighbor->state < LIBOSPF_NEIGHBOR_TWO_WAY ||
+            neighbor->priority == 0 || neighbor->router_id == dr)
+            continue;
+        election_consider(neighbor->priority, neighbor->router_id,
+                          &bdr_priority, &bdr);
+    }
+    if (iface->config.priority != 0 && impl->config.router_id != dr)
+        election_consider(iface->config.priority, impl->config.router_id,
+                          &bdr_priority, &bdr);
+    if (declared_bdr != 0 && declared_bdr != dr)
+        bdr = declared_bdr;
+
+    iface->designated_router = dr;
+    iface->backup_designated_router = bdr;
+    if (dr == impl->config.router_id)
+        iface->state = LIBOSPF_INTERFACE_DR;
+    else if (bdr == impl->config.router_id)
+        iface->state = LIBOSPF_INTERFACE_BACKUP;
+    else
+        iface->state = LIBOSPF_INTERFACE_DROTHER;
+
+    (void)dr_priority;
+    (void)bdr_priority;
+    emit_interface_state_event(impl, iface, old_state);
+}
+
 static int lsa_newer_than_existing(const libospf_lsa_t *lsa,
                                    const libospf_lsa_t *existing)
 {
+    uint16_t age_diff;
+
     if (existing == NULL)
         return 1;
     if (lsa->sequence != existing->sequence)
         return lsa->sequence > existing->sequence;
-    return lsa->checksum > existing->checksum;
+    if (lsa->checksum != existing->checksum)
+        return lsa->checksum > existing->checksum;
+    if (lsa->age == 3600u && existing->age != 3600u)
+        return 1;
+    if (existing->age == 3600u && lsa->age != 3600u)
+        return 0;
+
+    age_diff = lsa->age > existing->age ? (uint16_t)(lsa->age - existing->age)
+                                        : (uint16_t)(existing->age - lsa->age);
+    if (age_diff > 900u)
+        return lsa->age < existing->age;
+
+    return 0;
 }
 
 static libospf_err_t enqueue_lsa_event(ospf_engine_impl_t *impl,
@@ -237,10 +398,38 @@ static libospf_err_t collect_hello_neighbors(const ospf_engine_impl_t *impl,
     return LIBOSPF_OK;
 }
 
+static uint32_t hello_dr_field_value(const ospf_engine_impl_t *impl,
+                                     const ospf_interface_t *iface,
+                                     uint32_t router_id)
+{
+    size_t i;
+
+    if (router_id == 0u)
+        return 0u;
+
+    if (iface->config.version != LIBOSPF_VERSION_2)
+        return router_id;
+
+    if (router_id == impl->config.router_id)
+        return iface->config.ipv4_addr;
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+
+        if (neighbor->if_id == iface->id &&
+            neighbor->router_id == router_id &&
+            neighbor->ipv4_addr != 0u)
+            return neighbor->ipv4_addr;
+    }
+
+    return router_id;
+}
+
 static libospf_err_t queue_hello(ospf_engine_impl_t *impl,
                                  const ospf_interface_t *iface)
 {
     libospf_packet_t hello;
+    libospf_packet_io_context_t ctx;
     libospf_outgoing_t out;
     uint32_t *neighbors = NULL;
     uint32_t neighbor_count = 0;
@@ -252,12 +441,14 @@ static libospf_err_t queue_hello(ospf_engine_impl_t *impl,
         return rc;
 
     memset(&out, 0, sizeof(out));
+    memset(&ctx, 0, sizeof(ctx));
     libospf_packet_init(&hello);
     hello.version = iface->config.version;
     hello.type = LIBOSPF_PACKET_HELLO;
     hello.raw_type = LIBOSPF_PACKET_HELLO;
     hello.header.router_id = impl->config.router_id;
     hello.header.area_id = iface->config.area_id;
+    hello.header.instance_id = iface->config.instance_id;
     hello.body.hello.network_mask = iface->config.ipv4_mask;
     hello.body.hello.hello_interval =
         (uint16_t)(iface->config.hello_interval_ms / 1000u);
@@ -265,6 +456,10 @@ static libospf_err_t queue_hello(ospf_engine_impl_t *impl,
         (uint32_t)(iface->config.dead_interval_ms / 1000u);
     hello.body.hello.priority = iface->config.priority;
     hello.body.hello.interface_id = iface->config.interface_id;
+    hello.body.hello.designated_router =
+        hello_dr_field_value(impl, iface, iface->designated_router);
+    hello.body.hello.backup_designated_router =
+        hello_dr_field_value(impl, iface, iface->backup_designated_router);
     hello.body.hello.neighbor_count = neighbor_count;
     hello.body.hello.neighbors = neighbors;
 
@@ -275,6 +470,11 @@ static libospf_err_t queue_hello(ospf_engine_impl_t *impl,
         out.dst.bytes.ipv4[0] = 224;
         out.dst.bytes.ipv4[3] = 5;
     } else {
+        ctx.src = iface->config.tx_src;
+        ctx.dst.family = LIBOSPF_ADDR_FAMILY_IPV6;
+        ctx.dst.bytes.ipv6[0] = 0xff;
+        ctx.dst.bytes.ipv6[1] = 0x02;
+        ctx.dst.bytes.ipv6[15] = 0x05;
         out.dst.family = LIBOSPF_ADDR_FAMILY_IPV6;
         out.dst.bytes.ipv6[0] = 0xff;
         out.dst.bytes.ipv6[1] = 0x02;
@@ -287,8 +487,14 @@ static libospf_err_t queue_hello(ospf_engine_impl_t *impl,
         return LIBOSPF_ERR_NOMEM;
     }
 
-    rc = libospf_packet_write(&hello, out.data, LIBOSPF_MAX_PACKET_LEN,
-                              &written);
+    if (iface->config.version == LIBOSPF_VERSION_3 &&
+        ctx.src.family == LIBOSPF_ADDR_FAMILY_IPV6)
+        rc = libospf_packet_write_with_context(&hello, &ctx, out.data,
+                                               LIBOSPF_MAX_PACKET_LEN,
+                                               &written);
+    else
+        rc = libospf_packet_write(&hello, out.data, LIBOSPF_MAX_PACKET_LEN,
+                                  &written);
     libospf_packet_destroy(&hello);
     if (rc != LIBOSPF_OK) {
         libospf_free(out.data);
@@ -328,11 +534,13 @@ static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
                                   const libospf_packet_t *update)
 {
     libospf_packet_t ack;
+    libospf_packet_io_context_t ctx;
     libospf_outgoing_t out;
     size_t written = 0;
     libospf_err_t rc;
 
     memset(&out, 0, sizeof(out));
+    memset(&ctx, 0, sizeof(ctx));
     libospf_packet_init(&ack);
     ack.version = update->version;
     ack.type = LIBOSPF_PACKET_LS_ACK;
@@ -346,6 +554,10 @@ static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
     out.if_id = iface->id;
     out.dst = meta->src;
     out.ttl = 1;
+    if (update->version == LIBOSPF_VERSION_3) {
+        ctx.src = meta->dst;
+        ctx.dst = meta->src;
+    }
     out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
     if (out.data == NULL) {
         ack.body.ls_ack.headers = NULL;
@@ -353,7 +565,13 @@ static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
         return LIBOSPF_ERR_NOMEM;
     }
 
-    rc = libospf_packet_write(&ack, out.data, LIBOSPF_MAX_PACKET_LEN, &written);
+    if (update->version == LIBOSPF_VERSION_3)
+        rc = libospf_packet_write_with_context(&ack, &ctx, out.data,
+                                               LIBOSPF_MAX_PACKET_LEN,
+                                               &written);
+    else
+        rc = libospf_packet_write(&ack, out.data, LIBOSPF_MAX_PACKET_LEN,
+                                  &written);
     ack.body.ls_ack.headers = NULL;
     ack.body.ls_ack.lsa_count = 0;
     libospf_packet_destroy(&ack);
@@ -369,6 +587,597 @@ static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
     return rc;
 }
 
+static libospf_lsa_scope_t v2_lsa_scope_from_request_type(uint32_t raw_type)
+{
+    switch (raw_type) {
+    case LIBOSPF_LSA_AS_EXTERNAL:
+    case LIBOSPF_LSA_OPAQUE_AS:
+        return LIBOSPF_LSA_SCOPE_AS;
+    case LIBOSPF_LSA_OPAQUE_LINK:
+        return LIBOSPF_LSA_SCOPE_LINK;
+    default:
+        return LIBOSPF_LSA_SCOPE_AREA;
+    }
+}
+
+static libospf_lsa_scope_t v3_lsa_scope_from_request_type(uint32_t raw_type)
+{
+    switch ((raw_type & 0x6000u) >> 13u) {
+    case 0:
+        return LIBOSPF_LSA_SCOPE_LINK;
+    case 1:
+        return LIBOSPF_LSA_SCOPE_AREA;
+    case 2:
+    case 3:
+    default:
+        return LIBOSPF_LSA_SCOPE_AS;
+    }
+}
+
+static libospf_lsa_scope_t lsa_scope_from_request_type(libospf_version_t version,
+                                                       uint32_t raw_type)
+{
+    if (version == LIBOSPF_VERSION_3)
+        return v3_lsa_scope_from_request_type(raw_type);
+
+    return v2_lsa_scope_from_request_type(raw_type);
+}
+
+static libospf_err_t queue_ls_update_response(
+    ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    const libospf_rx_meta_t *meta, const libospf_packet_t *request)
+{
+    libospf_packet_t update;
+    libospf_packet_io_context_t ctx;
+    libospf_outgoing_t out;
+    uint8_t *raw_body = NULL;
+    size_t raw_body_len;
+    size_t offset;
+    size_t written = 0;
+    size_t i;
+    libospf_err_t rc;
+
+    raw_body_len = 4u;
+    for (i = 0; i < request->body.ls_req.request_count; i++) {
+        const libospf_ls_request_entry_t *entry;
+        const libospf_lsa_t *lsa;
+        libospf_lsa_scope_t scope;
+
+        entry = &request->body.ls_req.requests[i];
+        scope = lsa_scope_from_request_type(request->version, entry->type);
+        lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, entry->type,
+                                           entry->id, entry->adv_router);
+        if (lsa == NULL) {
+            (void)ospf_neighbor_restart_exchange(impl, iface->id,
+                                                 request->header.router_id);
+            (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
+                                       iface->id, NULL, 0, request);
+            return LIBOSPF_ERR_NOT_FOUND;
+        }
+        if (lsa->length > LIBOSPF_MAX_PACKET_LEN - raw_body_len)
+            return LIBOSPF_ERR_BUFFER;
+        raw_body_len += lsa->length;
+    }
+
+    raw_body = libospf_malloc(raw_body_len);
+    if (raw_body == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    memset(raw_body, 0, raw_body_len);
+    ospf_put_u32(raw_body, (uint32_t)request->body.ls_req.request_count);
+    offset = 4u;
+    for (i = 0; i < request->body.ls_req.request_count; i++) {
+        const libospf_ls_request_entry_t *entry;
+        const libospf_lsa_t *lsa;
+        libospf_lsa_scope_t scope;
+        size_t lsa_len = 0;
+
+        entry = &request->body.ls_req.requests[i];
+        scope = lsa_scope_from_request_type(request->version, entry->type);
+        lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, entry->type,
+                                           entry->id, entry->adv_router);
+        rc = libospf_lsa_write(lsa, raw_body + offset,
+                               raw_body_len - offset, &lsa_len);
+        if (rc != LIBOSPF_OK) {
+            libospf_free(raw_body);
+            return rc;
+        }
+        offset += lsa_len;
+    }
+
+    memset(&out, 0, sizeof(out));
+    memset(&ctx, 0, sizeof(ctx));
+    libospf_packet_init(&update);
+    update.version = request->version;
+    update.type = LIBOSPF_PACKET_LS_UPDATE;
+    update.raw_type = LIBOSPF_PACKET_LS_UPDATE;
+    update.header.router_id = impl->config.router_id;
+    update.header.area_id = iface->config.area_id;
+    update.header.instance_id = request->header.instance_id;
+    update.raw_body = raw_body;
+    update.raw_body_len = raw_body_len;
+
+    out.if_id = iface->id;
+    out.dst = meta->src;
+    out.ttl = 1;
+    if (request->version == LIBOSPF_VERSION_3) {
+        ctx.src = meta->dst;
+        ctx.dst = meta->src;
+    }
+
+    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
+    if (out.data == NULL) {
+        update.raw_body = NULL;
+        update.raw_body_len = 0;
+        libospf_free(raw_body);
+        return LIBOSPF_ERR_NOMEM;
+    }
+
+    if (request->version == LIBOSPF_VERSION_3)
+        rc = libospf_packet_write_with_context(&update, &ctx, out.data,
+                                               LIBOSPF_MAX_PACKET_LEN,
+                                               &written);
+    else
+        rc = libospf_packet_write(&update, out.data, LIBOSPF_MAX_PACKET_LEN,
+                                  &written);
+    update.raw_body = NULL;
+    update.raw_body_len = 0;
+    libospf_packet_destroy(&update);
+    libospf_free(raw_body);
+    if (rc != LIBOSPF_OK) {
+        libospf_free(out.data);
+        return rc;
+    }
+
+    out.len = written;
+    rc = enqueue_outgoing(impl, &out);
+    if (rc != LIBOSPF_OK) {
+        libospf_outgoing_destroy(&out);
+        return rc;
+    }
+    for (i = 0; i < request->body.ls_req.request_count; i++) {
+        const libospf_ls_request_entry_t *entry;
+        const libospf_lsa_t *lsa;
+        libospf_lsa_scope_t scope;
+
+        entry = &request->body.ls_req.requests[i];
+        scope = lsa_scope_from_request_type(request->version, entry->type);
+        lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, entry->type,
+                                           entry->id, entry->adv_router);
+        rc = ospf_neighbor_record_retransmission(
+            impl, iface->id, request->header.router_id, lsa, &out.dst,
+            saturating_add_u64(impl->now_ms, iface->config.rxmt_interval_ms));
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+    return rc;
+}
+
+static libospf_err_t handle_ls_request(ospf_engine_impl_t *impl,
+                                       const ospf_interface_t *iface,
+                                       const libospf_rx_meta_t *meta,
+                                       const libospf_packet_t *pkt)
+{
+    if (!neighbor_allows_database_exchange(impl, iface->id,
+                                           pkt->header.router_id)) {
+        (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
+                                   iface->id, NULL, 0, pkt);
+        return LIBOSPF_ERR_INVALID;
+    }
+
+    return queue_ls_update_response(impl, iface, meta, pkt);
+}
+
+static libospf_err_t queue_db_desc_response(ospf_engine_impl_t *impl,
+                                            const ospf_interface_t *iface,
+                                            const libospf_rx_meta_t *meta,
+                                            const libospf_packet_t *request)
+{
+    libospf_packet_t response;
+    libospf_packet_io_context_t ctx;
+    libospf_outgoing_t out;
+    size_t written = 0;
+    libospf_err_t rc;
+
+    memset(&out, 0, sizeof(out));
+    memset(&ctx, 0, sizeof(ctx));
+    libospf_packet_init(&response);
+    response.version = request->version;
+    response.type = LIBOSPF_PACKET_DB_DESC;
+    response.raw_type = LIBOSPF_PACKET_DB_DESC;
+    response.header.router_id = impl->config.router_id;
+    response.header.area_id = iface->config.area_id;
+    response.header.instance_id = request->header.instance_id;
+    response.body.db_desc.interface_mtu = iface->config.mtu;
+    response.body.db_desc.options = request->body.db_desc.options;
+    response.body.db_desc.flags = 0;
+    response.body.db_desc.sequence = request->body.db_desc.sequence;
+
+    out.if_id = iface->id;
+    out.dst = meta->src;
+    out.ttl = 1;
+    if (request->version == LIBOSPF_VERSION_3) {
+        ctx.src = meta->dst;
+        ctx.dst = meta->src;
+    }
+
+    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
+    if (out.data == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    if (request->version == LIBOSPF_VERSION_3)
+        rc = libospf_packet_write_with_context(&response, &ctx, out.data,
+                                               LIBOSPF_MAX_PACKET_LEN,
+                                               &written);
+    else
+        rc = libospf_packet_write(&response, out.data, LIBOSPF_MAX_PACKET_LEN,
+                                  &written);
+    libospf_packet_destroy(&response);
+    if (rc != LIBOSPF_OK) {
+        libospf_free(out.data);
+        return rc;
+    }
+
+    out.len = written;
+    rc = enqueue_outgoing(impl, &out);
+    if (rc != LIBOSPF_OK)
+        libospf_outgoing_destroy(&out);
+    return rc;
+}
+
+static libospf_err_t queue_initial_db_desc(ospf_engine_impl_t *impl,
+                                           const ospf_interface_t *iface,
+                                           const libospf_rx_meta_t *meta,
+                                           uint32_t sequence)
+{
+    libospf_packet_t packet;
+    libospf_packet_io_context_t ctx;
+    libospf_outgoing_t out;
+    size_t written = 0;
+    libospf_err_t rc;
+
+    memset(&out, 0, sizeof(out));
+    memset(&ctx, 0, sizeof(ctx));
+    libospf_packet_init(&packet);
+    packet.version = iface->config.version;
+    packet.type = LIBOSPF_PACKET_DB_DESC;
+    packet.raw_type = LIBOSPF_PACKET_DB_DESC;
+    packet.header.router_id = impl->config.router_id;
+    packet.header.area_id = iface->config.area_id;
+    packet.header.instance_id = iface->config.instance_id;
+    packet.body.db_desc.interface_mtu = iface->config.mtu;
+    packet.body.db_desc.options = 0x02u;
+    packet.body.db_desc.flags = 0x07u;
+    packet.body.db_desc.sequence = sequence;
+
+    out.if_id = iface->id;
+    out.dst = meta->src;
+    out.ttl = 1;
+    if (iface->config.version == LIBOSPF_VERSION_3) {
+        ctx.src = meta->dst;
+        ctx.dst = meta->src;
+    }
+
+    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
+    if (out.data == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    if (iface->config.version == LIBOSPF_VERSION_3)
+        rc = libospf_packet_write_with_context(&packet, &ctx, out.data,
+                                               LIBOSPF_MAX_PACKET_LEN,
+                                               &written);
+    else
+        rc = libospf_packet_write(&packet, out.data, LIBOSPF_MAX_PACKET_LEN,
+                                  &written);
+    libospf_packet_destroy(&packet);
+    if (rc != LIBOSPF_OK) {
+        libospf_free(out.data);
+        return rc;
+    }
+
+    out.len = written;
+    rc = enqueue_outgoing(impl, &out);
+    if (rc != LIBOSPF_OK)
+        libospf_outgoing_destroy(&out);
+    return rc;
+}
+
+static uint32_t lsa_header_raw_type(libospf_version_t version,
+                                    const uint8_t *header)
+{
+    if (version == LIBOSPF_VERSION_3)
+        return ospf_get_u16(header + 2);
+
+    return header[3];
+}
+
+static libospf_err_t queue_ls_request_for_missing_headers(
+    ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    const libospf_rx_meta_t *meta, const libospf_packet_t *db_desc,
+    int *has_requests)
+{
+    libospf_ls_request_entry_t *requests = NULL;
+    libospf_packet_t packet;
+    libospf_packet_io_context_t ctx;
+    libospf_outgoing_t out;
+    size_t header_len;
+    size_t count;
+    size_t request_count;
+    size_t i;
+    size_t written = 0;
+    libospf_err_t rc;
+
+    if (has_requests == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    *has_requests = 0;
+    header_len = db_desc->version == LIBOSPF_VERSION_3 ? 20u : 20u;
+    if (db_desc->raw_body_len == 0)
+        return LIBOSPF_OK;
+    if (db_desc->raw_body_len % header_len != 0)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    count = db_desc->raw_body_len / header_len;
+    requests = libospf_calloc(count, sizeof(*requests));
+    if (requests == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    request_count = 0;
+    for (i = 0; i < count; i++) {
+        const uint8_t *header = db_desc->raw_body + (i * header_len);
+        uint32_t raw_type = lsa_header_raw_type(db_desc->version, header);
+        uint32_t id = ospf_get_u32(header + 4);
+        uint32_t adv_router = ospf_get_u32(header + 8);
+        const libospf_lsa_t *existing;
+        libospf_lsa_t advertised;
+        libospf_lsa_scope_t scope =
+            lsa_scope_from_request_type(db_desc->version, raw_type);
+
+        existing = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, raw_type,
+                                                id, adv_router);
+        memset(&advertised, 0, sizeof(advertised));
+        advertised.age = ospf_get_u16(header);
+        advertised.options = header[2];
+        advertised.raw_type = (uint16_t)raw_type;
+        advertised.id = id;
+        advertised.adv_router = adv_router;
+        advertised.sequence = ospf_get_u32(header + 12);
+        advertised.checksum = ospf_get_u16(header + 16);
+        advertised.length = ospf_get_u16(header + 18);
+
+        if (existing != NULL && !lsa_newer_than_existing(&advertised, existing))
+            continue;
+
+        requests[request_count].type = raw_type;
+        requests[request_count].id = id;
+        requests[request_count].adv_router = adv_router;
+        rc = ospf_neighbor_record_request(impl, iface->id,
+                                          db_desc->header.router_id, raw_type,
+                                          id, adv_router);
+        if (rc != LIBOSPF_OK) {
+            libospf_free(requests);
+            return rc;
+        }
+        request_count++;
+    }
+
+    if (request_count == 0) {
+        libospf_free(requests);
+        return LIBOSPF_OK;
+    }
+
+    memset(&out, 0, sizeof(out));
+    memset(&ctx, 0, sizeof(ctx));
+    libospf_packet_init(&packet);
+    packet.version = db_desc->version;
+    packet.type = LIBOSPF_PACKET_LS_REQ;
+    packet.raw_type = LIBOSPF_PACKET_LS_REQ;
+    packet.header.router_id = impl->config.router_id;
+    packet.header.area_id = iface->config.area_id;
+    packet.header.instance_id = db_desc->header.instance_id;
+    packet.body.ls_req.request_count = request_count;
+    packet.body.ls_req.requests = requests;
+
+    out.if_id = iface->id;
+    out.dst = meta->src;
+    out.ttl = 1;
+    if (db_desc->version == LIBOSPF_VERSION_3) {
+        ctx.src = meta->dst;
+        ctx.dst = meta->src;
+    }
+
+    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
+    if (out.data == NULL) {
+        packet.body.ls_req.requests = NULL;
+        libospf_free(requests);
+        return LIBOSPF_ERR_NOMEM;
+    }
+
+    if (db_desc->version == LIBOSPF_VERSION_3)
+        rc = libospf_packet_write_with_context(&packet, &ctx, out.data,
+                                               LIBOSPF_MAX_PACKET_LEN,
+                                               &written);
+    else
+        rc = libospf_packet_write(&packet, out.data, LIBOSPF_MAX_PACKET_LEN,
+                                  &written);
+    packet.body.ls_req.requests = NULL;
+    packet.body.ls_req.request_count = 0;
+    libospf_packet_destroy(&packet);
+    libospf_free(requests);
+    if (rc != LIBOSPF_OK) {
+        libospf_free(out.data);
+        return rc;
+    }
+
+    out.len = written;
+    rc = enqueue_outgoing(impl, &out);
+    if (rc != LIBOSPF_OK)
+        libospf_outgoing_destroy(&out);
+    if (rc == LIBOSPF_OK)
+        *has_requests = 1;
+    return rc;
+}
+
+static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
+                                    const ospf_interface_t *iface,
+                                    const libospf_rx_meta_t *meta,
+                                    const libospf_packet_t *pkt)
+{
+    libospf_err_t rc;
+    int has_requests = 0;
+    int is_master = 0;
+
+    if (iface->config.mtu != 0 &&
+        pkt->body.db_desc.interface_mtu > iface->config.mtu) {
+        (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
+                                   iface->id, NULL, 0, pkt);
+        return LIBOSPF_ERR_INVALID;
+    }
+
+    rc = ospf_neighbor_on_db_desc(impl, iface->id, pkt->header.router_id,
+                                  impl->config.router_id,
+                                  pkt->body.db_desc.flags,
+                                  pkt->body.db_desc.sequence);
+    if (rc != LIBOSPF_OK) {
+        (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
+                                   iface->id, NULL, 0, pkt);
+        return rc;
+    }
+
+    rc = ospf_neighbor_dd_master(impl, iface->id, pkt->header.router_id,
+                                 &is_master);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    if (pkt->raw_body_len == 0) {
+        rc = is_master ? LIBOSPF_OK
+                       : queue_db_desc_response(impl, iface, meta, pkt);
+    } else {
+        rc = queue_ls_request_for_missing_headers(impl, iface, meta, pkt,
+                                                  &has_requests);
+    }
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    if ((pkt->body.db_desc.flags & 0x02u) == 0) {
+        rc = ospf_neighbor_on_exchange_done(impl, iface->id,
+                                            pkt->header.router_id,
+                                            has_requests);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    return LIBOSPF_OK;
+}
+
+static int interface_has_database_exchange_neighbor(
+    const ospf_engine_impl_t *impl, libospf_if_id_t if_id)
+{
+    size_t i;
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        if (impl->neighbors[i].if_id == if_id &&
+            impl->neighbors[i].state >= LIBOSPF_NEIGHBOR_EXCHANGE)
+            return 1;
+    }
+
+    return 0;
+}
+
+static libospf_err_t queue_lsa_flood_to_other_interfaces(
+    ospf_engine_impl_t *impl, const ospf_interface_t *rx_iface,
+    const libospf_lsa_t *lsa)
+{
+    size_t i;
+    libospf_err_t rc;
+
+    for (i = 0; i < impl->interface_count; i++) {
+        ospf_interface_t *iface = &impl->interfaces[i];
+        libospf_packet_t update;
+        libospf_packet_io_context_t ctx;
+        libospf_outgoing_t out;
+        size_t written = 0;
+
+        if (iface->id == rx_iface->id ||
+            iface->config.version != rx_iface->config.version ||
+            iface->config.area_id != rx_iface->config.area_id ||
+            !interface_has_database_exchange_neighbor(impl, iface->id))
+            continue;
+
+        memset(&out, 0, sizeof(out));
+        memset(&ctx, 0, sizeof(ctx));
+        libospf_packet_init(&update);
+        update.version = iface->config.version;
+        update.type = LIBOSPF_PACKET_LS_UPDATE;
+        update.raw_type = LIBOSPF_PACKET_LS_UPDATE;
+        update.header.router_id = impl->config.router_id;
+        update.header.area_id = iface->config.area_id;
+        update.header.instance_id = iface->config.instance_id;
+        update.body.ls_update.lsa_count = 1;
+        update.body.ls_update.lsas = (libospf_lsa_t *)lsa;
+
+        out.if_id = iface->id;
+        out.ttl = 1;
+        if (iface->config.version == LIBOSPF_VERSION_2) {
+            out.dst.family = LIBOSPF_ADDR_FAMILY_IPV4;
+            out.dst.bytes.ipv4[0] = 224;
+            out.dst.bytes.ipv4[3] = 5;
+        } else {
+            ctx.src = iface->config.tx_src;
+            ctx.dst.family = LIBOSPF_ADDR_FAMILY_IPV6;
+            ctx.dst.bytes.ipv6[0] = 0xff;
+            ctx.dst.bytes.ipv6[1] = 0x02;
+            ctx.dst.bytes.ipv6[15] = 0x05;
+            out.dst = ctx.dst;
+        }
+
+        out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
+        if (out.data == NULL) {
+            update.body.ls_update.lsas = NULL;
+            update.body.ls_update.lsa_count = 0;
+            libospf_packet_destroy(&update);
+            return LIBOSPF_ERR_NOMEM;
+        }
+
+        if (iface->config.version == LIBOSPF_VERSION_3)
+            rc = libospf_packet_write_with_context(&update, &ctx, out.data,
+                                                   LIBOSPF_MAX_PACKET_LEN,
+                                                   &written);
+        else
+            rc = libospf_packet_write(&update, out.data,
+                                      LIBOSPF_MAX_PACKET_LEN, &written);
+        update.body.ls_update.lsas = NULL;
+        update.body.ls_update.lsa_count = 0;
+        libospf_packet_destroy(&update);
+        if (rc != LIBOSPF_OK) {
+            libospf_free(out.data);
+            return rc;
+        }
+
+        out.len = written;
+        rc = enqueue_outgoing(impl, &out);
+        if (rc != LIBOSPF_OK) {
+            libospf_outgoing_destroy(&out);
+            return rc;
+        }
+
+        for (size_t j = 0; j < impl->neighbor_count; j++) {
+            if (impl->neighbors[j].if_id != iface->id ||
+                impl->neighbors[j].state < LIBOSPF_NEIGHBOR_EXCHANGE)
+                continue;
+
+            rc = ospf_neighbor_record_retransmission(
+                impl, iface->id, impl->neighbors[j].router_id, lsa, &out.dst,
+                saturating_add_u64(impl->now_ms,
+                                   iface->config.rxmt_interval_ms));
+            if (rc != LIBOSPF_OK)
+                return rc;
+        }
+    }
+
+    return LIBOSPF_OK;
+}
+
 static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
                                       const ospf_interface_t *iface,
                                       const libospf_rx_meta_t *meta,
@@ -376,6 +1185,13 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
 {
     size_t i;
     libospf_err_t rc;
+
+    if (!neighbor_allows_database_exchange(impl, iface->id,
+                                           pkt->header.router_id)) {
+        (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
+                                   iface->id, NULL, 0, pkt);
+        return LIBOSPF_ERR_INVALID;
+    }
 
     for (i = 0; i < pkt->body.ls_update.lsa_count; i++) {
         const libospf_lsa_t *lsa = &pkt->body.ls_update.lsas[i];
@@ -396,6 +1212,14 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
         const libospf_lsa_t *existing;
         libospf_event_type_t event_type;
 
+        if (lsa->adv_router == impl->config.router_id) {
+            rc = enqueue_lsa_event(impl, LIBOSPF_EVENT_LSA_IGNORED,
+                                   iface->id, lsa);
+            if (rc != LIBOSPF_OK)
+                return rc;
+            continue;
+        }
+
         existing = libospf_lsdb_lookup(&impl->lsdb, lsa->scope, lsa->type,
                                        lsa->id, lsa->adv_router);
         if (!lsa_newer_than_existing(lsa, existing)) {
@@ -415,9 +1239,252 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
         rc = enqueue_lsa_event(impl, event_type, iface->id, lsa);
         if (rc != LIBOSPF_OK)
             return rc;
+
+        rc = queue_lsa_flood_to_other_interfaces(impl, iface, lsa);
+        if (rc != LIBOSPF_OK)
+            return rc;
+
+        rc = ospf_neighbor_on_lsa_received(impl, iface->id,
+                                           pkt->header.router_id, lsa);
+        if (rc != LIBOSPF_OK)
+            return rc;
     }
 
     return queue_ls_ack(impl, iface, meta, pkt);
+}
+
+static libospf_err_t handle_ls_ack(ospf_engine_impl_t *impl,
+                                   const ospf_interface_t *iface,
+                                   const libospf_packet_t *pkt)
+{
+    size_t i;
+    libospf_err_t rc;
+
+    if (!neighbor_allows_database_exchange(impl, iface->id,
+                                           pkt->header.router_id)) {
+        (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
+                                   iface->id, NULL, 0, pkt);
+        return LIBOSPF_ERR_INVALID;
+    }
+
+    for (i = 0; i < pkt->body.ls_ack.lsa_count; i++) {
+        rc = ospf_neighbor_on_lsa_ack(impl, iface->id, pkt->header.router_id,
+                                      &pkt->body.ls_ack.headers[i]);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
+                                                 ospf_interface_t *iface,
+                                                 ospf_neighbor_t *neighbor,
+                                                 uint64_t now_ms)
+{
+    libospf_packet_t update;
+    libospf_packet_io_context_t ctx;
+    libospf_outgoing_t out;
+    uint8_t *raw_body = NULL;
+    size_t raw_body_len = 4u;
+    size_t offset = 4u;
+    size_t due_count = 0;
+    size_t written = 0;
+    libospf_err_t rc;
+
+    for (size_t i = 0; i < neighbor->retrans_count; i++) {
+        const ospf_retrans_entry_t *entry = &neighbor->retransmissions[i];
+        const libospf_lsa_t *lsa;
+        libospf_lsa_scope_t scope;
+
+        if (entry->next_rxmt_ms > now_ms)
+            continue;
+
+        scope = lsa_scope_from_request_type(iface->config.version,
+                                            entry->key.raw_type);
+        lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope,
+                                           entry->key.raw_type, entry->key.id,
+                                           entry->key.adv_router);
+        if (lsa == NULL)
+            continue;
+        if (lsa->length > LIBOSPF_MAX_PACKET_LEN - raw_body_len)
+            return LIBOSPF_ERR_BUFFER;
+        raw_body_len += lsa->length;
+        due_count++;
+    }
+
+    if (due_count == 0)
+        return LIBOSPF_OK;
+
+    raw_body = libospf_malloc(raw_body_len);
+    if (raw_body == NULL)
+        return LIBOSPF_ERR_NOMEM;
+    memset(raw_body, 0, raw_body_len);
+    ospf_put_u32(raw_body, (uint32_t)due_count);
+
+    for (size_t i = 0; i < neighbor->retrans_count; i++) {
+        ospf_retrans_entry_t *entry = &neighbor->retransmissions[i];
+        const libospf_lsa_t *lsa;
+        libospf_lsa_scope_t scope;
+        size_t lsa_len = 0;
+
+        if (entry->next_rxmt_ms > now_ms)
+            continue;
+
+        scope = lsa_scope_from_request_type(iface->config.version,
+                                            entry->key.raw_type);
+        lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope,
+                                           entry->key.raw_type, entry->key.id,
+                                           entry->key.adv_router);
+        if (lsa == NULL)
+            continue;
+
+        rc = libospf_lsa_write(lsa, raw_body + offset,
+                               raw_body_len - offset, &lsa_len);
+        if (rc != LIBOSPF_OK) {
+            libospf_free(raw_body);
+            return rc;
+        }
+        offset += lsa_len;
+        entry->next_rxmt_ms =
+            iface->config.rxmt_interval_ms == 0
+                ? UINT64_MAX
+                : saturating_add_u64(now_ms, iface->config.rxmt_interval_ms);
+    }
+
+    memset(&out, 0, sizeof(out));
+    memset(&ctx, 0, sizeof(ctx));
+    libospf_packet_init(&update);
+    update.version = iface->config.version;
+    update.type = LIBOSPF_PACKET_LS_UPDATE;
+    update.raw_type = LIBOSPF_PACKET_LS_UPDATE;
+    update.header.router_id = impl->config.router_id;
+    update.header.area_id = iface->config.area_id;
+    update.header.instance_id = iface->config.instance_id;
+    update.raw_body = raw_body;
+    update.raw_body_len = raw_body_len;
+
+    out.if_id = iface->id;
+    out.dst = neighbor->retransmissions[0].dst;
+    out.ttl = 1;
+    if (iface->config.version == LIBOSPF_VERSION_3) {
+        ctx.src = iface->config.tx_src;
+        ctx.dst = out.dst;
+    }
+
+    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
+    if (out.data == NULL) {
+        update.raw_body = NULL;
+        update.raw_body_len = 0;
+        libospf_free(raw_body);
+        return LIBOSPF_ERR_NOMEM;
+    }
+
+    if (iface->config.version == LIBOSPF_VERSION_3)
+        rc = libospf_packet_write_with_context(&update, &ctx, out.data,
+                                               LIBOSPF_MAX_PACKET_LEN,
+                                               &written);
+    else
+        rc = libospf_packet_write(&update, out.data, LIBOSPF_MAX_PACKET_LEN,
+                                  &written);
+    update.raw_body = NULL;
+    update.raw_body_len = 0;
+    libospf_packet_destroy(&update);
+    libospf_free(raw_body);
+    if (rc != LIBOSPF_OK) {
+        libospf_free(out.data);
+        return rc;
+    }
+
+    out.len = written;
+    rc = enqueue_outgoing(impl, &out);
+    if (rc != LIBOSPF_OK)
+        libospf_outgoing_destroy(&out);
+    return rc;
+}
+
+static uint32_t interval_ms_to_seconds(uint64_t interval_ms)
+{
+    return (uint32_t)(interval_ms / 1000u);
+}
+
+static int hello_parameters_valid(const ospf_interface_t *iface,
+                                  const libospf_packet_t *pkt)
+{
+    const libospf_hello_body_t *hello = &pkt->body.hello;
+
+    if (hello->hello_interval !=
+        interval_ms_to_seconds(iface->config.hello_interval_ms))
+        return 0;
+    if (hello->dead_interval !=
+        interval_ms_to_seconds(iface->config.dead_interval_ms))
+        return 0;
+
+    if (iface->config.version == LIBOSPF_VERSION_2 &&
+        (iface->config.type == LIBOSPF_IF_BROADCAST ||
+         iface->config.type == LIBOSPF_IF_NBMA) &&
+        hello->network_mask != iface->config.ipv4_mask)
+        return 0;
+
+    return 1;
+}
+
+static libospf_err_t validate_ospfv2_auth(const ospf_interface_t *iface,
+                                          const libospf_rx_meta_t *meta,
+                                          const libospf_packet_t *pkt,
+                                          const uint8_t *buf, size_t len)
+{
+    libospf_auth_verify_request_t req;
+
+    if (pkt->header.auth_type == LIBOSPF_AUTH_NONE)
+        return LIBOSPF_OK;
+    if (iface->config.auth_keyring == NULL)
+        return LIBOSPF_ERR_AUTH;
+
+    memset(&req, 0, sizeof(req));
+    req.version = LIBOSPF_VERSION_2;
+    req.packet = buf;
+    req.packet_len = len;
+    req.external_security_valid =
+        meta != NULL ? meta->external_security_valid : 0;
+
+    if (pkt->header.auth_type == LIBOSPF_AUTH_SIMPLE) {
+        req.digest = pkt->header.auth_data;
+        req.digest_len = sizeof(pkt->header.auth_data);
+    } else if (pkt->header.auth_type == LIBOSPF_AUTH_CRYPTO) {
+        req.key_id = pkt->header.crypto_key_id;
+        req.sequence = pkt->header.crypto_sequence;
+        req.digest = pkt->header.crypto_digest;
+        req.digest_len = pkt->header.crypto_auth_data_len;
+    }
+
+    return libospf_auth_keyring_verify(iface->config.auth_keyring, &req);
+}
+
+static libospf_err_t validate_received_packet(const ospf_engine_impl_t *impl,
+                                              const ospf_interface_t *iface,
+                                              const libospf_rx_meta_t *meta,
+                                              const libospf_packet_t *pkt,
+                                              const uint8_t *buf, size_t len)
+{
+    if (pkt->header.area_id != iface->config.area_id)
+        return LIBOSPF_ERR_INVALID;
+    if (pkt->header.router_id == impl->config.router_id)
+        return LIBOSPF_ERR_INVALID;
+    if (iface->config.version == LIBOSPF_VERSION_2) {
+        libospf_err_t rc = validate_ospfv2_auth(iface, meta, pkt, buf, len);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+    if (iface->config.version == LIBOSPF_VERSION_3 &&
+        (pkt->header.instance_id != iface->config.instance_id ||
+         pkt->header.reserved != 0))
+        return LIBOSPF_ERR_INVALID;
+    if (pkt->type == LIBOSPF_PACKET_HELLO &&
+        !hello_parameters_valid(iface, pkt))
+        return LIBOSPF_ERR_INVALID;
+
+    return LIBOSPF_OK;
 }
 
 libospf_err_t libospf_engine_init(libospf_engine_t *engine,
@@ -460,6 +1527,7 @@ libospf_err_t libospf_engine_init(libospf_engine_t *engine,
 void libospf_engine_destroy(libospf_engine_t *engine)
 {
     ospf_engine_impl_t *impl;
+    size_t i;
 
     if (engine == NULL || engine->impl == NULL)
         return;
@@ -469,6 +1537,10 @@ void libospf_engine_destroy(libospf_engine_t *engine)
     libospf_lsdb_destroy(&impl->lsdb);
     ospf_queue_free(impl->events);
     ospf_queue_free(impl->outgoing);
+    for (i = 0; i < impl->neighbor_count; i++) {
+        libospf_free(impl->neighbors[i].requests);
+        libospf_free(impl->neighbors[i].retransmissions);
+    }
     libospf_free(impl->neighbors);
     libospf_free(impl->interfaces);
     libospf_free(impl);
@@ -508,6 +1580,14 @@ libospf_engine_add_interface(libospf_engine_t *engine,
     memset(iface, 0, sizeof(*iface));
     iface->id = impl->next_if_id++;
     iface->config = *cfg;
+    if (cfg->type == LIBOSPF_IF_POINT_TO_POINT ||
+        cfg->type == LIBOSPF_IF_POINT_TO_MULTIPOINT ||
+        cfg->type == LIBOSPF_IF_VIRTUAL_LINK)
+        iface->state = LIBOSPF_INTERFACE_POINT_TO_POINT;
+    else if (cfg->type == LIBOSPF_IF_BROADCAST || cfg->type == LIBOSPF_IF_NBMA)
+        iface->state = LIBOSPF_INTERFACE_WAITING;
+    else
+        iface->state = LIBOSPF_INTERFACE_DOWN;
     iface->hello_deadline_ms = cfg->hello_interval_ms;
     *if_id = iface->id;
     ospf_lock_unlock(&impl->lock);
@@ -580,7 +1660,34 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
     }
 
     declared_len = ospf_get_u16(buf + 2);
-    if (declared_len < header_len || declared_len != len) {
+    if (declared_len < header_len || declared_len > len) {
+        ospf_lock_lock(&impl->lock);
+        (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED, if_id,
+                                   buf, len, NULL);
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_BAD_LEN;
+    }
+    if (iface_snapshot.config.version == LIBOSPF_VERSION_2 &&
+        ospf_get_u16(buf + 14) == LIBOSPF_AUTH_CRYPTO) {
+        size_t digest_len = buf[19];
+        size_t expected_len;
+
+        if (digest_len > SIZE_MAX - (size_t)declared_len) {
+            ospf_lock_lock(&impl->lock);
+            (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
+                                       if_id, buf, len, NULL);
+            ospf_lock_unlock(&impl->lock);
+            return LIBOSPF_ERR_BAD_LEN;
+        }
+        expected_len = (size_t)declared_len + digest_len;
+        if (expected_len != len) {
+            ospf_lock_lock(&impl->lock);
+            (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
+                                       if_id, buf, len, NULL);
+            ospf_lock_unlock(&impl->lock);
+            return LIBOSPF_ERR_BAD_LEN;
+        }
+    } else if (declared_len != len) {
         ospf_lock_lock(&impl->lock);
         (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED, if_id,
                                    buf, len, NULL);
@@ -589,8 +1696,19 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
     }
 
     consumed = 0;
-    rc = libospf_packet_parse(&pkt, iface_snapshot.config.version, buf, len,
-                              &consumed);
+    if (iface_snapshot.config.version == LIBOSPF_VERSION_3) {
+        libospf_packet_io_context_t ctx;
+
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.src = meta->src;
+        ctx.dst = meta->dst;
+        rc = libospf_packet_parse_with_context(&pkt,
+                                               iface_snapshot.config.version,
+                                               &ctx, buf, len, &consumed);
+    } else {
+        rc = libospf_packet_parse(&pkt, iface_snapshot.config.version, buf, len,
+                                  &consumed);
+    }
     if (rc == LIBOSPF_OK && consumed != len)
         rc = LIBOSPF_ERR_BAD_LEN;
     if (rc != LIBOSPF_OK) {
@@ -602,16 +1720,77 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
         return rc;
     }
 
+    rc = validate_received_packet(impl, &iface_snapshot, meta, &pkt, buf, len);
+    if (rc != LIBOSPF_OK) {
+        ospf_lock_lock(&impl->lock);
+        (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED, if_id,
+                                   buf, len, &pkt);
+        ospf_lock_unlock(&impl->lock);
+        libospf_packet_destroy(&pkt);
+        return rc;
+    }
+
     ospf_lock_lock(&impl->lock);
     if (pkt.type == LIBOSPF_PACKET_HELLO) {
-        rc = ospf_neighbor_on_hello(impl, &iface_snapshot, &pkt);
+        ospf_interface_t *current_iface = find_interface(impl, if_id);
+        int adjacency_started = 0;
+        uint32_t dd_sequence;
+
+        if (current_iface == NULL) {
+            ospf_lock_unlock(&impl->lock);
+            libospf_packet_destroy(&pkt);
+            return LIBOSPF_ERR_NOT_FOUND;
+        }
+        rc = ospf_neighbor_on_hello(impl, current_iface, meta, &pkt);
         if (rc != LIBOSPF_OK) {
             ospf_lock_unlock(&impl->lock);
             libospf_packet_destroy(&pkt);
             return rc;
         }
+        ospf_interface_recalculate_dr(impl, current_iface);
+        dd_sequence = (uint32_t)(impl->now_ms + impl->config.router_id +
+                                 pkt.header.router_id);
+        if (dd_sequence == 0u)
+            dd_sequence = 1u;
+        rc = ospf_neighbor_maybe_start_adjacency(
+            impl, current_iface, pkt.header.router_id, dd_sequence,
+            &adjacency_started);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            libospf_packet_destroy(&pkt);
+            return rc;
+        }
+        if (adjacency_started) {
+            rc = queue_initial_db_desc(impl, current_iface, meta, dd_sequence);
+            if (rc != LIBOSPF_OK) {
+                ospf_lock_unlock(&impl->lock);
+                libospf_packet_destroy(&pkt);
+                return rc;
+            }
+        }
     } else if (pkt.type == LIBOSPF_PACKET_LS_UPDATE) {
         rc = handle_ls_update(impl, &iface_snapshot, meta, &pkt);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            libospf_packet_destroy(&pkt);
+            return rc;
+        }
+    } else if (pkt.type == LIBOSPF_PACKET_LS_REQ) {
+        rc = handle_ls_request(impl, &iface_snapshot, meta, &pkt);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            libospf_packet_destroy(&pkt);
+            return rc;
+        }
+    } else if (pkt.type == LIBOSPF_PACKET_DB_DESC) {
+        rc = handle_db_desc(impl, &iface_snapshot, meta, &pkt);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            libospf_packet_destroy(&pkt);
+            return rc;
+        }
+    } else if (pkt.type == LIBOSPF_PACKET_LS_ACK) {
+        rc = handle_ls_ack(impl, &iface_snapshot, &pkt);
         if (rc != LIBOSPF_OK) {
             ospf_lock_unlock(&impl->lock);
             libospf_packet_destroy(&pkt);
@@ -657,6 +1836,18 @@ libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
                 break;
         }
     }
+    if (rc == LIBOSPF_OK) {
+        for (i = 0; i < impl->neighbor_count; i++) {
+            ospf_neighbor_t *neighbor = &impl->neighbors[i];
+            ospf_interface_t *iface = find_interface(impl, neighbor->if_id);
+
+            if (iface == NULL || neighbor->state < LIBOSPF_NEIGHBOR_EXCHANGE)
+                continue;
+            rc = queue_retransmission_update(impl, iface, neighbor, now_ms);
+            if (rc != LIBOSPF_OK)
+                break;
+        }
+    }
     ospf_lock_unlock(&impl->lock);
 
     return rc;
@@ -691,6 +1882,13 @@ libospf_err_t libospf_engine_next_deadline(const libospf_engine_t *engine,
         if (!found || candidate < earliest) {
             earliest = candidate;
             found = 1;
+        }
+        for (size_t j = 0; j < impl->neighbors[i].retrans_count; j++) {
+            candidate = impl->neighbors[i].retransmissions[j].next_rxmt_ms;
+            if (!found || candidate < earliest) {
+                earliest = candidate;
+                found = 1;
+            }
         }
     }
 

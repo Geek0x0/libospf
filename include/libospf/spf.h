@@ -10,9 +10,11 @@ typedef struct libospf_spf_config {
 
 typedef struct libospf_route {
     libospf_addr_t prefix;
+    libospf_addr_t mask;
     uint8_t prefix_len;
     libospf_addr_t next_hop;
     uint32_t metric;
+    uint32_t adv_router;
 } libospf_route_t;
 
 struct libospf_spf_context {

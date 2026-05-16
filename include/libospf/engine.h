@@ -30,14 +30,17 @@ typedef struct libospf_interface_config {
     libospf_version_t version;
     libospf_interface_type_t type;
     uint32_t area_id;
+    uint8_t instance_id;
     uint32_t ipv4_addr;
     uint32_t ipv4_mask;
+    libospf_addr_t tx_src;
     uint32_t interface_id;
     uint16_t mtu;
     uint8_t priority;
     uint64_t hello_interval_ms;
     uint64_t dead_interval_ms;
     uint64_t rxmt_interval_ms;
+    const libospf_auth_keyring_t *auth_keyring;
 } libospf_interface_config_t;
 
 typedef struct libospf_rx_meta {

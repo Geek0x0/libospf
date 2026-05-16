@@ -218,6 +218,109 @@ static void test_older_sequence_is_ignored(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_same_instance_max_age_lsa_replaces_non_max_age(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t active;
+    libospf_lsa_t flush;
+    const libospf_lsa_t *found;
+    const uint8_t active_body[] = {0x01};
+    const uint8_t flush_body[] = {0xff};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&active, 1, 2, 0x80000001u, 0x1111, active_body,
+             sizeof(active_body));
+    make_lsa(&flush, 1, 2, 0x80000001u, 0x1111, flush_body,
+             sizeof(flush_body));
+    flush.age = 3600;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &active));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &flush));
+
+    found = libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                LIBOSPF_LSA_ROUTER, 1, 2);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(3600, found->age);
+    TEST_ASSERT_MEM_EQ(flush_body, found->body, sizeof(flush_body));
+
+    libospf_lsdb_destroy(&db);
+}
+
+static void test_same_instance_younger_lsa_replaces_when_age_diff_is_large(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t old_age;
+    libospf_lsa_t young;
+    const libospf_lsa_t *found;
+    const uint8_t old_body[] = {0xaa};
+    const uint8_t young_body[] = {0xbb};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&old_age, 1, 2, 0x80000001u, 0x1111, old_body,
+             sizeof(old_body));
+    make_lsa(&young, 1, 2, 0x80000001u, 0x1111, young_body,
+             sizeof(young_body));
+    old_age.age = 1000;
+    young.age = 1;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &old_age));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &young));
+
+    found = libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                LIBOSPF_LSA_ROUTER, 1, 2);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(1, found->age);
+    TEST_ASSERT_MEM_EQ(young_body, found->body, sizeof(young_body));
+
+    libospf_lsdb_destroy(&db);
+}
+
+static void test_raw_lsa_type_distinguishes_unknown_lsdb_keys(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t first;
+    libospf_lsa_t second;
+    libospf_lsdb_snapshot_t snapshot;
+    const libospf_lsa_t *found;
+    const uint8_t first_body[] = {0x01};
+    const uint8_t second_body[] = {0x02};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    memset(&snapshot, 0, sizeof(snapshot));
+
+    make_lsa(&first, 1, 2, 0x80000001u, 0x1111, first_body,
+             sizeof(first_body));
+    first.version = LIBOSPF_VERSION_3;
+    first.type = LIBOSPF_LSA_UNKNOWN;
+    first.raw_type = 0xa001u;
+
+    make_lsa(&second, 1, 2, 0x80000001u, 0x2222, second_body,
+             sizeof(second_body));
+    second.version = LIBOSPF_VERSION_3;
+    second.type = LIBOSPF_LSA_UNKNOWN;
+    second.raw_type = 0xa002u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &first));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &second));
+    TEST_ASSERT_EQ_SIZE(2, libospf_lsdb_count(&db));
+    found = libospf_lsdb_lookup_raw_type(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                         0xa001u, 1, 2);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(0x1111, found->checksum);
+    found = libospf_lsdb_lookup_raw_type(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                         0xa002u, 1, 2);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(0x2222, found->checksum);
+    TEST_ASSERT(libospf_lsdb_lookup_raw_type(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                             0xa003u, 1, 2) == NULL);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_snapshot(&db, &snapshot));
+    TEST_ASSERT_EQ_SIZE(2, snapshot.count);
+    TEST_ASSERT(snapshot.items[0]->raw_type != snapshot.items[1]->raw_type);
+    libospf_lsdb_snapshot_destroy(&snapshot);
+    libospf_lsdb_destroy(&db);
+}
+
 static void test_install_deep_copies_body(void)
 {
     libospf_lsdb_t db;
@@ -358,6 +461,8 @@ static void test_null_inputs_are_handled(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID, libospf_lsdb_install(NULL, NULL));
     TEST_ASSERT(libospf_lsdb_lookup(NULL, LIBOSPF_LSA_SCOPE_AREA,
                                     LIBOSPF_LSA_ROUTER, 1, 2) == NULL);
+    TEST_ASSERT(libospf_lsdb_lookup_raw_type(NULL, LIBOSPF_LSA_SCOPE_AREA, 1,
+                                             1, 2) == NULL);
     TEST_ASSERT_EQ_SIZE(0, libospf_lsdb_count(NULL));
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID, libospf_lsdb_age(NULL, 1));
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID, libospf_lsdb_snapshot(NULL, NULL));
@@ -387,6 +492,12 @@ int main(void)
         {"same sequence lower checksum is ignored",
          test_same_sequence_lower_checksum_is_ignored},
         {"older sequence is ignored", test_older_sequence_is_ignored},
+        {"same instance MaxAge LSA replaces non-MaxAge",
+         test_same_instance_max_age_lsa_replaces_non_max_age},
+        {"same instance younger LSA replaces when age diff is large",
+         test_same_instance_younger_lsa_replaces_when_age_diff_is_large},
+        {"raw LSA type distinguishes unknown LSDB keys",
+         test_raw_lsa_type_distinguishes_unknown_lsdb_keys},
         {"install deep copies body", test_install_deep_copies_body},
         {"snapshot copies lsas and destroy resets it",
          test_snapshot_copies_lsas_and_destroy_resets_it},

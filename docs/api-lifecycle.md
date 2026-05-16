@@ -29,6 +29,12 @@ Call `libospf_packet_init()` before parsing or filling a packet object, and
 `libospf_packet_destroy()` when finished. Packet bodies may own dynamic neighbor
 arrays, LS request arrays, parsed LSAs, LSA headers, or raw body storage.
 
+Use `libospf_packet_parse_with_context()` and
+`libospf_packet_write_with_context()` for OSPFv3 packets that need RFC 5340
+IPv6 pseudo-header checksum validation or generation. The legacy packet parse
+and write entry points remain useful for OSPFv2 and for OSPFv3 tests or raw
+buffers where no IPv6 source/destination context is available.
+
 Call `libospf_lsa_init()` before parsing or filling an LSA object, and
 `libospf_lsa_destroy()` when finished. Parsed LSAs own `body`.
 
@@ -40,14 +46,43 @@ caller has sent or discarded it.
 
 ## LSDB borrowed pointers and snapshots
 
-`libospf_lsdb_lookup()` returns a DB-owned borrowed pointer. That pointer is
-valid until the next mutating LSDB operation or `libospf_lsdb_destroy()`.
-Mutating operations include install, age, and destroy.
+`libospf_lsdb_lookup()` and `libospf_lsdb_lookup_raw_type()` return DB-owned
+borrowed pointers. Those pointers are valid until the next mutating LSDB
+operation or `libospf_lsdb_destroy()`. Mutating operations include install,
+age, and destroy. Use the raw-type lookup when matching protocol wire keys such
+as OSPFv3 scoped LS types.
 
 `libospf_lsdb_snapshot()` returns an owned snapshot container that must be
 released with `libospf_lsdb_snapshot_destroy()`. The current SPF loader treats
-the snapshot as a boundary but is still a count-only stub; route computation is
-not implemented yet.
+the snapshot as a boundary and computes the supported root OSPFv2 intra-area
+route subset from that immutable snapshot.
+
+## Engine Protocol Boundary
+
+The engine handles core datagram validation, Hello admission, basic Neighbor
+FSM transitions, basic broadcast DR/BDR election, and LS Update admission from
+neighbors that have reached Exchange or higher. It supports the basic DD
+slave-side path for ExStart negotiation with a higher Router ID neighbor,
+oversized MTU rejection, duplicate initial DD retransmission, empty DD exchange
+completion, and multi-header LS Request generation for missing LSAs. Received
+self-originated LSAs are acknowledged but ignored rather than installed into the
+LSDB. LS Request packets from synchronized neighbors are answered from the
+local LSDB with unicast LS Updates; requests for missing LSAs are treated as
+BadLSReq and restart the neighbor's database exchange by transitioning
+Exchange-or-higher neighbors back to ExStart before returning
+`LIBOSPF_ERR_NOT_FOUND`. LS Acknowledgment packets are accepted for synchronized
+neighbors and clear matching retransmission entries. Unacknowledged LS Request
+response LSAs are retransmitted on the interface retransmission interval. Newly
+installed LSAs are flooded to other same-area interfaces that have synchronized
+neighbors.
+
+Complete flooding scope/ack nuance, full multi-hop SPF, inter-area/external
+route calculation, and route installation are not implemented yet. SPF
+currently covers OSPFv2 root Router-LSA stub-network routes and root
+transit-network routes through attached Network-LSAs. OSPFv2 simple and
+cryptographic authentication are verified through an optional interface
+keyring; OSPFv2 cryptographic authentication trailers are modeled in the packet
+API.
 
 ## Threading
 

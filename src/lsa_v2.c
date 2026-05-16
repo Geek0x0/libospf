@@ -8,6 +8,9 @@
 
 #define OSPF_V2_LSA_HEADER_LEN 20u
 #define OSPF_V2_LSA_CHECKSUM_OFFSET 16u
+#define OSPF_V2_ROUTER_LSA_BASE_LEN 4u
+#define OSPF_V2_ROUTER_LSA_LINK_LEN 12u
+#define OSPF_V2_ROUTER_LSA_TOS_LEN 4u
 
 libospf_err_t ospf_lsa_checksum_v2(const libospf_lsa_t *lsa,
                                    uint16_t *checksum);
@@ -69,6 +72,50 @@ static size_t lsa_min_len(libospf_lsa_type_t type)
     default:
         return OSPF_V2_LSA_HEADER_LEN;
     }
+}
+
+static int lsa_v2_body_length_valid(const libospf_lsa_t *lsa)
+{
+    if (lsa->type == LIBOSPF_LSA_ROUTER) {
+        uint16_t link_count;
+        size_t offset = OSPF_V2_ROUTER_LSA_BASE_LEN;
+        size_t i;
+
+        if (lsa->body_len < OSPF_V2_ROUTER_LSA_BASE_LEN)
+            return 0;
+        link_count = ospf_get_u16(lsa->body + 2);
+        for (i = 0; i < link_count; i++) {
+            uint8_t tos_count;
+            size_t link_len;
+
+            if (offset > lsa->body_len ||
+                lsa->body_len - offset < OSPF_V2_ROUTER_LSA_LINK_LEN)
+                return 0;
+
+            tos_count = lsa->body[offset + 9u];
+            link_len = OSPF_V2_ROUTER_LSA_LINK_LEN +
+                       ((size_t)tos_count * OSPF_V2_ROUTER_LSA_TOS_LEN);
+            if (link_len > lsa->body_len - offset)
+                return 0;
+
+            offset += link_len;
+        }
+
+        return offset == lsa->body_len;
+    }
+
+    if (lsa->type == LIBOSPF_LSA_NETWORK)
+        return lsa->body_len >= 8u && ((lsa->body_len - 4u) % 4u) == 0;
+
+    if (lsa->type == LIBOSPF_LSA_SUMMARY ||
+        lsa->type == LIBOSPF_LSA_ASBR_SUMMARY)
+        return lsa->body_len >= 8u && ((lsa->body_len - 4u) % 4u) == 0;
+
+    if (lsa->type == LIBOSPF_LSA_AS_EXTERNAL ||
+        lsa->type == LIBOSPF_LSA_NSSA)
+        return lsa->body_len >= 16u && ((lsa->body_len - 4u) % 12u) == 0;
+
+    return 1;
 }
 
 static int scope_valid(const libospf_lsa_t *lsa)
@@ -226,7 +273,8 @@ libospf_err_t ospf_lsa_validate_v2(const libospf_lsa_t *lsa,
         if (lsa_wire_len(lsa, &wire_len) != LIBOSPF_OK)
             return LIBOSPF_ERR_BAD_LEN;
 
-        if (lsa->length != wire_len || wire_len < lsa_min_len(lsa->type))
+        if (lsa->length != wire_len || wire_len < lsa_min_len(lsa->type) ||
+            !lsa_v2_body_length_valid(lsa))
             return LIBOSPF_ERR_BAD_LEN;
     }
 

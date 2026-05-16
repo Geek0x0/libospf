@@ -108,6 +108,139 @@ static libospf_err_t transition_neighbor(ospf_engine_impl_t *impl,
     return LIBOSPF_OK;
 }
 
+static void clear_request_list(ospf_neighbor_t *neighbor)
+{
+    if (neighbor == NULL)
+        return;
+
+    neighbor->request_pending = 0;
+    neighbor->request_raw_type = 0;
+    neighbor->request_id = 0;
+    neighbor->request_adv_router = 0;
+    neighbor->request_count = 0;
+}
+
+static int request_key_matches(const ospf_lsa_key_t *key, uint32_t raw_type,
+                               uint32_t id, uint32_t adv_router)
+{
+    return key->raw_type == raw_type && key->id == id &&
+           key->adv_router == adv_router;
+}
+
+libospf_err_t ospf_neighbor_dd_master(const ospf_engine_impl_t *impl,
+                                      libospf_if_id_t if_id,
+                                      uint32_t router_id,
+                                      int *is_master)
+{
+    size_t i;
+
+    if (impl == NULL || is_master == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        if (impl->neighbors[i].if_id == if_id &&
+            impl->neighbors[i].router_id == router_id) {
+            *is_master = impl->neighbors[i].dd_master != 0;
+            return LIBOSPF_OK;
+        }
+    }
+
+    return LIBOSPF_ERR_NOT_FOUND;
+}
+
+static libospf_err_t ensure_request_capacity(ospf_neighbor_t *neighbor)
+{
+    ospf_lsa_key_t *grown;
+    size_t new_capacity;
+
+    if (neighbor->request_count < neighbor->request_capacity)
+        return LIBOSPF_OK;
+
+    if (neighbor->request_capacity == 0) {
+        new_capacity = 4;
+    } else {
+        if (neighbor->request_capacity > SIZE_MAX / 2u)
+            return LIBOSPF_ERR_NOMEM;
+        new_capacity = neighbor->request_capacity * 2u;
+    }
+    if (new_capacity > SIZE_MAX / sizeof(*neighbor->requests))
+        return LIBOSPF_ERR_NOMEM;
+
+    grown = libospf_realloc(neighbor->requests,
+                            new_capacity * sizeof(*neighbor->requests));
+    if (grown == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    neighbor->requests = grown;
+    neighbor->request_capacity = new_capacity;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t ensure_retrans_capacity(ospf_neighbor_t *neighbor)
+{
+    ospf_retrans_entry_t *grown;
+    size_t new_capacity;
+
+    if (neighbor->retrans_count < neighbor->retrans_capacity)
+        return LIBOSPF_OK;
+
+    if (neighbor->retrans_capacity == 0) {
+        new_capacity = 4;
+    } else {
+        if (neighbor->retrans_capacity > SIZE_MAX / 2u)
+            return LIBOSPF_ERR_NOMEM;
+        new_capacity = neighbor->retrans_capacity * 2u;
+    }
+    if (new_capacity > SIZE_MAX / sizeof(*neighbor->retransmissions))
+        return LIBOSPF_ERR_NOMEM;
+
+    grown = libospf_realloc(
+        neighbor->retransmissions,
+        new_capacity * sizeof(*neighbor->retransmissions));
+    if (grown == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    neighbor->retransmissions = grown;
+    neighbor->retrans_capacity = new_capacity;
+    return LIBOSPF_OK;
+}
+
+static void remove_request_at(ospf_neighbor_t *neighbor, size_t index)
+{
+    if (index + 1u < neighbor->request_count) {
+        memmove(&neighbor->requests[index], &neighbor->requests[index + 1u],
+                (neighbor->request_count - index - 1u) *
+                    sizeof(*neighbor->requests));
+    }
+    neighbor->request_count--;
+    if (neighbor->request_count == 0) {
+        clear_request_list(neighbor);
+    } else {
+        neighbor->request_pending = 1;
+        neighbor->request_raw_type = neighbor->requests[0].raw_type;
+        neighbor->request_id = neighbor->requests[0].id;
+        neighbor->request_adv_router = neighbor->requests[0].adv_router;
+    }
+}
+
+static void remove_retrans_at(ospf_neighbor_t *neighbor, size_t index)
+{
+    if (index + 1u < neighbor->retrans_count) {
+        memmove(&neighbor->retransmissions[index],
+                &neighbor->retransmissions[index + 1u],
+                (neighbor->retrans_count - index - 1u) *
+                    sizeof(*neighbor->retransmissions));
+    }
+    neighbor->retrans_count--;
+}
+
+static int retrans_instance_matches(const ospf_retrans_entry_t *entry,
+                                    const libospf_lsa_t *header)
+{
+    return entry->sequence == header->sequence &&
+           entry->checksum == header->checksum && entry->age == header->age;
+}
+
 static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
 {
     if (UINT64_MAX - a < b)
@@ -118,6 +251,7 @@ static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
 
 libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
                                      const ospf_interface_t *iface,
+                                     const libospf_rx_meta_t *meta,
                                      const libospf_packet_t *pkt)
 {
     ospf_neighbor_t *neighbor;
@@ -138,6 +272,15 @@ libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
 
     neighbor->dead_deadline_ms =
         saturating_add_u64(impl->now_ms, iface->config.dead_interval_ms);
+    if (meta != NULL && meta->src.family == LIBOSPF_ADDR_FAMILY_IPV4)
+        neighbor->ipv4_addr = ((uint32_t)meta->src.bytes.ipv4[0] << 24) |
+                              ((uint32_t)meta->src.bytes.ipv4[1] << 16) |
+                              ((uint32_t)meta->src.bytes.ipv4[2] << 8) |
+                              (uint32_t)meta->src.bytes.ipv4[3];
+    neighbor->priority = pkt->body.hello.priority;
+    neighbor->designated_router = pkt->body.hello.designated_router;
+    neighbor->backup_designated_router =
+        pkt->body.hello.backup_designated_router;
 
     if (neighbor->state == LIBOSPF_NEIGHBOR_DOWN) {
         rc = transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_INIT);
@@ -145,11 +288,57 @@ libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
             return rc;
     }
 
-    if (neighbor->state == LIBOSPF_NEIGHBOR_INIT &&
-        ospf_hello_contains_router(pkt, impl->config.router_id))
-        return transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_TWO_WAY);
+    if (ospf_hello_contains_router(pkt, impl->config.router_id)) {
+        if (neighbor->state == LIBOSPF_NEIGHBOR_INIT)
+            return transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_TWO_WAY);
+    } else if (neighbor->state >= LIBOSPF_NEIGHBOR_TWO_WAY) {
+        return transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_INIT);
+    }
 
     return LIBOSPF_OK;
+}
+
+static int neighbor_should_be_adjacent(const ospf_engine_impl_t *impl,
+                                       const ospf_interface_t *iface,
+                                       const ospf_neighbor_t *neighbor)
+{
+    if (iface->config.type == LIBOSPF_IF_POINT_TO_POINT ||
+        iface->config.type == LIBOSPF_IF_VIRTUAL_LINK)
+        return 1;
+
+    (void)impl;
+    (void)neighbor;
+    return 0;
+}
+
+libospf_err_t ospf_neighbor_maybe_start_adjacency(ospf_engine_impl_t *impl,
+                                                  const ospf_interface_t *iface,
+                                                  uint32_t router_id,
+                                                  uint32_t dd_sequence,
+                                                  int *started)
+{
+    ospf_neighbor_t *neighbor;
+
+    if (impl == NULL || iface == NULL || started == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    *started = 0;
+    neighbor = find_neighbor(impl, iface->id, router_id);
+    if (neighbor == NULL)
+        return LIBOSPF_ERR_NOT_FOUND;
+
+    if (neighbor->state != LIBOSPF_NEIGHBOR_TWO_WAY)
+        return LIBOSPF_OK;
+
+    if (!neighbor_should_be_adjacent(impl, iface, neighbor))
+        return LIBOSPF_OK;
+
+    clear_request_list(neighbor);
+    neighbor->dd_master = 1;
+    neighbor->dd_flags = 0x07u;
+    neighbor->dd_sequence = dd_sequence;
+    *started = 1;
+    return transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_EXSTART);
 }
 
 libospf_err_t ospf_neighbor_on_deadline(ospf_engine_impl_t *impl,
@@ -170,6 +359,273 @@ libospf_err_t ospf_neighbor_on_deadline(ospf_engine_impl_t *impl,
         return rc;
 
     neighbor->dead_deadline_ms = UINT64_MAX;
+    return LIBOSPF_OK;
+}
+
+libospf_err_t ospf_neighbor_restart_exchange(ospf_engine_impl_t *impl,
+                                             libospf_if_id_t if_id,
+                                             uint32_t router_id)
+{
+    ospf_neighbor_t *neighbor;
+
+    if (impl == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    neighbor = find_neighbor(impl, if_id, router_id);
+    if (neighbor == NULL)
+        return LIBOSPF_ERR_NOT_FOUND;
+
+    if (neighbor->state < LIBOSPF_NEIGHBOR_EXSTART)
+        return LIBOSPF_OK;
+
+    clear_request_list(neighbor);
+    return transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_EXSTART);
+}
+
+libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
+                                       libospf_if_id_t if_id,
+                                       uint32_t router_id,
+                                       uint32_t local_router_id,
+                                       uint8_t flags, uint32_t sequence)
+{
+    ospf_neighbor_t *neighbor;
+    libospf_err_t rc;
+
+    if (impl == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    neighbor = find_neighbor(impl, if_id, router_id);
+    if (neighbor == NULL)
+        return LIBOSPF_ERR_NOT_FOUND;
+
+    if (neighbor->state == LIBOSPF_NEIGHBOR_EXCHANGE) {
+        if (sequence == neighbor->dd_sequence) {
+            if (flags != neighbor->dd_flags) {
+                (void)transition_neighbor(impl, neighbor,
+                                          LIBOSPF_NEIGHBOR_EXSTART);
+                return LIBOSPF_ERR_INVALID;
+            }
+            return LIBOSPF_OK;
+        }
+        if ((flags & 0x05u) != 0)
+            return LIBOSPF_ERR_INVALID;
+        if (neighbor->dd_master == 0 &&
+            sequence != neighbor->dd_sequence + 1u) {
+            (void)transition_neighbor(impl, neighbor,
+                                      LIBOSPF_NEIGHBOR_EXSTART);
+            return LIBOSPF_ERR_INVALID;
+        }
+        if (neighbor->dd_master != 0 && sequence != neighbor->dd_sequence) {
+            (void)transition_neighbor(impl, neighbor,
+                                      LIBOSPF_NEIGHBOR_EXSTART);
+            return LIBOSPF_ERR_INVALID;
+        }
+
+        neighbor->dd_sequence = sequence;
+        neighbor->dd_flags = flags;
+        return LIBOSPF_OK;
+    }
+
+    if (neighbor->state != LIBOSPF_NEIGHBOR_EXSTART)
+        return LIBOSPF_ERR_INVALID;
+
+    if (router_id > local_router_id) {
+        if ((flags & 0x05u) != 0x05u)
+            return LIBOSPF_ERR_INVALID;
+
+        neighbor->dd_master = 0;
+        neighbor->dd_sequence = sequence;
+        neighbor->dd_flags = flags;
+    } else {
+        if ((flags & 0x05u) != 0)
+            return LIBOSPF_ERR_INVALID;
+
+        neighbor->dd_master = 1;
+        neighbor->dd_sequence = sequence;
+        neighbor->dd_flags = flags;
+    }
+
+    if ((flags & 0x04u) != 0 && router_id <= local_router_id)
+        return LIBOSPF_ERR_INVALID;
+
+    rc = transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_EXCHANGE);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    return LIBOSPF_OK;
+}
+
+libospf_err_t ospf_neighbor_on_exchange_done(ospf_engine_impl_t *impl,
+                                             libospf_if_id_t if_id,
+                                             uint32_t router_id,
+                                             int has_requests)
+{
+    ospf_neighbor_t *neighbor;
+
+    if (impl == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    neighbor = find_neighbor(impl, if_id, router_id);
+    if (neighbor == NULL)
+        return LIBOSPF_ERR_NOT_FOUND;
+    if (neighbor->state != LIBOSPF_NEIGHBOR_EXCHANGE)
+        return LIBOSPF_ERR_INVALID;
+
+    return transition_neighbor(impl, neighbor,
+                               has_requests ? LIBOSPF_NEIGHBOR_LOADING
+                                            : LIBOSPF_NEIGHBOR_FULL);
+}
+
+libospf_err_t ospf_neighbor_record_request(ospf_engine_impl_t *impl,
+                                           libospf_if_id_t if_id,
+                                           uint32_t router_id,
+                                           uint32_t raw_type,
+                                           uint32_t id,
+                                           uint32_t adv_router)
+{
+    ospf_neighbor_t *neighbor;
+
+    if (impl == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    neighbor = find_neighbor(impl, if_id, router_id);
+    if (neighbor == NULL)
+        return LIBOSPF_ERR_NOT_FOUND;
+
+    for (size_t i = 0; i < neighbor->request_count; i++) {
+        if (request_key_matches(&neighbor->requests[i], raw_type, id,
+                                adv_router))
+            return LIBOSPF_OK;
+    }
+
+    if (ensure_request_capacity(neighbor) != LIBOSPF_OK)
+        return LIBOSPF_ERR_NOMEM;
+
+    neighbor->requests[neighbor->request_count].raw_type = raw_type;
+    neighbor->requests[neighbor->request_count].id = id;
+    neighbor->requests[neighbor->request_count].adv_router = adv_router;
+    neighbor->request_count++;
+    neighbor->request_pending = 1;
+    neighbor->request_raw_type = raw_type;
+    neighbor->request_id = id;
+    neighbor->request_adv_router = adv_router;
+    return LIBOSPF_OK;
+}
+
+libospf_err_t ospf_neighbor_on_lsa_received(ospf_engine_impl_t *impl,
+                                            libospf_if_id_t if_id,
+                                            uint32_t router_id,
+                                            const libospf_lsa_t *lsa)
+{
+    ospf_neighbor_t *neighbor;
+    uint32_t raw_type;
+
+    if (impl == NULL || lsa == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    neighbor = find_neighbor(impl, if_id, router_id);
+    if (neighbor == NULL)
+        return LIBOSPF_ERR_NOT_FOUND;
+    if (!neighbor->request_pending)
+        return LIBOSPF_OK;
+
+    raw_type = lsa->raw_type != 0 ? lsa->raw_type : (uint32_t)lsa->type;
+    for (size_t i = 0; i < neighbor->request_count; i++) {
+        if (!request_key_matches(&neighbor->requests[i], raw_type, lsa->id,
+                                 lsa->adv_router))
+            continue;
+
+        remove_request_at(neighbor, i);
+        if (neighbor->request_count == 0 &&
+            neighbor->state == LIBOSPF_NEIGHBOR_LOADING)
+            return transition_neighbor(impl, neighbor,
+                                       LIBOSPF_NEIGHBOR_FULL);
+
+        return LIBOSPF_OK;
+    }
+
+    return LIBOSPF_OK;
+}
+
+libospf_err_t ospf_neighbor_record_retransmission(ospf_engine_impl_t *impl,
+                                                  libospf_if_id_t if_id,
+                                                  uint32_t router_id,
+                                                  const libospf_lsa_t *lsa,
+                                                  const libospf_addr_t *dst,
+                                                  uint64_t next_rxmt_ms)
+{
+    ospf_neighbor_t *neighbor;
+    uint32_t raw_type;
+
+    if (impl == NULL || lsa == NULL || dst == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    neighbor = find_neighbor(impl, if_id, router_id);
+    if (neighbor == NULL)
+        return LIBOSPF_ERR_NOT_FOUND;
+
+    raw_type = lsa->raw_type != 0 ? lsa->raw_type : (uint32_t)lsa->type;
+    for (size_t i = 0; i < neighbor->retrans_count; i++) {
+        if (!request_key_matches(&neighbor->retransmissions[i].key, raw_type,
+                                 lsa->id, lsa->adv_router))
+            continue;
+
+        neighbor->retransmissions[i].age = lsa->age;
+        neighbor->retransmissions[i].sequence = lsa->sequence;
+        neighbor->retransmissions[i].checksum = lsa->checksum;
+        neighbor->retransmissions[i].dst = *dst;
+        neighbor->retransmissions[i].next_rxmt_ms = next_rxmt_ms;
+        return LIBOSPF_OK;
+    }
+
+    if (ensure_retrans_capacity(neighbor) != LIBOSPF_OK)
+        return LIBOSPF_ERR_NOMEM;
+
+    neighbor->retransmissions[neighbor->retrans_count].key.raw_type = raw_type;
+    neighbor->retransmissions[neighbor->retrans_count].key.id = lsa->id;
+    neighbor->retransmissions[neighbor->retrans_count].key.adv_router =
+        lsa->adv_router;
+    neighbor->retransmissions[neighbor->retrans_count].age = lsa->age;
+    neighbor->retransmissions[neighbor->retrans_count].sequence =
+        lsa->sequence;
+    neighbor->retransmissions[neighbor->retrans_count].checksum =
+        lsa->checksum;
+    neighbor->retransmissions[neighbor->retrans_count].dst = *dst;
+    neighbor->retransmissions[neighbor->retrans_count].next_rxmt_ms =
+        next_rxmt_ms;
+    neighbor->retrans_count++;
+    return LIBOSPF_OK;
+}
+
+libospf_err_t ospf_neighbor_on_lsa_ack(ospf_engine_impl_t *impl,
+                                       libospf_if_id_t if_id,
+                                       uint32_t router_id,
+                                       const libospf_lsa_t *header)
+{
+    ospf_neighbor_t *neighbor;
+    uint32_t raw_type;
+
+    if (impl == NULL || header == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    neighbor = find_neighbor(impl, if_id, router_id);
+    if (neighbor == NULL)
+        return LIBOSPF_ERR_NOT_FOUND;
+    if (neighbor->retrans_count == 0)
+        return LIBOSPF_OK;
+
+    raw_type = header->raw_type != 0 ? header->raw_type : (uint32_t)header->type;
+    for (size_t i = 0; i < neighbor->retrans_count; i++) {
+        if (!request_key_matches(&neighbor->retransmissions[i].key, raw_type,
+                                 header->id, header->adv_router))
+            continue;
+        if (!retrans_instance_matches(&neighbor->retransmissions[i], header))
+            continue;
+
+        remove_retrans_at(neighbor, i);
+        return LIBOSPF_OK;
+    }
+
     return LIBOSPF_OK;
 }
 
@@ -237,6 +693,7 @@ libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
         neighbor->if_id = if_id;
         neighbor->router_id = router_id;
         neighbor->state = LIBOSPF_NEIGHBOR_DOWN;
+        neighbor->dead_deadline_ms = UINT64_MAX;
     }
 
     while (current_idx < sizeof(sequence) / sizeof(sequence[0]) &&
@@ -256,6 +713,9 @@ libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
             return rc;
         }
     }
+    if (target != LIBOSPF_NEIGHBOR_DOWN &&
+        neighbor->dead_deadline_ms == 0)
+        neighbor->dead_deadline_ms = UINT64_MAX;
 
     ospf_lock_unlock(&impl->lock);
     return LIBOSPF_OK;

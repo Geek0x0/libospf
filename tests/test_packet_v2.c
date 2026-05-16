@@ -225,6 +225,149 @@ static void test_crypto_auth_write_leaves_checksum_zero(void)
     TEST_ASSERT(normal_checksum != 0);
 }
 
+static void test_parse_v2_crypto_auth_exposes_trailer(void)
+{
+    libospf_packet_t pkt;
+    uint8_t fixture[sizeof(fixture_ospfv2_hello_noauth) + 16u];
+    const uint8_t digest[16] = {
+        0x10u, 0x11u, 0x12u, 0x13u, 0x14u, 0x15u, 0x16u, 0x17u,
+        0x18u, 0x19u, 0x1au, 0x1bu, 0x1cu, 0x1du, 0x1eu, 0x1fu,
+    };
+    size_t consumed;
+
+    memcpy(fixture, fixture_ospfv2_hello_noauth,
+           sizeof(fixture_ospfv2_hello_noauth));
+    test_put_u16(fixture + 12, 0);
+    test_put_u16(fixture + 14, LIBOSPF_AUTH_CRYPTO);
+    fixture[16] = 0;
+    fixture[17] = 0;
+    fixture[18] = 7;
+    fixture[19] = sizeof(digest);
+    test_put_u32(fixture + 20, 0x01020304u);
+    memcpy(fixture + sizeof(fixture_ospfv2_hello_noauth), digest,
+           sizeof(digest));
+
+    consumed = 0;
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, fixture,
+                                            sizeof(fixture), &consumed));
+    TEST_ASSERT_EQ_SIZE(sizeof(fixture), consumed);
+    TEST_ASSERT_EQ_INT(LIBOSPF_AUTH_CRYPTO, pkt.header.auth_type);
+    TEST_ASSERT_EQ_INT(7, pkt.header.crypto_key_id);
+    TEST_ASSERT_EQ_INT(sizeof(digest), pkt.header.crypto_auth_data_len);
+    TEST_ASSERT_EQ_INT(0x01020304, pkt.header.crypto_sequence);
+    TEST_ASSERT_MEM_EQ(digest, pkt.header.crypto_digest, sizeof(digest));
+    libospf_packet_destroy(&pkt);
+}
+
+static void test_reject_v2_crypto_auth_nonzero_reserved(void)
+{
+    libospf_packet_t pkt;
+    uint8_t fixture[sizeof(fixture_ospfv2_hello_noauth) + 16u];
+    size_t consumed;
+
+    memcpy(fixture, fixture_ospfv2_hello_noauth,
+           sizeof(fixture_ospfv2_hello_noauth));
+    test_put_u16(fixture + 12, 0);
+    test_put_u16(fixture + 14, LIBOSPF_AUTH_CRYPTO);
+    fixture[16] = 1;
+    fixture[17] = 0;
+    fixture[18] = 7;
+    fixture[19] = 16;
+    test_put_u32(fixture + 20, 0x01020304u);
+    memset(fixture + sizeof(fixture_ospfv2_hello_noauth), 0xacu, 16u);
+
+    consumed = 0;
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, fixture,
+                                            sizeof(fixture), &consumed));
+    libospf_packet_destroy(&pkt);
+}
+
+static void test_write_v2_crypto_auth_appends_trailer(void)
+{
+    libospf_packet_t pkt;
+    uint8_t out[sizeof(fixture_ospfv2_hello_noauth) + 16u];
+    const uint8_t digest[16] = {
+        0xa0u, 0xa1u, 0xa2u, 0xa3u, 0xa4u, 0xa5u, 0xa6u, 0xa7u,
+        0xa8u, 0xa9u, 0xaau, 0xabu, 0xacu, 0xadu, 0xaeu, 0xafu,
+    };
+    size_t written;
+
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_HELLO;
+    pkt.raw_type = LIBOSPF_PACKET_HELLO;
+    pkt.header.router_id = 0x01010101U;
+    pkt.header.area_id = 0;
+    pkt.header.auth_type = LIBOSPF_AUTH_CRYPTO;
+    pkt.header.crypto_key_id = 9;
+    pkt.header.crypto_auth_data_len = sizeof(digest);
+    pkt.header.crypto_sequence = 0x11223344u;
+    memcpy(pkt.header.crypto_digest, digest, sizeof(digest));
+    pkt.body.hello.network_mask = 0xffffff00U;
+    pkt.body.hello.hello_interval = 10;
+    pkt.body.hello.options = 2;
+    pkt.body.hello.priority = 1;
+    pkt.body.hello.dead_interval = 40;
+
+    written = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_SIZE(sizeof(out), written);
+    TEST_ASSERT_EQ_INT(sizeof(fixture_ospfv2_hello_noauth),
+                       test_get_u16(out + 2));
+    TEST_ASSERT_EQ_INT(0, test_get_u16(out + 12));
+    TEST_ASSERT_EQ_INT(LIBOSPF_AUTH_CRYPTO, test_get_u16(out + 14));
+    TEST_ASSERT_EQ_INT(0, out[16]);
+    TEST_ASSERT_EQ_INT(0, out[17]);
+    TEST_ASSERT_EQ_INT(9, out[18]);
+    TEST_ASSERT_EQ_INT(sizeof(digest), out[19]);
+    TEST_ASSERT_MEM_EQ(digest, out + sizeof(fixture_ospfv2_hello_noauth),
+                       sizeof(digest));
+}
+
+static void test_reject_v2_crypto_auth_truncated_trailer(void)
+{
+    libospf_packet_t pkt;
+    uint8_t fixture[sizeof(fixture_ospfv2_hello_noauth) + 15u];
+    size_t consumed;
+
+    memcpy(fixture, fixture_ospfv2_hello_noauth,
+           sizeof(fixture_ospfv2_hello_noauth));
+    test_put_u16(fixture + 12, 0);
+    test_put_u16(fixture + 14, LIBOSPF_AUTH_CRYPTO);
+    fixture[19] = 16;
+
+    consumed = 0;
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, fixture,
+                                            sizeof(fixture), &consumed));
+    libospf_packet_destroy(&pkt);
+}
+
+static void test_reject_v2_unknown_auth_type(void)
+{
+    libospf_packet_t pkt;
+    uint8_t fixture[sizeof(fixture_ospfv2_hello_noauth)];
+    size_t consumed;
+
+    memcpy(fixture, fixture_ospfv2_hello_noauth,
+           sizeof(fixture_ospfv2_hello_noauth));
+    test_put_u16(fixture + 12, 0);
+    test_put_u16(fixture + 14, 99u);
+
+    consumed = 0;
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, fixture,
+                                            sizeof(fixture), &consumed));
+    libospf_packet_destroy(&pkt);
+}
+
 static void test_reject_v2_simple_auth_bad_checksum(void)
 {
     libospf_packet_t pkt;
@@ -423,6 +566,15 @@ int main(void)
         {"simple auth v2 hello roundtrip", test_simple_auth_v2_hello_roundtrip},
         {"crypto auth write leaves checksum zero",
          test_crypto_auth_write_leaves_checksum_zero},
+        {"parse v2 crypto auth exposes trailer",
+         test_parse_v2_crypto_auth_exposes_trailer},
+        {"reject v2 crypto auth nonzero reserved",
+         test_reject_v2_crypto_auth_nonzero_reserved},
+        {"write v2 crypto auth appends trailer",
+         test_write_v2_crypto_auth_appends_trailer},
+        {"reject v2 crypto auth truncated trailer",
+         test_reject_v2_crypto_auth_truncated_trailer},
+        {"reject v2 unknown auth type", test_reject_v2_unknown_auth_type},
         {"reject v2 simple auth bad checksum",
          test_reject_v2_simple_auth_bad_checksum},
         {"reject v2 bad length", test_reject_v2_bad_length},

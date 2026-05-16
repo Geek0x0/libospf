@@ -89,6 +89,67 @@ static void test_validate_rejects_network_lsa_without_attached_router(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_validate_rejects_router_lsa_link_count_length_mismatch(void)
+{
+    uint8_t bad_lsa[sizeof(router_lsa_v2)];
+    libospf_lsa_t lsa;
+    size_t consumed = 0;
+
+    memcpy(bad_lsa, router_lsa_v2, sizeof(bad_lsa));
+    bad_lsa[22] = 0x00;
+    bad_lsa[23] = 0x01;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA, bad_lsa,
+                                         sizeof(bad_lsa), &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH));
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_validate_accepts_router_lsa_tos_metric_entries(void)
+{
+    uint8_t lsa_buf[44];
+    libospf_lsa_t lsa;
+    size_t consumed = 0;
+
+    memset(lsa_buf, 0, sizeof(lsa_buf));
+    lsa_buf[2] = 0x02;
+    lsa_buf[3] = LIBOSPF_LSA_ROUTER;
+    lsa_buf[4] = 0x01;
+    lsa_buf[7] = 0x01;
+    lsa_buf[8] = 0x02;
+    lsa_buf[11] = 0x02;
+    lsa_buf[12] = 0x80;
+    lsa_buf[15] = 0x01;
+    lsa_buf[18] = 0x00;
+    lsa_buf[19] = sizeof(lsa_buf);
+    lsa_buf[23] = 0x01;
+    lsa_buf[24] = 0x0a;
+    lsa_buf[27] = 0x01;
+    lsa_buf[28] = 0x0a;
+    lsa_buf[31] = 0x02;
+    lsa_buf[32] = 0x01;
+    lsa_buf[33] = 0x02;
+    lsa_buf[35] = 0x0a;
+    lsa_buf[36] = 0x03;
+    lsa_buf[39] = 0x14;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA, lsa_buf,
+                                         sizeof(lsa_buf), &consumed));
+    TEST_ASSERT_EQ_SIZE(sizeof(lsa_buf), consumed);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH));
+    libospf_lsa_destroy(&lsa);
+}
+
 static void test_router_lsa_v2_known_good_checksum(void)
 {
     uint8_t checked_lsa[sizeof(router_lsa_v2)];
@@ -298,6 +359,10 @@ int main(void)
         {"parse router lsa v2", test_parse_router_lsa_v2},
         {"validate rejects network lsa without attached router",
          test_validate_rejects_network_lsa_without_attached_router},
+        {"validate rejects router lsa link count length mismatch",
+         test_validate_rejects_router_lsa_link_count_length_mismatch},
+        {"validate accepts router lsa TOS metric entries",
+         test_validate_accepts_router_lsa_tos_metric_entries},
         {"router lsa v2 known good checksum",
          test_router_lsa_v2_known_good_checksum},
         {"LSA checksum v2 canonicalizes zero high byte",

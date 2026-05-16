@@ -1,10 +1,491 @@
 #include <libospf/alloc.h>
 #include <libospf/spf.h>
 
+#include <string.h>
+
 typedef struct ospf_spf_impl {
     libospf_spf_config_t cfg;
+    const libospf_lsa_t **snapshot_items;
     size_t snapshot_count;
+    libospf_route_t *routes;
+    size_t route_count;
+    size_t route_next;
 } ospf_spf_impl_t;
+
+#define OSPF_V2_ROUTER_LSA_BASE_LEN 4u
+#define OSPF_V2_ROUTER_LSA_LINK_LEN 12u
+#define OSPF_V2_ROUTER_LSA_TOS_LEN 4u
+#define OSPF_V2_NETWORK_LSA_BASE_LEN 4u
+#define OSPF_V2_ROUTER_LINK_TYPE_P2P 1u
+#define OSPF_V2_ROUTER_LINK_TYPE_TRANSIT 2u
+#define OSPF_V2_ROUTER_LINK_TYPE_STUB 3u
+
+static uint16_t spf_get_u16(const uint8_t *p)
+{
+    return ((uint16_t)p[0] << 8) | (uint16_t)p[1];
+}
+
+static uint32_t spf_get_u32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static void spf_ipv4_set(libospf_addr_t *addr, uint32_t value)
+{
+    memset(addr, 0, sizeof(*addr));
+    addr->family = LIBOSPF_ADDR_FAMILY_IPV4;
+    addr->bytes.ipv4[0] = (uint8_t)(value >> 24);
+    addr->bytes.ipv4[1] = (uint8_t)(value >> 16);
+    addr->bytes.ipv4[2] = (uint8_t)(value >> 8);
+    addr->bytes.ipv4[3] = (uint8_t)value;
+}
+
+static int spf_mask_prefix_len(uint32_t mask, uint8_t *prefix_len)
+{
+    uint8_t len = 0;
+    int zero_seen = 0;
+    int bit;
+
+    if (prefix_len == NULL)
+        return 0;
+
+    for (bit = 31; bit >= 0; bit--) {
+        if ((mask & (1u << (unsigned int)bit)) != 0u) {
+            if (zero_seen)
+                return 0;
+            len++;
+        } else {
+            zero_seen = 1;
+        }
+    }
+
+    *prefix_len = len;
+    return 1;
+}
+
+static void spf_clear_snapshot(ospf_spf_impl_t *impl)
+{
+    libospf_free(impl->snapshot_items);
+    impl->snapshot_items = NULL;
+    impl->snapshot_count = 0;
+}
+
+static void spf_clear_routes(ospf_spf_impl_t *impl)
+{
+    libospf_free(impl->routes);
+    impl->routes = NULL;
+    impl->route_count = 0;
+    impl->route_next = 0;
+}
+
+static int spf_lsa_is_v2_area_router_lsa(const libospf_lsa_t *lsa)
+{
+    return lsa != NULL && lsa->version == LIBOSPF_VERSION_2 &&
+           lsa->type == LIBOSPF_LSA_ROUTER &&
+           lsa->scope == LIBOSPF_LSA_SCOPE_AREA;
+}
+
+static int spf_lsa_is_v2_area_network_lsa(const libospf_lsa_t *lsa)
+{
+    return lsa != NULL && lsa->version == LIBOSPF_VERSION_2 &&
+           lsa->type == LIBOSPF_LSA_NETWORK &&
+           lsa->scope == LIBOSPF_LSA_SCOPE_AREA;
+}
+
+static libospf_err_t spf_router_lsa_next_link(const libospf_lsa_t *lsa,
+                                              size_t *offset,
+                                              const uint8_t **link)
+{
+    size_t link_len;
+
+    if (lsa->body == NULL || lsa->body_len < OSPF_V2_ROUTER_LSA_BASE_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    if (*offset > lsa->body_len ||
+        lsa->body_len - *offset < OSPF_V2_ROUTER_LSA_LINK_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    *link = lsa->body + *offset;
+    link_len = OSPF_V2_ROUTER_LSA_LINK_LEN +
+               ((size_t)(*link)[9] * OSPF_V2_ROUTER_LSA_TOS_LEN);
+    if (link_len > lsa->body_len - *offset)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    *offset += link_len;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t spf_router_lsa_finish_links(const libospf_lsa_t *lsa,
+                                                 size_t offset)
+{
+    return offset == lsa->body_len ? LIBOSPF_OK : LIBOSPF_ERR_BAD_LEN;
+}
+
+static libospf_err_t
+spf_network_lsa_has_attached_router(const libospf_lsa_t *lsa,
+                                    uint32_t router_id, int *attached)
+{
+    size_t offset;
+
+    if (lsa->body == NULL || lsa->body_len < OSPF_V2_NETWORK_LSA_BASE_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    if (((lsa->body_len - OSPF_V2_NETWORK_LSA_BASE_LEN) % 4u) != 0u)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    *attached = 0;
+    for (offset = OSPF_V2_NETWORK_LSA_BASE_LEN; offset < lsa->body_len;
+         offset += 4u) {
+        if (spf_get_u32(lsa->body + offset) == router_id) {
+            *attached = 1;
+            break;
+        }
+    }
+
+    return LIBOSPF_OK;
+}
+
+static size_t spf_find_router_index(const libospf_lsa_t **routers,
+                                    size_t router_count, uint32_t router_id)
+{
+    size_t i;
+
+    for (i = 0; i < router_count; i++) {
+        if (routers[i]->id == router_id && routers[i]->adv_router == router_id)
+            return i;
+    }
+
+    return router_count;
+}
+
+static size_t spf_find_network_index(const libospf_lsa_t **networks,
+                                     size_t network_count,
+                                     uint32_t link_state_id)
+{
+    size_t i;
+
+    for (i = 0; i < network_count; i++) {
+        if (networks[i]->id == link_state_id)
+            return i;
+    }
+
+    return network_count;
+}
+
+static libospf_err_t spf_router_lsa_has_p2p_link(const libospf_lsa_t *lsa,
+                                                 uint32_t peer_router_id,
+                                                 int *has_link)
+{
+    uint16_t links;
+    size_t offset = OSPF_V2_ROUTER_LSA_BASE_LEN;
+    size_t i;
+
+    if (lsa->body == NULL || lsa->body_len < OSPF_V2_ROUTER_LSA_BASE_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    links = spf_get_u16(lsa->body + 2);
+    *has_link = 0;
+    for (i = 0; i < links; i++) {
+        const uint8_t *link;
+        libospf_err_t err = spf_router_lsa_next_link(lsa, &offset, &link);
+
+        if (err != LIBOSPF_OK)
+            return err;
+
+        if (link[8] == OSPF_V2_ROUTER_LINK_TYPE_P2P &&
+            spf_get_u32(link) == peer_router_id) {
+            *has_link = 1;
+            break;
+        }
+    }
+
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t
+spf_router_lsa_has_transit_link(const libospf_lsa_t *lsa,
+                                uint32_t link_state_id, int *has_link)
+{
+    uint16_t links;
+    size_t offset = OSPF_V2_ROUTER_LSA_BASE_LEN;
+    size_t i;
+
+    if (lsa->body == NULL || lsa->body_len < OSPF_V2_ROUTER_LSA_BASE_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    links = spf_get_u16(lsa->body + 2);
+    *has_link = 0;
+    for (i = 0; i < links; i++) {
+        const uint8_t *link;
+        libospf_err_t err = spf_router_lsa_next_link(lsa, &offset, &link);
+
+        if (err != LIBOSPF_OK)
+            return err;
+
+        if (link[8] == OSPF_V2_ROUTER_LINK_TYPE_TRANSIT &&
+            spf_get_u32(link) == link_state_id) {
+            *has_link = 1;
+            break;
+        }
+    }
+
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t
+spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
+                      const libospf_lsa_t **networks, size_t network_count,
+                      uint32_t root_router_id, uint32_t *router_distances,
+                      uint32_t *network_distances)
+{
+    int *done;
+    size_t total = router_count + network_count;
+    size_t root;
+    size_t i;
+
+    root = spf_find_router_index(routers, router_count, root_router_id);
+    for (i = 0; i < router_count; i++)
+        router_distances[i] = UINT32_MAX;
+    for (i = 0; i < network_count; i++)
+        network_distances[i] = UINT32_MAX;
+
+    if (root == router_count)
+        return LIBOSPF_OK;
+
+    done = libospf_calloc(total, sizeof(*done));
+    if (done == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    router_distances[root] = 0u;
+    for (;;) {
+        size_t v = total;
+        uint32_t best = UINT32_MAX;
+
+        for (i = 0; i < router_count; i++) {
+            if (!done[i] && router_distances[i] < best) {
+                best = router_distances[i];
+                v = i;
+            }
+        }
+        for (i = 0; i < network_count; i++) {
+            size_t index = router_count + i;
+
+            if (!done[index] && network_distances[i] < best) {
+                best = network_distances[i];
+                v = index;
+            }
+        }
+
+        if (v == total)
+            break;
+
+        done[v] = 1;
+
+        if (v < router_count) {
+            const libospf_lsa_t *lsa = routers[v];
+            uint16_t links;
+            size_t offset = OSPF_V2_ROUTER_LSA_BASE_LEN;
+
+            if (lsa->body == NULL ||
+                lsa->body_len < OSPF_V2_ROUTER_LSA_BASE_LEN) {
+                libospf_free(done);
+                return LIBOSPF_ERR_BAD_LEN;
+            }
+
+            links = spf_get_u16(lsa->body + 2);
+            for (i = 0; i < links; i++) {
+                const uint8_t *link;
+                uint16_t metric;
+                libospf_err_t err =
+                    spf_router_lsa_next_link(lsa, &offset, &link);
+
+                if (err != LIBOSPF_OK) {
+                    libospf_free(done);
+                    return err;
+                }
+
+                metric = spf_get_u16(link + 10);
+                if (link[8] == OSPF_V2_ROUTER_LINK_TYPE_P2P) {
+                    size_t w = spf_find_router_index(
+                        routers, router_count, spf_get_u32(link));
+                    int reverse = 0;
+
+                    if (w == router_count || done[w])
+                        continue;
+
+                    err = spf_router_lsa_has_p2p_link(routers[w], lsa->id,
+                                                      &reverse);
+                    if (err != LIBOSPF_OK) {
+                        libospf_free(done);
+                        return err;
+                    }
+                    if (!reverse)
+                        continue;
+
+                    if (UINT32_MAX - best >= metric &&
+                        best + metric < router_distances[w])
+                        router_distances[w] = best + metric;
+                } else if (link[8] == OSPF_V2_ROUTER_LINK_TYPE_TRANSIT) {
+                    size_t w = spf_find_network_index(
+                        networks, network_count, spf_get_u32(link));
+                    int attached = 0;
+
+                    if (w == network_count || done[router_count + w])
+                        continue;
+
+                    err = spf_network_lsa_has_attached_router(
+                        networks[w], lsa->id, &attached);
+                    if (err != LIBOSPF_OK) {
+                        libospf_free(done);
+                        return err;
+                    }
+                    if (!attached)
+                        continue;
+
+                    if (UINT32_MAX - best >= metric &&
+                        best + metric < network_distances[w])
+                        network_distances[w] = best + metric;
+                }
+            }
+
+            if (spf_router_lsa_finish_links(lsa, offset) != LIBOSPF_OK) {
+                libospf_free(done);
+                return LIBOSPF_ERR_BAD_LEN;
+            }
+        } else {
+            size_t n = v - router_count;
+            const libospf_lsa_t *lsa = networks[n];
+            size_t offset;
+
+            if (lsa->body == NULL ||
+                lsa->body_len < OSPF_V2_NETWORK_LSA_BASE_LEN ||
+                ((lsa->body_len - OSPF_V2_NETWORK_LSA_BASE_LEN) % 4u) != 0u) {
+                libospf_free(done);
+                return LIBOSPF_ERR_BAD_LEN;
+            }
+
+            for (offset = OSPF_V2_NETWORK_LSA_BASE_LEN;
+                 offset < lsa->body_len; offset += 4u) {
+                uint32_t router_id = spf_get_u32(lsa->body + offset);
+                size_t w =
+                    spf_find_router_index(routers, router_count, router_id);
+                int reverse = 0;
+                libospf_err_t err;
+
+                if (w == router_count || done[w])
+                    continue;
+
+                err = spf_router_lsa_has_transit_link(routers[w], lsa->id,
+                                                      &reverse);
+                if (err != LIBOSPF_OK) {
+                    libospf_free(done);
+                    return err;
+                }
+                if (reverse && best < router_distances[w])
+                    router_distances[w] = best;
+            }
+        }
+    }
+
+    libospf_free(done);
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t spf_count_router_routes(const libospf_lsa_t *lsa,
+                                             size_t *count)
+{
+    uint16_t links;
+    size_t offset = OSPF_V2_ROUTER_LSA_BASE_LEN;
+    size_t i;
+    size_t route_count = 0;
+
+    if (lsa->body == NULL || lsa->body_len < OSPF_V2_ROUTER_LSA_BASE_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    links = spf_get_u16(lsa->body + 2);
+
+    for (i = 0; i < links; i++) {
+        const uint8_t *link;
+        libospf_err_t err = spf_router_lsa_next_link(lsa, &offset, &link);
+
+        if (err != LIBOSPF_OK)
+            return err;
+
+        if (link[8] == OSPF_V2_ROUTER_LINK_TYPE_STUB)
+            route_count++;
+    }
+
+    if (spf_router_lsa_finish_links(lsa, offset) != LIBOSPF_OK)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    *count = route_count;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t spf_append_router_routes(ospf_spf_impl_t *impl,
+                                              const libospf_lsa_t *lsa,
+                                              uint32_t base_cost)
+{
+    uint16_t links = spf_get_u16(lsa->body + 2);
+    size_t offset = OSPF_V2_ROUTER_LSA_BASE_LEN;
+    size_t i;
+
+    for (i = 0; i < links; i++) {
+        const uint8_t *link;
+        libospf_err_t err = spf_router_lsa_next_link(lsa, &offset, &link);
+        uint32_t network;
+        uint32_t mask;
+        uint8_t prefix_len;
+        libospf_route_t *route;
+
+        if (err != LIBOSPF_OK)
+            return err;
+
+        if (link[8] != OSPF_V2_ROUTER_LINK_TYPE_STUB)
+            continue;
+
+        network = spf_get_u32(link);
+        mask = spf_get_u32(link + 4);
+        if (!spf_mask_prefix_len(mask, &prefix_len))
+            continue;
+
+        route = &impl->routes[impl->route_count++];
+        memset(route, 0, sizeof(*route));
+        spf_ipv4_set(&route->prefix, network & mask);
+        spf_ipv4_set(&route->mask, mask);
+        route->prefix_len = prefix_len;
+        spf_ipv4_set(&route->next_hop, 0u);
+        route->metric = base_cost + spf_get_u16(link + 10);
+        route->adv_router = lsa->adv_router;
+    }
+
+    return spf_router_lsa_finish_links(lsa, offset);
+}
+
+static libospf_err_t
+spf_append_network_route(ospf_spf_impl_t *impl, const libospf_lsa_t *network_lsa,
+                         uint32_t cost)
+{
+    uint32_t mask;
+    uint8_t prefix_len;
+    libospf_route_t *route;
+
+    mask = spf_get_u32(network_lsa->body);
+    if (!spf_mask_prefix_len(mask, &prefix_len))
+        return LIBOSPF_OK;
+
+    route = &impl->routes[impl->route_count++];
+    memset(route, 0, sizeof(*route));
+    spf_ipv4_set(&route->prefix, network_lsa->id & mask);
+    spf_ipv4_set(&route->mask, mask);
+    route->prefix_len = prefix_len;
+    spf_ipv4_set(&route->next_hop, 0u);
+    route->metric = cost;
+    route->adv_router = network_lsa->adv_router;
+
+    return LIBOSPF_OK;
+}
 
 static int spf_version_is_valid(libospf_version_t version)
 {
@@ -36,10 +517,15 @@ libospf_err_t libospf_spf_init(libospf_spf_context_t *spf,
 
 void libospf_spf_destroy(libospf_spf_context_t *spf)
 {
+    ospf_spf_impl_t *impl;
+
     if (spf == NULL || spf->impl == NULL)
         return;
 
-    libospf_free(spf->impl);
+    impl = spf->impl;
+    spf_clear_snapshot(impl);
+    spf_clear_routes(impl);
+    libospf_free(impl);
     spf->impl = NULL;
 }
 
@@ -53,15 +539,186 @@ libospf_spf_load_lsdb_snapshot(libospf_spf_context_t *spf,
         return LIBOSPF_ERR_INVALID;
 
     impl = spf->impl;
+    spf_clear_snapshot(impl);
+    spf_clear_routes(impl);
+
+    if (snapshot->count != 0u) {
+        impl->snapshot_items =
+            libospf_calloc(snapshot->count, sizeof(*impl->snapshot_items));
+        if (impl->snapshot_items == NULL)
+            return LIBOSPF_ERR_NOMEM;
+
+        memcpy(impl->snapshot_items, snapshot->items,
+               snapshot->count * sizeof(*impl->snapshot_items));
+    }
+
     impl->snapshot_count = snapshot->count;
     return LIBOSPF_OK;
 }
 
 libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
 {
+    ospf_spf_impl_t *impl;
+    const libospf_lsa_t **routers = NULL;
+    const libospf_lsa_t **networks = NULL;
+    uint32_t *router_distances = NULL;
+    uint32_t *network_distances = NULL;
+    size_t router_count = 0;
+    size_t network_count = 0;
+    size_t route_capacity = 0;
+    size_t i;
+    libospf_err_t err;
+
     if (spf == NULL || spf->impl == NULL)
         return LIBOSPF_ERR_INVALID;
 
+    impl = spf->impl;
+    spf_clear_routes(impl);
+
+    if (impl->cfg.version != LIBOSPF_VERSION_2)
+        return LIBOSPF_ERR_UNSUPPORTED;
+
+    for (i = 0; i < impl->snapshot_count; i++) {
+        const libospf_lsa_t *lsa = impl->snapshot_items[i];
+
+        if (spf_lsa_is_v2_area_router_lsa(lsa))
+            router_count++;
+        else if (spf_lsa_is_v2_area_network_lsa(lsa))
+            network_count++;
+    }
+
+    if (router_count == 0u)
+        return LIBOSPF_OK;
+
+    routers = libospf_calloc(router_count, sizeof(*routers));
+    router_distances = libospf_calloc(router_count, sizeof(*router_distances));
+    if (network_count != 0u) {
+        networks = libospf_calloc(network_count, sizeof(*networks));
+        network_distances =
+            libospf_calloc(network_count, sizeof(*network_distances));
+    }
+    if (routers == NULL || router_distances == NULL ||
+        (network_count != 0u &&
+         (networks == NULL || network_distances == NULL))) {
+        libospf_free(routers);
+        libospf_free(networks);
+        libospf_free(router_distances);
+        libospf_free(network_distances);
+        return LIBOSPF_ERR_NOMEM;
+    }
+
+    router_count = 0;
+    network_count = 0;
+    for (i = 0; i < impl->snapshot_count; i++) {
+        const libospf_lsa_t *lsa = impl->snapshot_items[i];
+
+        if (spf_lsa_is_v2_area_router_lsa(lsa))
+            routers[router_count++] = lsa;
+        else if (spf_lsa_is_v2_area_network_lsa(lsa))
+            networks[network_count++] = lsa;
+    }
+
+    err = spf_compute_distances(routers, router_count, networks, network_count,
+                                impl->cfg.router_id, router_distances,
+                                network_distances);
+    if (err != LIBOSPF_OK) {
+        libospf_free(routers);
+        libospf_free(networks);
+        libospf_free(router_distances);
+        libospf_free(network_distances);
+        return err;
+    }
+
+    for (i = 0; i < network_count; i++) {
+        uint8_t prefix_len;
+
+        if (network_distances[i] == UINT32_MAX)
+            continue;
+
+        if (networks[i]->body == NULL ||
+            networks[i]->body_len < OSPF_V2_NETWORK_LSA_BASE_LEN ||
+            ((networks[i]->body_len - OSPF_V2_NETWORK_LSA_BASE_LEN) % 4u) !=
+                0u) {
+            libospf_free(routers);
+            libospf_free(networks);
+            libospf_free(router_distances);
+            libospf_free(network_distances);
+            return LIBOSPF_ERR_BAD_LEN;
+        }
+
+        if (spf_mask_prefix_len(spf_get_u32(networks[i]->body), &prefix_len))
+            route_capacity++;
+    }
+
+    for (i = 0; i < router_count; i++) {
+        size_t lsa_route_count = 0;
+
+        if (router_distances[i] == UINT32_MAX)
+            continue;
+
+        err = spf_count_router_routes(routers[i], &lsa_route_count);
+        if (err != LIBOSPF_OK) {
+            libospf_free(routers);
+            libospf_free(networks);
+            libospf_free(router_distances);
+            libospf_free(network_distances);
+            return err;
+        }
+
+        route_capacity += lsa_route_count;
+    }
+
+    if (route_capacity == 0u) {
+        libospf_free(routers);
+        libospf_free(networks);
+        libospf_free(router_distances);
+        libospf_free(network_distances);
+        return LIBOSPF_OK;
+    }
+
+    impl->routes = libospf_calloc(route_capacity, sizeof(*impl->routes));
+    if (impl->routes == NULL) {
+        libospf_free(routers);
+        libospf_free(networks);
+        libospf_free(router_distances);
+        libospf_free(network_distances);
+        return LIBOSPF_ERR_NOMEM;
+    }
+
+    for (i = 0; i < network_count; i++) {
+        if (network_distances[i] == UINT32_MAX)
+            continue;
+
+        err = spf_append_network_route(impl, networks[i], network_distances[i]);
+        if (err != LIBOSPF_OK) {
+            spf_clear_routes(impl);
+            libospf_free(routers);
+            libospf_free(networks);
+            libospf_free(router_distances);
+            libospf_free(network_distances);
+            return err;
+        }
+    }
+
+    for (i = 0; i < router_count; i++) {
+        if (router_distances[i] == UINT32_MAX)
+            continue;
+
+        err = spf_append_router_routes(impl, routers[i], router_distances[i]);
+        if (err != LIBOSPF_OK) {
+            spf_clear_routes(impl);
+            libospf_free(routers);
+            libospf_free(networks);
+            libospf_free(router_distances);
+            libospf_free(network_distances);
+            return err;
+        }
+    }
+
+    libospf_free(routers);
+    libospf_free(networks);
+    libospf_free(router_distances);
+    libospf_free(network_distances);
     return LIBOSPF_OK;
 }
 
@@ -71,5 +728,11 @@ libospf_err_t libospf_spf_pop_route(libospf_spf_context_t *spf,
     if (spf == NULL || spf->impl == NULL || route == NULL)
         return LIBOSPF_ERR_INVALID;
 
-    return LIBOSPF_ERR_NOT_FOUND;
+    ospf_spf_impl_t *impl = spf->impl;
+
+    if (impl->route_next >= impl->route_count)
+        return LIBOSPF_ERR_NOT_FOUND;
+
+    *route = impl->routes[impl->route_next++];
+    return LIBOSPF_OK;
 }

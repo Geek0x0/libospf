@@ -110,6 +110,11 @@ static void parse_v2_header(libospf_packet_t *pkt, const uint8_t *buf,
     pkt->header.checksum = ospf_get_u16(buf + 12);
     pkt->header.auth_type = ospf_get_u16(buf + 14);
     memcpy(pkt->header.auth_data, buf + 16, sizeof(pkt->header.auth_data));
+    if (pkt->header.auth_type == LIBOSPF_AUTH_CRYPTO) {
+        pkt->header.crypto_key_id = buf[18];
+        pkt->header.crypto_auth_data_len = buf[19];
+        pkt->header.crypto_sequence = ospf_get_u32(buf + 20);
+    }
     pkt->header.instance_id = 0;
     pkt->header.reserved = 0;
 }
@@ -412,6 +417,7 @@ libospf_err_t ospf_packet_parse_v2(libospf_packet_t *pkt, const uint8_t *buf,
 {
     uint16_t declared_len;
     uint16_t auth_type;
+    size_t total_len;
     libospf_err_t err;
 
     if (pkt == NULL || buf == NULL || consumed == NULL)
@@ -428,11 +434,31 @@ libospf_err_t ospf_packet_parse_v2(libospf_packet_t *pkt, const uint8_t *buf,
         return LIBOSPF_ERR_BAD_LEN;
 
     auth_type = ospf_get_u16(buf + 14);
+    if (auth_type != LIBOSPF_AUTH_NONE &&
+        auth_type != LIBOSPF_AUTH_SIMPLE &&
+        auth_type != LIBOSPF_AUTH_CRYPTO)
+        return LIBOSPF_ERR_INVALID;
+
+    total_len = declared_len;
+    if (auth_type == LIBOSPF_AUTH_CRYPTO) {
+        size_t digest_len = buf[19];
+
+        if (buf[16] != 0 || buf[17] != 0)
+            return LIBOSPF_ERR_INVALID;
+        if (digest_len > len - total_len)
+            return LIBOSPF_ERR_BAD_LEN;
+        total_len += digest_len;
+    }
     if ((auth_type == LIBOSPF_AUTH_NONE || auth_type == LIBOSPF_AUTH_SIMPLE) &&
         !v2_checksum_valid(buf, declared_len))
         return LIBOSPF_ERR_CHECKSUM;
 
     parse_v2_header(pkt, buf, declared_len);
+    if (auth_type == LIBOSPF_AUTH_CRYPTO &&
+        pkt->header.crypto_auth_data_len != 0) {
+        memcpy(pkt->header.crypto_digest, buf + declared_len,
+               pkt->header.crypto_auth_data_len);
+    }
 
     if (pkt->type == LIBOSPF_PACKET_HELLO) {
         err = parse_v2_hello(pkt, buf, declared_len);
@@ -462,7 +488,7 @@ libospf_err_t ospf_packet_parse_v2(libospf_packet_t *pkt, const uint8_t *buf,
             return err;
     }
 
-    *consumed = declared_len;
+    *consumed = total_len;
     return LIBOSPF_OK;
 }
 
@@ -557,7 +583,15 @@ static void write_v2_header(const libospf_packet_t *pkt, uint8_t *buf,
     ospf_put_u32(buf + 8, pkt->header.area_id);
     ospf_put_u16(buf + 12, 0);
     ospf_put_u16(buf + 14, pkt->header.auth_type);
-    memcpy(buf + 16, pkt->header.auth_data, sizeof(pkt->header.auth_data));
+    if (pkt->header.auth_type == LIBOSPF_AUTH_CRYPTO) {
+        buf[16] = 0;
+        buf[17] = 0;
+        buf[18] = pkt->header.crypto_key_id;
+        buf[19] = pkt->header.crypto_auth_data_len;
+        ospf_put_u32(buf + 20, pkt->header.crypto_sequence);
+    } else {
+        memcpy(buf + 16, pkt->header.auth_data, sizeof(pkt->header.auth_data));
+    }
 }
 
 static void write_v2_hello(const libospf_hello_body_t *hello, uint8_t *buf)
@@ -643,6 +677,7 @@ libospf_err_t ospf_packet_write_v2(const libospf_packet_t *pkt, uint8_t *buf,
                                    size_t buf_len, size_t *written)
 {
     size_t packet_len;
+    size_t total_len;
     uint16_t checksum;
     libospf_err_t err;
 
@@ -686,7 +721,14 @@ libospf_err_t ospf_packet_write_v2(const libospf_packet_t *pkt, uint8_t *buf,
     if (err != LIBOSPF_OK)
         return err;
 
-    if (buf_len < packet_len)
+    total_len = packet_len;
+    if (pkt->header.auth_type == LIBOSPF_AUTH_CRYPTO) {
+        if (pkt->header.crypto_auth_data_len > SIZE_MAX - total_len)
+            return LIBOSPF_ERR_BAD_LEN;
+        total_len += pkt->header.crypto_auth_data_len;
+    }
+
+    if (buf_len < total_len)
         return LIBOSPF_ERR_BUFFER;
 
     write_v2_header(pkt, buf, packet_len);
@@ -724,13 +766,16 @@ libospf_err_t ospf_packet_write_v2(const libospf_packet_t *pkt, uint8_t *buf,
     }
 
     if (pkt->header.auth_type == LIBOSPF_AUTH_CRYPTO) {
-        /* Crypto authentication digest support is handled later. */
         ospf_put_u16(buf + OSPF_V2_CHECKSUM_OFFSET, 0);
+        if (pkt->header.crypto_auth_data_len != 0) {
+            memcpy(buf + packet_len, pkt->header.crypto_digest,
+                   pkt->header.crypto_auth_data_len);
+        }
     } else {
         checksum = v2_checksum(buf, packet_len);
         ospf_put_u16(buf + OSPF_V2_CHECKSUM_OFFSET, checksum);
     }
 
-    *written = packet_len;
+    *written = total_len;
     return LIBOSPF_OK;
 }

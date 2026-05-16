@@ -25,6 +25,28 @@ authentication verification, engine datagram replay, callback send capture,
 a raw socket adapter probe, and a neighbor FSM trace. The FSM trace compiles in
 normal builds and exits cleanly unless `LIBOSPF_ENABLE_TEST_API` is enabled.
 
+Current protocol support is intentionally staged. Packet and LSA encode/decode
+cover OSPFv2 and OSPFv3, including OSPFv3 IPv6 pseudo-header checksums through
+the context-aware packet APIs. Engine OSPFv3 transmit paths use pseudo-header
+checksums when an interface `tx_src` IPv6 address is configured. The engine
+validates core receive constraints,
+Hello parameters, basic Neighbor FSM transitions, basic broadcast DR/BDR
+selection, LSDB install/compare rules, DD ExStart slave negotiation, empty DD
+exchange completion, multi-header LS Request generation, and LS Update
+admission from synchronized neighbors. Received self-originated LSAs are
+ignored instead of installed into the LSDB. LS Request packets from synchronized
+neighbors are answered from the local LSDB with unicast LS Updates,
+unacknowledged response LSAs are retransmitted on the interface retransmission
+timer, and newly installed LSAs are flooded to other same-area interfaces.
+Missing requested LSAs are rejected rather than answered with malformed data.
+SPF currently supports OSPFv2 root Router-LSA stub-network routes and
+root transit-network routes through attached Network-LSAs. Complete flooding
+scope/ack nuance, full multi-hop SPF, and route installation remain
+unsupported/stubbed and return explicit errors or no routes rather than
+claiming protocol completion. OSPFv2 simple and cryptographic authentication
+can be verified by attaching an auth keyring to an interface; OSPFv2
+cryptographic authentication packet trailers are parsed and written.
+
 The optional FRR integration harness lives under `tests/integration/`. It skips
 by default; run it explicitly with:
 

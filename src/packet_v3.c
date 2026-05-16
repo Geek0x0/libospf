@@ -16,6 +16,17 @@
 #define OSPF_V3_LSA_SCOPE_MASK 0x6000U
 #define OSPF_V3_LSA_SCOPE_SHIFT 13u
 
+libospf_err_t
+ospf_packet_parse_v3_with_context(libospf_packet_t *pkt,
+                                  const libospf_packet_io_context_t *ctx,
+                                  const uint8_t *buf, size_t len,
+                                  size_t *consumed);
+libospf_err_t
+ospf_packet_write_v3_with_context(const libospf_packet_t *pkt,
+                                  const libospf_packet_io_context_t *ctx,
+                                  uint8_t *buf, size_t buf_len,
+                                  size_t *written);
+
 static libospf_packet_type_t packet_type_from_raw(uint8_t type)
 {
     switch (type) {
@@ -71,6 +82,79 @@ static void parse_v3_header(libospf_packet_t *pkt, const uint8_t *buf,
     pkt->header.reserved = buf[15];
 }
 
+static int v3_context_valid(const libospf_packet_io_context_t *ctx)
+{
+    return ctx != NULL && ctx->src.family == LIBOSPF_ADDR_FAMILY_IPV6 &&
+           ctx->dst.family == LIBOSPF_ADDR_FAMILY_IPV6;
+}
+
+static uint32_t checksum_add_word(uint32_t sum, uint16_t word)
+{
+    sum += word;
+    while ((sum >> 16) != 0)
+        sum = (sum & 0xffffU) + (sum >> 16);
+    return sum;
+}
+
+static uint16_t v3_checksum_with_context(const libospf_packet_io_context_t *ctx,
+                                         const uint8_t *buf, size_t len)
+{
+    uint32_t sum;
+    size_t i;
+
+    if (!v3_context_valid(ctx) || buf == NULL)
+        return 0;
+
+    sum = 0;
+    for (i = 0; i < 16u; i += 2) {
+        sum = checksum_add_word(
+            sum, (uint16_t)(((uint16_t)ctx->src.bytes.ipv6[i] << 8) |
+                            ctx->src.bytes.ipv6[i + 1u]));
+    }
+    for (i = 0; i < 16u; i += 2) {
+        sum = checksum_add_word(
+            sum, (uint16_t)(((uint16_t)ctx->dst.bytes.ipv6[i] << 8) |
+                            ctx->dst.bytes.ipv6[i + 1u]));
+    }
+
+    sum = checksum_add_word(sum, (uint16_t)(len >> 16));
+    sum = checksum_add_word(sum, (uint16_t)len);
+    sum = checksum_add_word(sum, 89u);
+
+    for (i = 0; i < len; i += 2) {
+        uint8_t high;
+        uint8_t low;
+        uint16_t word;
+
+        high = (i == OSPF_V3_CHECKSUM_OFFSET ||
+                i == OSPF_V3_CHECKSUM_OFFSET + 1u)
+                   ? 0
+                   : buf[i];
+        low = 0;
+        if (i + 1u < len) {
+            low = (i + 1u == OSPF_V3_CHECKSUM_OFFSET ||
+                   i + 1u == OSPF_V3_CHECKSUM_OFFSET + 1u)
+                      ? 0
+                      : buf[i + 1u];
+        }
+
+        word = (uint16_t)(((uint16_t)high << 8) | low);
+        sum = checksum_add_word(sum, word);
+    }
+
+    return (uint16_t)(~sum & 0xffffU);
+}
+
+static int v3_checksum_valid(const libospf_packet_io_context_t *ctx,
+                             const uint8_t *buf, size_t len)
+{
+    if (v3_context_valid(ctx))
+        return ospf_get_u16(buf + OSPF_V3_CHECKSUM_OFFSET) ==
+               v3_checksum_with_context(ctx, buf, len);
+
+    return ospf_checksum_valid(buf, len, OSPF_V3_CHECKSUM_OFFSET);
+}
+
 static libospf_err_t parse_v3_neighbors(libospf_hello_body_t *hello,
                                         const uint8_t *neighbors,
                                         size_t neighbor_len)
@@ -111,12 +195,13 @@ static libospf_err_t parse_v3_hello(libospf_packet_t *pkt, const uint8_t *buf,
     body_len = (size_t)declared_len - LIBOSPF_OSPFV3_HEADER_LEN;
 
     hello->interface_id = ospf_get_u32(body);
-    hello->priority = body[8];
-    hello->options = body[11];
-    hello->hello_interval = ospf_get_u16(body + 12);
-    hello->dead_interval = ospf_get_u16(body + 14);
-    hello->designated_router = ospf_get_u32(body + 16);
-    hello->backup_designated_router = 0;
+    hello->priority = body[4];
+    hello->options = ((uint32_t)body[5] << 16) | ((uint32_t)body[6] << 8) |
+                     body[7];
+    hello->hello_interval = ospf_get_u16(body + 8);
+    hello->dead_interval = ospf_get_u16(body + 10);
+    hello->designated_router = ospf_get_u32(body + 12);
+    hello->backup_designated_router = ospf_get_u32(body + 16);
 
     return parse_v3_neighbors(hello, body + OSPF_V3_HELLO_BODY_LEN,
                               body_len - OSPF_V3_HELLO_BODY_LEN);
@@ -383,10 +468,23 @@ static libospf_err_t parse_v3_ls_ack(libospf_packet_t *pkt,
 libospf_err_t ospf_packet_parse_v3(libospf_packet_t *pkt, const uint8_t *buf,
                                    size_t len, size_t *consumed)
 {
+    return ospf_packet_parse_v3_with_context(pkt, NULL, buf, len, consumed);
+}
+
+libospf_err_t
+ospf_packet_parse_v3_with_context(libospf_packet_t *pkt,
+                                  const libospf_packet_io_context_t *ctx,
+                                  const uint8_t *buf, size_t len,
+                                  size_t *consumed)
+{
     uint16_t declared_len;
     libospf_err_t err;
 
     if (pkt == NULL || buf == NULL || consumed == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    *consumed = 0;
+    if (!v3_context_valid(ctx))
         return LIBOSPF_ERR_INVALID;
 
     if (len < LIBOSPF_OSPFV3_HEADER_LEN)
@@ -399,7 +497,7 @@ libospf_err_t ospf_packet_parse_v3(libospf_packet_t *pkt, const uint8_t *buf,
     if (declared_len < LIBOSPF_OSPFV3_HEADER_LEN || declared_len > len)
         return LIBOSPF_ERR_BAD_LEN;
 
-    if (!ospf_checksum_valid(buf, declared_len, OSPF_V3_CHECKSUM_OFFSET))
+    if (!v3_checksum_valid(ctx, buf, declared_len))
         return LIBOSPF_ERR_CHECKSUM;
 
     parse_v3_header(pkt, buf, declared_len);
@@ -544,11 +642,14 @@ static void write_v3_hello(const libospf_hello_body_t *hello, uint8_t *buf,
     (void)body_len;
     fixed_len = OSPF_V3_HELLO_BODY_LEN;
     ospf_put_u32(buf + 16, hello->interface_id);
-    buf[24] = hello->priority;
-    buf[27] = hello->options;
-    ospf_put_u16(buf + 28, hello->hello_interval);
-    ospf_put_u16(buf + 30, (uint16_t)hello->dead_interval);
-    ospf_put_u32(buf + 32, hello->designated_router);
+    buf[20] = hello->priority;
+    buf[21] = (uint8_t)(hello->options >> 16);
+    buf[22] = (uint8_t)(hello->options >> 8);
+    buf[23] = (uint8_t)hello->options;
+    ospf_put_u16(buf + 24, hello->hello_interval);
+    ospf_put_u16(buf + 26, (uint16_t)hello->dead_interval);
+    ospf_put_u32(buf + 28, hello->designated_router);
+    ospf_put_u32(buf + 32, hello->backup_designated_router);
 
     for (i = 0; i < hello->neighbor_count; i++)
         ospf_put_u32(buf + LIBOSPF_OSPFV3_HEADER_LEN + fixed_len + (i * 4u),
@@ -624,6 +725,15 @@ static void write_v3_ls_ack(const libospf_packet_t *pkt, uint8_t *buf)
 libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
                                    size_t buf_len, size_t *written)
 {
+    return ospf_packet_write_v3_with_context(pkt, NULL, buf, buf_len, written);
+}
+
+libospf_err_t
+ospf_packet_write_v3_with_context(const libospf_packet_t *pkt,
+                                  const libospf_packet_io_context_t *ctx,
+                                  uint8_t *buf, size_t buf_len,
+                                  size_t *written)
+{
     size_t packet_len;
     uint16_t checksum;
     libospf_err_t err;
@@ -631,7 +741,13 @@ libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
     if (pkt == NULL || buf == NULL || written == NULL)
         return LIBOSPF_ERR_INVALID;
 
+    *written = 0;
+    if (!v3_context_valid(ctx))
+        return LIBOSPF_ERR_INVALID;
+
     if (pkt->type == LIBOSPF_PACKET_HELLO) {
+        if (pkt->body.hello.options > 0xffffffu)
+            return LIBOSPF_ERR_INVALID;
         if (pkt->body.hello.neighbor_count != 0 &&
             pkt->body.hello.neighbors == NULL)
             return LIBOSPF_ERR_INVALID;
@@ -707,7 +823,10 @@ libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
                pkt->raw_body_len);
     }
 
-    checksum = ospf_inet_checksum(buf, packet_len, OSPF_V3_CHECKSUM_OFFSET);
+    checksum = v3_context_valid(ctx)
+                   ? v3_checksum_with_context(ctx, buf, packet_len)
+                   : ospf_inet_checksum(buf, packet_len,
+                                        OSPF_V3_CHECKSUM_OFFSET);
     ospf_put_u16(buf + OSPF_V3_CHECKSUM_OFFSET, checksum);
 
     *written = packet_len;

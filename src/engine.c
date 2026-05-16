@@ -440,6 +440,7 @@ void libospf_outgoing_destroy(libospf_outgoing_t *out)
     memset(out, 0, sizeof(*out));
 }
 
+#ifdef LIBOSPF_ENABLE_TEST_API
 libospf_err_t
 libospf_engine_test_neighbor_advance(libospf_engine_t *engine,
                                      libospf_if_id_t if_id,
@@ -448,3 +449,4 @@ libospf_engine_test_neighbor_advance(libospf_engine_t *engine,
 {
     return ospf_neighbor_test_advance(engine, if_id, router_id, target);
 }
+#endif

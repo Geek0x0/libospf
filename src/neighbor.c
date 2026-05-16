@@ -35,19 +35,6 @@ static ospf_neighbor_t *find_neighbor(ospf_engine_impl_t *impl,
     return NULL;
 }
 
-static int interface_exists(const ospf_engine_impl_t *impl,
-                            libospf_if_id_t if_id)
-{
-    size_t i;
-
-    for (i = 0; i < impl->interface_count; i++) {
-        if (impl->interfaces[i].id == if_id)
-            return 1;
-    }
-
-    return 0;
-}
-
 static libospf_err_t ensure_neighbor_capacity(ospf_engine_impl_t *impl)
 {
     ospf_neighbor_t *grown;
@@ -165,6 +152,20 @@ libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
     return LIBOSPF_OK;
 }
 
+#ifdef LIBOSPF_ENABLE_TEST_API
+static int interface_exists(const ospf_engine_impl_t *impl,
+                            libospf_if_id_t if_id)
+{
+    size_t i;
+
+    for (i = 0; i < impl->interface_count; i++) {
+        if (impl->interfaces[i].id == if_id)
+            return 1;
+    }
+
+    return 0;
+}
+
 libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
                                          libospf_if_id_t if_id,
                                          uint32_t router_id,
@@ -238,3 +239,4 @@ libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
     ospf_lock_unlock(&impl->lock);
     return LIBOSPF_OK;
 }
+#endif

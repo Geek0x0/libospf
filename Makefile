@@ -10,17 +10,21 @@ INSTALL ?= install
 BUILD_ROOT := build
 BUILD_DIR := $(BUILD_ROOT)/threadsafe-$(THREADSAFE)
 OBJ_DIR := $(BUILD_DIR)/obj
+TEST_OBJ_DIR := $(BUILD_DIR)/test-obj
 TEST_DIR := $(BUILD_DIR)/tests
 
 LIB_NAME := libospf
 STATIC_LIB := $(BUILD_DIR)/$(LIB_NAME).a
+TEST_STATIC_LIB := $(BUILD_DIR)/$(LIB_NAME)-test.a
 SHARED_LIB := $(BUILD_DIR)/$(LIB_NAME).so
 ALIAS_STATIC_LIB := $(BUILD_ROOT)/$(LIB_NAME).a
 ALIAS_SHARED_LIB := $(BUILD_ROOT)/$(LIB_NAME).so
 
 SRC := src/errcode.c src/alloc.c src/log.c src/checksum.c src/packet.c src/packet_v2.c src/packet_v3.c src/lsa.c src/lsa_v2.c src/lsa_v3.c src/auth.c src/event.c src/queue.c src/lsdb.c src/engine.c src/interface.c src/neighbor.c
 OBJ := $(SRC:src/%.c=$(OBJ_DIR)/%.o)
+TEST_OBJ := $(SRC:src/%.c=$(TEST_OBJ_DIR)/%.o)
 DEP := $(OBJ:.o=.d)
+TEST_DEP := $(TEST_OBJ:.o=.d)
 
 TEST_SUPPORT := tests/test_main.c tests/fixtures/alloc_tracker.c
 TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c tests/test_packet_v2.c tests/test_packet_v3.c tests/test_lsa_v2.c tests/test_lsa_v3.c tests/test_auth.c tests/test_event_queue.c tests/test_lsdb.c tests/test_engine_hello.c tests/test_neighbor_fsm.c
@@ -35,7 +39,7 @@ EXAMPLE_DEP := $(EXAMPLE_OBJS:.o=.d)
 .SECONDARY: $(EXAMPLE_OBJS)
 
 CPPFLAGS := -Iinclude -Isrc
-TEST_CPPFLAGS := $(CPPFLAGS) -DLIBOSPF_ENABLE_TEST_API
+TEST_CPPFLAGS = $(CPPFLAGS) -DLIBOSPF_ENABLE_TEST_API
 CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror -fPIC -fvisibility=hidden -MMD -MP
 LDFLAGS_SHARED := -shared
 
@@ -53,11 +57,18 @@ $(OBJ_DIR)/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(TEST_OBJ_DIR)/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(TEST_CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/examples/%.o: examples/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(STATIC_LIB): $(OBJ)
+	$(AR) rcs $@ $^
+
+$(TEST_STATIC_LIB): $(TEST_OBJ)
 	$(AR) rcs $@ $^
 
 $(SHARED_LIB): $(OBJ)
@@ -71,9 +82,9 @@ $(ALIAS_SHARED_LIB): $(SHARED_LIB) FORCE
 	@mkdir -p $(BUILD_ROOT)
 	cp $< $@
 
-$(TEST_DIR)/%: tests/%.c $(TEST_SUPPORT) $(TEST_HDR) $(STATIC_LIB)
+$(TEST_DIR)/%: tests/%.c $(TEST_SUPPORT) $(TEST_HDR) $(TEST_STATIC_LIB)
 	@mkdir -p $(dir $@)
-	$(CC) $(TEST_CPPFLAGS) $(CFLAGS) $< $(TEST_SUPPORT) $(STATIC_LIB) -o $@
+	$(CC) $(TEST_CPPFLAGS) $(CFLAGS) $< $(TEST_SUPPORT) $(TEST_STATIC_LIB) -o $@
 
 $(BUILD_DIR)/examples/%: $(BUILD_DIR)/examples/%.o $(STATIC_LIB)
 	@mkdir -p $(dir $@)
@@ -97,7 +108,8 @@ headers:
 
 examples: $(EXAMPLE_BINS)
 
-symbol-check: $(SHARED_LIB)
+symbol-check: $(STATIC_LIB) $(SHARED_LIB)
+	@nm -g --defined-only $(STATIC_LIB) | awk '$$3 ~ /^(libospf_engine_test_neighbor_advance|ospf_neighbor_test_advance)$$/ { print "test-only symbol in static library: " $$3; bad=1 } END { exit bad }'
 	@nm -D --defined-only $(SHARED_LIB) | awk '$$2 ~ /^[TDB]$$/ && $$3 !~ /^libospf_/ { print "unexpected exported symbol: " $$3; bad=1 } END { exit bad }'
 	@nm -D --defined-only $(SHARED_LIB) | awk '$$3 == "libospf_strerror" { found=1 } END { exit found ? 0 : 1 }'
 
@@ -114,4 +126,4 @@ install: all
 clean:
 	rm -rf $(BUILD_ROOT)
 
--include $(DEP) $(EXAMPLE_DEP)
+-include $(DEP) $(TEST_DEP) $(EXAMPLE_DEP)

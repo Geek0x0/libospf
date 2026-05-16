@@ -133,10 +133,12 @@ size_t ospf_queue_count(const ospf_queue_t *queue);
 libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
                                      const ospf_interface_t *iface,
                                      const libospf_packet_t *pkt);
+#ifdef LIBOSPF_ENABLE_TEST_API
 libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
                                          libospf_if_id_t if_id,
                                          uint32_t router_id,
                                          libospf_neighbor_state_t target);
+#endif
 
 static inline libospf_err_t ospf_memdup(uint8_t **dst, size_t *dst_len,
                                         const uint8_t *src, size_t len)

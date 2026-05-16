@@ -8,12 +8,12 @@ fi
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "SKIP frr_ospfv2_full: root or equivalent raw-socket capability required"
-    exit 0
+    exit 77
 fi
 
 if ! command -v ospfd >/dev/null 2>&1; then
     echo "SKIP frr_ospfv2_full: ospfd not found in PATH"
-    exit 0
+    exit 77
 fi
 
 echo "PLAN frr_ospfv2_full:"

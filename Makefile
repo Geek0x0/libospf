@@ -114,7 +114,18 @@ headers:
 examples: $(EXAMPLE_BINS)
 
 integration:
-	@for script in $(INTEGRATION_SCRIPTS); do $$script || exit 1; done
+	@for script in $(INTEGRATION_SCRIPTS); do \
+		if $$script; then \
+			:; \
+		else \
+			code=$$?; \
+			if [ "$$code" -eq 77 ]; then \
+				:; \
+			else \
+				exit "$$code"; \
+			fi; \
+		fi; \
+	done
 
 symbol-check: $(STATIC_LIB) $(SHARED_LIB)
 	@nm -g --defined-only $(STATIC_LIB) | awk '$$3 ~ /^(libospf_engine_test_neighbor_advance|ospf_neighbor_test_advance)$$/ { print "test-only symbol in static library: " $$3; bad=1 } END { exit bad }'

@@ -7,7 +7,6 @@ and engine components.
 make
 make test
 make examples
-make integration
 make verify
 ```
 

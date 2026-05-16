@@ -4,6 +4,10 @@
  */
 #define _DEFAULT_SOURCE
 
+#include <stdio.h>
+
+#if defined(__linux__)
+
 #include <libospf/libospf.h>
 
 #include <arpa/inet.h>
@@ -11,7 +15,6 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -112,12 +115,16 @@ static int open_ospf_socket(const char *ifname)
     return fd;
 }
 
-static int recv_one(int fd, libospf_engine_t *engine, libospf_if_id_t if_id)
+static int recv_one(int fd, libospf_engine_t *engine, libospf_if_id_t if_id,
+                    uint32_t local_ipv4)
 {
     uint8_t buf[65535];
     ssize_t n;
     size_t ip_hlen;
+    size_t ip_total_len;
+    uint32_t src_ipv4;
     libospf_rx_meta_t meta;
+    libospf_err_t rc;
 
     n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
     if (n < 0) {
@@ -134,6 +141,14 @@ static int recv_one(int fd, libospf_engine_t *engine, libospf_if_id_t if_id)
     if (ip_hlen < 20 || ip_hlen >= (size_t)n)
         return 0;
 
+    ip_total_len = ((size_t)buf[2] << 8) | (size_t)buf[3];
+    if (ip_total_len < ip_hlen || ip_total_len > (size_t)n)
+        return 0;
+
+    memcpy(&src_ipv4, buf + 12, sizeof(src_ipv4));
+    if (src_ipv4 == local_ipv4)
+        return 1;
+
     memset(&meta, 0, sizeof(meta));
     meta.src.family = LIBOSPF_ADDR_FAMILY_IPV4;
     memcpy(meta.src.bytes.ipv4, buf + 12, 4);
@@ -141,8 +156,13 @@ static int recv_one(int fd, libospf_engine_t *engine, libospf_if_id_t if_id)
     memcpy(meta.dst.bytes.ipv4, buf + 16, 4);
     meta.ttl = buf[8];
 
-    (void)libospf_engine_feed_datagram(engine, if_id, &meta, buf + ip_hlen,
-                                       (size_t)n - ip_hlen);
+    rc = libospf_engine_feed_datagram(engine, if_id, &meta, buf + ip_hlen,
+                                      ip_total_len - ip_hlen);
+    if (rc != LIBOSPF_OK) {
+        fprintf(stderr, "libospf_engine_feed_datagram: %s\n",
+                libospf_strerror(rc));
+        return -1;
+    }
     return 1;
 }
 
@@ -193,6 +213,7 @@ int main(int argc, char **argv)
     libospf_if_id_t if_id = 0;
     int fd = -1;
     int rc = 0;
+    uint32_t local_ipv4 = 0;
     uint64_t deadline = 0;
     uint64_t duration_ms = 0;
     uint64_t start = 0;
@@ -214,6 +235,7 @@ int main(int argc, char **argv)
         return 2;
     if (!parse_duration_ms(argv[6], &duration_ms))
         return 2;
+    local_ipv4 = htonl(ifcfg.ipv4_addr);
 
     fd = open_ospf_socket(argv[1]);
     if (fd < 0)
@@ -250,7 +272,7 @@ int main(int argc, char **argv)
         uint64_t loop_now = now_ms();
 
         do {
-            recv_rc = recv_one(fd, &engine, if_id);
+            recv_rc = recv_one(fd, &engine, if_id, local_ipv4);
             if (recv_rc < 0) {
                 rc = 1;
                 goto out;
@@ -273,3 +295,13 @@ out:
     close(fd);
     return rc;
 }
+
+#else
+
+int main(void)
+{
+    fprintf(stderr, "frr_ospfv2_peer requires Linux raw OSPF sockets\n");
+    return 77;
+}
+
+#endif

@@ -14,6 +14,8 @@ typedef enum libospf_lsa_type {
     LIBOSPF_LSA_ASBR_SUMMARY = 4,
     LIBOSPF_LSA_AS_EXTERNAL = 5,
     LIBOSPF_LSA_NSSA = 7,
+    LIBOSPF_LSA_V3_LINK = 8,
+    LIBOSPF_LSA_V3_INTRA_AREA_PREFIX = 9,
     LIBOSPF_LSA_OPAQUE_LINK = 9,
     LIBOSPF_LSA_OPAQUE_AREA = 10,
     LIBOSPF_LSA_OPAQUE_AS = 11
@@ -44,7 +46,7 @@ typedef struct libospf_lsa {
     uint16_t length;
     uint8_t *body;
     size_t body_len;
-    uint8_t raw_type;
+    uint16_t raw_type;
 } libospf_lsa_t;
 
 LIBOSPF_API void libospf_lsa_init(libospf_lsa_t *lsa);

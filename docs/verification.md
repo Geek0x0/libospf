@@ -12,6 +12,8 @@ make verify
 
 `make verify` runs header syntax checks, the unit test suite, symbol policy
 checks, and example builds for the current `THREADSAFE` mode.
+Symbol checks require `readelf` by default; set `READELF=/path/to/readelf`
+when using a non-default binutils installation.
 
 Run the thread-safe variant:
 
@@ -27,13 +29,15 @@ Run the release gate:
 make release-check
 ```
 
-`make release-check` starts from a clean tree and runs the default verification
-gate, the thread-safe verification gate, and sanitizer-backed tests/examples
-when the compiler supports the configured sanitizer flags.
+`make release-check` explicitly runs a clean `THREADSAFE=0` verification gate,
+a clean `THREADSAFE=1` verification gate, and `THREADSAFE=0`
+sanitizer-backed tests/examples when the compiler supports the configured
+sanitizer flags.
 
 ## Symbol policy
 
-Shared-library exported symbols must start with `libospf_`.
+Shared-library exported symbols must start with `libospf_` and must not expose
+test-only symbols.
 
 Static archives are checked by public/default-visible ELF symbols. The normal
 archive may expose only `libospf_` public names and must not expose test-only

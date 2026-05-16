@@ -222,6 +222,24 @@ static void test_reject_v3_db_desc_short_body(void)
     libospf_packet_destroy(&pkt);
 }
 
+static void test_write_v3_ls_update_rejects_null_structured_lsa_array(void)
+{
+    libospf_packet_t pkt;
+    uint8_t out[64];
+    size_t written = 0;
+
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.version = LIBOSPF_VERSION_3;
+    pkt.type = LIBOSPF_PACKET_LS_UPDATE;
+    pkt.raw_type = LIBOSPF_PACKET_LS_UPDATE;
+    pkt.body.ls_update.lsa_count = 1;
+    pkt.body.ls_update.lsas = NULL;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_write(&pkt, out, sizeof(out),
+                                            &written));
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -234,6 +252,8 @@ int main(void)
         {"v3 db desc minimum body roundtrip",
          test_v3_db_desc_minimum_body_roundtrip},
         {"reject v3 db desc short body", test_reject_v3_db_desc_short_body},
+        {"write v3 LSUpdate rejects null structured LSA array",
+         test_write_v3_ls_update_rejects_null_structured_lsa_array},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

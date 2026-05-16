@@ -5,6 +5,8 @@
 #include "fixtures/ospf_packets.h"
 #include "test_main.h"
 
+#define TEST_OSPF_V2_LSA_HEADER_LEN 20u
+
 static uint16_t test_get_u16(const uint8_t *buf)
 {
     return (uint16_t)(((uint16_t)buf[0] << 8) | buf[1]);
@@ -110,6 +112,17 @@ static void build_ls_update_packet(uint8_t *buf, size_t len, uint8_t lsa_type,
     test_put_u32(buf + 4, 0x01010101u);
     test_put_u32(buf + 24, 1);
     build_v2_lsa(buf + 28, lsa_type, 0x1234u, lsa_len);
+    test_put_u16(buf + 12, test_checksum_v2(buf, len));
+}
+
+static void build_ls_ack_packet(uint8_t *buf, size_t len, uint8_t lsa_type)
+{
+    memset(buf, 0, len);
+    buf[0] = LIBOSPF_VERSION_2;
+    buf[1] = LIBOSPF_PACKET_LS_ACK;
+    test_put_u16(buf + 2, (uint16_t)len);
+    test_put_u32(buf + 4, 0x01010101u);
+    build_v2_lsa(buf + 24, lsa_type, 0x1234u, TEST_OSPF_V2_LSA_HEADER_LEN);
     test_put_u16(buf + 12, test_checksum_v2(buf, len));
 }
 
@@ -364,6 +377,44 @@ static void test_parse_v2_ls_update_derives_as_external_scope(void)
     libospf_packet_destroy(&pkt);
 }
 
+static void test_write_v2_ls_update_rejects_null_structured_lsa_array(void)
+{
+    libospf_packet_t pkt;
+    uint8_t out[64];
+    size_t written = 0;
+
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_LS_UPDATE;
+    pkt.raw_type = LIBOSPF_PACKET_LS_UPDATE;
+    pkt.body.ls_update.lsa_count = 1;
+    pkt.body.ls_update.lsas = NULL;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_write(&pkt, out, sizeof(out),
+                                            &written));
+}
+
+static void test_parse_v2_ls_ack_derives_as_external_scope(void)
+{
+    libospf_packet_t pkt;
+    uint8_t ack[LIBOSPF_OSPFV2_HEADER_LEN + TEST_OSPF_V2_LSA_HEADER_LEN];
+    size_t consumed = 0;
+
+    build_ls_ack_packet(ack, sizeof(ack), LIBOSPF_LSA_AS_EXTERNAL);
+
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, ack,
+                                            sizeof(ack), &consumed));
+    TEST_ASSERT_EQ_SIZE(sizeof(ack), consumed);
+    TEST_ASSERT_EQ_SIZE(1, pkt.body.ls_ack.lsa_count);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_AS_EXTERNAL,
+                       pkt.body.ls_ack.headers[0].type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_SCOPE_AS, pkt.body.ls_ack.headers[0].scope);
+    libospf_packet_destroy(&pkt);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -382,6 +433,10 @@ int main(void)
          test_v2_ls_update_parse_failure_clears_lsa_array_state},
         {"parse v2 LSUpdate derives AS external scope",
          test_parse_v2_ls_update_derives_as_external_scope},
+        {"parse v2 LSAck derives AS external scope",
+         test_parse_v2_ls_ack_derives_as_external_scope},
+        {"write v2 LSUpdate rejects null structured LSA array",
+         test_write_v2_ls_update_rejects_null_structured_lsa_array},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

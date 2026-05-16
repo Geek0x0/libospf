@@ -631,10 +631,6 @@ libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
     if (pkt == NULL || buf == NULL || written == NULL)
         return LIBOSPF_ERR_INVALID;
 
-    err = v3_packet_len(pkt, &packet_len);
-    if (err != LIBOSPF_OK)
-        return err;
-
     if (pkt->type == LIBOSPF_PACKET_HELLO) {
         if (pkt->body.hello.neighbor_count != 0 &&
             pkt->body.hello.neighbors == NULL)
@@ -667,6 +663,10 @@ libospf_err_t ospf_packet_write_v3(const libospf_packet_t *pkt, uint8_t *buf,
     } else if (pkt->raw_body_len != 0 && pkt->raw_body == NULL) {
         return LIBOSPF_ERR_INVALID;
     }
+
+    err = v3_packet_len(pkt, &packet_len);
+    if (err != LIBOSPF_OK)
+        return err;
 
     if (buf_len < packet_len)
         return LIBOSPF_ERR_BUFFER;

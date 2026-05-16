@@ -210,6 +210,8 @@ static uint8_t v2_lsa_type_to_raw(const libospf_lsa_t *lsa)
     return (uint8_t)lsa->type;
 }
 
+static libospf_lsa_scope_t v2_lsa_scope_from_raw(uint8_t raw_type);
+
 static void parse_v2_lsa_header(libospf_lsa_t *lsa, const uint8_t *buf)
 {
     libospf_lsa_init(lsa);
@@ -218,7 +220,7 @@ static void parse_v2_lsa_header(libospf_lsa_t *lsa, const uint8_t *buf)
     lsa->options = buf[2];
     lsa->raw_type = buf[3];
     lsa->type = v2_lsa_type_from_raw(buf[3]);
-    lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa->scope = v2_lsa_scope_from_raw(buf[3]);
     lsa->id = ospf_get_u32(buf + 4);
     lsa->adv_router = ospf_get_u32(buf + 8);
     lsa->sequence = ospf_get_u32(buf + 12);
@@ -647,10 +649,6 @@ libospf_err_t ospf_packet_write_v2(const libospf_packet_t *pkt, uint8_t *buf,
     if (pkt == NULL || buf == NULL || written == NULL)
         return LIBOSPF_ERR_INVALID;
 
-    err = v2_packet_len(pkt, &packet_len);
-    if (err != LIBOSPF_OK)
-        return err;
-
     if (pkt->type == LIBOSPF_PACKET_HELLO) {
         if (pkt->body.hello.neighbor_count != 0 &&
             pkt->body.hello.neighbors == NULL)
@@ -683,6 +681,10 @@ libospf_err_t ospf_packet_write_v2(const libospf_packet_t *pkt, uint8_t *buf,
     } else if (pkt->raw_body_len != 0 && pkt->raw_body == NULL) {
         return LIBOSPF_ERR_INVALID;
     }
+
+    err = v2_packet_len(pkt, &packet_len);
+    if (err != LIBOSPF_OK)
+        return err;
 
     if (buf_len < packet_len)
         return LIBOSPF_ERR_BUFFER;

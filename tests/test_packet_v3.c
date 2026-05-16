@@ -122,6 +122,7 @@ static void test_write_v3_hello_neighbor_after_20_byte_body(void)
                        libospf_packet_parse(&parsed, LIBOSPF_VERSION_3, out,
                                             written, &consumed));
     TEST_ASSERT_EQ_SIZE(written, consumed);
+    TEST_ASSERT_EQ_INT(0, parsed.body.hello.backup_designated_router);
     TEST_ASSERT_EQ_INT(1, parsed.body.hello.neighbor_count);
     TEST_ASSERT_EQ_INT(0x01020304, parsed.body.hello.neighbors[0]);
     libospf_packet_destroy(&parsed);

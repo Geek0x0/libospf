@@ -95,7 +95,6 @@ static libospf_err_t parse_v3_hello(libospf_packet_t *pkt, const uint8_t *buf,
     libospf_hello_body_t *hello;
     const uint8_t *body;
     size_t body_len;
-    size_t fixed_len;
 
     if (declared_len < OSPF_V3_HELLO_MIN_LEN)
         return LIBOSPF_ERR_BAD_LEN;
@@ -110,11 +109,10 @@ static libospf_err_t parse_v3_hello(libospf_packet_t *pkt, const uint8_t *buf,
     hello->hello_interval = ospf_get_u16(body + 12);
     hello->dead_interval = ospf_get_u16(body + 14);
     hello->designated_router = ospf_get_u32(body + 16);
-    hello->backup_designated_router =
-        body_len >= 24u ? ospf_get_u32(body + 20) : 0;
+    hello->backup_designated_router = 0;
 
-    fixed_len = body_len >= 28u ? 24u : OSPF_V3_HELLO_BODY_LEN;
-    return parse_v3_neighbors(hello, body + fixed_len, body_len - fixed_len);
+    return parse_v3_neighbors(hello, body + OSPF_V3_HELLO_BODY_LEN,
+                              body_len - OSPF_V3_HELLO_BODY_LEN);
 }
 
 libospf_err_t ospf_packet_parse_v3(libospf_packet_t *pkt, const uint8_t *buf,

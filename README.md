@@ -8,7 +8,13 @@ make
 make test
 make examples
 make verify
+make release-check
 ```
+
+See [docs/verification.md](docs/verification.md) for the verification matrix,
+thread-safe checks, sanitizer checks, and optional FRR integration details. See
+[docs/api-lifecycle.md](docs/api-lifecycle.md) for API ownership, borrowed
+pointer, and thread-safety rules.
 
 Examples build into `build/threadsafe-$(THREADSAFE)/examples/`. Run them
 directly after `make examples`, or use `make verify` to build them with the

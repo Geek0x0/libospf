@@ -42,7 +42,12 @@ INTEGRATION_SCRIPTS := $(wildcard tests/integration/*.sh)
 CPPFLAGS := -Iinclude -Isrc
 TEST_CPPFLAGS = $(CPPFLAGS) -DLIBOSPF_ENABLE_TEST_API
 CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror -fPIC -fvisibility=hidden -MMD -MP
+CFLAGS_EXTRA ?=
 LDFLAGS_SHARED := -shared
+LDFLAGS_EXTRA ?=
+SANITIZER_CFLAGS ?= -fsanitize=address,undefined -fno-omit-frame-pointer
+SANITIZER_LDFLAGS ?= -fsanitize=address,undefined
+TEST_ONLY_SYMBOLS := libospf_engine_test_neighbor_advance ospf_neighbor_test_advance
 
 ifeq ($(THREADSAFE),1)
 CPPFLAGS += -DOSPF_THREADSAFE
@@ -50,21 +55,21 @@ CFLAGS += -pthread
 LDFLAGS_SHARED += -pthread
 endif
 
-.PHONY: all test headers examples integration symbol-check verify release-check install clean FORCE
+.PHONY: all test headers examples integration symbol-check sanitizer-check verify release-check install clean FORCE
 
 all: $(STATIC_LIB) $(SHARED_LIB) $(ALIAS_STATIC_LIB) $(ALIAS_SHARED_LIB)
 
 $(OBJ_DIR)/%.o: src/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -c $< -o $@
 
 $(TEST_OBJ_DIR)/%.o: src/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(TEST_CPPFLAGS) $(CFLAGS) -c $< -o $@
+	$(CC) $(TEST_CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -c $< -o $@
 
 $(BUILD_DIR)/examples/%.o: examples/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -c $< -o $@
 
 $(STATIC_LIB): $(OBJ)
 	$(AR) rcs $@ $^
@@ -73,7 +78,7 @@ $(TEST_STATIC_LIB): $(TEST_OBJ)
 	$(AR) rcs $@ $^
 
 $(SHARED_LIB): $(OBJ)
-	$(CC) $(LDFLAGS_SHARED) -o $@ $^
+	$(CC) $(LDFLAGS_SHARED) $(LDFLAGS_EXTRA) -o $@ $^
 
 $(ALIAS_STATIC_LIB): $(STATIC_LIB) FORCE
 	@mkdir -p $(BUILD_ROOT)
@@ -85,31 +90,31 @@ $(ALIAS_SHARED_LIB): $(SHARED_LIB) FORCE
 
 $(TEST_DIR)/%: tests/%.c $(TEST_SUPPORT) $(TEST_HDR) $(TEST_STATIC_LIB)
 	@mkdir -p $(dir $@)
-	$(CC) $(TEST_CPPFLAGS) $(CFLAGS) $< $(TEST_SUPPORT) $(TEST_STATIC_LIB) -o $@
+	$(CC) $(TEST_CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) $< $(TEST_SUPPORT) $(TEST_STATIC_LIB) $(LDFLAGS_EXTRA) -o $@
 
 $(BUILD_DIR)/examples/%: $(BUILD_DIR)/examples/%.o $(STATIC_LIB)
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(STATIC_LIB) $(LDFLAGS_EXTRA) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) $< $(STATIC_LIB) $(LDFLAGS_EXTRA) -o $@
 
 test: $(TEST_BIN)
 	@for test in $(TEST_BIN); do $$test || exit 1; done
 
 headers:
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/types.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/alloc.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/log.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/packet.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/lsa.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/auth.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/event.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/lsdb.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/spf.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/engine.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/out_handler.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/io_adapter.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/timer_adapter.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only include/libospf/libospf.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only src/internal.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/types.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/alloc.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/log.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/packet.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/lsa.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/auth.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/event.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/lsdb.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/spf.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/engine.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/out_handler.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/io_adapter.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/timer_adapter.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/libospf.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only src/internal.h
 
 examples: $(EXAMPLE_BINS)
 
@@ -127,14 +132,29 @@ integration:
 		fi; \
 	done
 
-symbol-check: $(STATIC_LIB) $(SHARED_LIB)
-	@nm -g --defined-only $(STATIC_LIB) | awk '$$3 ~ /^(libospf_engine_test_neighbor_advance|ospf_neighbor_test_advance)$$/ { print "test-only symbol in static library: " $$3; bad=1 } END { exit bad }'
-	@nm -D --defined-only $(SHARED_LIB) | awk '$$2 ~ /^[TDB]$$/ && $$3 !~ /^libospf_/ { print "unexpected exported symbol: " $$3; bad=1 } END { exit bad }'
-	@nm -D --defined-only $(SHARED_LIB) | awk '$$3 == "libospf_strerror" { found=1 } END { exit found ? 0 : 1 }'
+symbol-check: $(STATIC_LIB) $(TEST_STATIC_LIB) $(SHARED_LIB)
+	@readelf -Ws $(STATIC_LIB) | awk -v tests="$(TEST_ONLY_SYMBOLS)" 'BEGIN { split(tests, allowed); for (i in allowed) test_only[allowed[i]]=1 } $$4 ~ /^(FUNC|OBJECT|NOTYPE)$$/ && $$5 ~ /^(GLOBAL|WEAK)$$/ && $$6 == "DEFAULT" && $$7 != "UND" && $$7 != "ABS" { if ($$8 !~ /^libospf_/) { print "unexpected public static symbol: " $$8; bad=1 } if ($$8 in test_only) { print "test-only symbol in static library: " $$8; bad=1 } } END { exit bad }'
+	@readelf -Ws $(TEST_STATIC_LIB) | awk -v tests="$(TEST_ONLY_SYMBOLS)" 'BEGIN { split(tests, allowed); for (i in allowed) test_only[allowed[i]]=1 } $$4 ~ /^(FUNC|OBJECT|NOTYPE)$$/ && $$5 ~ /^(GLOBAL|WEAK)$$/ && $$6 == "DEFAULT" && $$7 != "UND" && $$7 != "ABS" && $$8 !~ /^libospf_/ && !($$8 in test_only) { print "unexpected public test static symbol: " $$8; bad=1 } END { exit bad }'
+	@readelf -Ws $(SHARED_LIB) | awk '$$4 ~ /^(FUNC|OBJECT|NOTYPE)$$/ && $$5 ~ /^(GLOBAL|WEAK)$$/ && $$6 == "DEFAULT" && $$7 != "UND" && $$7 != "ABS" && $$8 !~ /^libospf_/ { print "unexpected exported shared symbol: " $$8; bad=1 } END { exit bad }'
+	@readelf -Ws $(SHARED_LIB) | awk '$$4 ~ /^(FUNC|OBJECT|NOTYPE)$$/ && $$5 ~ /^(GLOBAL|WEAK)$$/ && $$6 == "DEFAULT" && $$7 != "UND" && $$8 == "libospf_strerror" { found=1 } END { exit found ? 0 : 1 }'
+
+sanitizer-check:
+	@tmp=$$(mktemp $${TMPDIR:-/tmp}/libospf-sanitize.XXXXXX); \
+	if printf 'int main(void){return 0;}\n' | $(CC) $(SANITIZER_CFLAGS) -x c - $(SANITIZER_LDFLAGS) -o "$$tmp" >/dev/null 2>&1; then \
+		rm -f "$$tmp"; \
+		$(MAKE) BUILD_ROOT=build/sanitize CFLAGS_EXTRA="$(SANITIZER_CFLAGS)" LDFLAGS_EXTRA="$(SANITIZER_LDFLAGS)" clean test examples symbol-check; \
+	else \
+		rm -f "$$tmp"; \
+		echo "sanitizer-check: compiler does not support $(SANITIZER_CFLAGS); skipping"; \
+	fi
 
 verify: headers test symbol-check examples
 
-release-check: verify
+release-check:
+	$(MAKE) clean
+	$(MAKE) verify
+	$(MAKE) THREADSAFE=1 verify
+	$(MAKE) sanitizer-check
 
 install: all
 	$(INSTALL) -d $(DESTDIR)$(INCLUDEDIR)/libospf $(DESTDIR)$(LIBDIR)

@@ -53,8 +53,9 @@ static size_t lsa_min_len(libospf_lsa_type_t type)
 {
     switch (type) {
     case LIBOSPF_LSA_ROUTER:
-    case LIBOSPF_LSA_NETWORK:
         return OSPF_V2_LSA_HEADER_LEN + 4u;
+    case LIBOSPF_LSA_NETWORK:
+        return OSPF_V2_LSA_HEADER_LEN + 8u;
     case LIBOSPF_LSA_SUMMARY:
     case LIBOSPF_LSA_ASBR_SUMMARY:
         return OSPF_V2_LSA_HEADER_LEN + 8u;
@@ -152,6 +153,7 @@ libospf_err_t ospf_lsa_parse_v2(libospf_lsa_t *lsa,
                                 size_t *consumed)
 {
     uint16_t declared_len;
+    libospf_lsa_t parsed;
     libospf_err_t err;
 
     if (lsa == NULL || buf == NULL || consumed == NULL)
@@ -164,24 +166,26 @@ libospf_err_t ospf_lsa_parse_v2(libospf_lsa_t *lsa,
     if (declared_len < OSPF_V2_LSA_HEADER_LEN || declared_len > len)
         return LIBOSPF_ERR_BAD_LEN;
 
-    lsa->version = LIBOSPF_VERSION_2;
-    lsa->age = ospf_get_u16(buf);
-    lsa->options = buf[2];
-    lsa->raw_type = buf[3];
-    lsa->type = lsa_type_from_raw(lsa->raw_type);
-    lsa->scope = scope_hint;
-    lsa->id = ospf_get_u32(buf + 4);
-    lsa->adv_router = ospf_get_u32(buf + 8);
-    lsa->sequence = ospf_get_u32(buf + 12);
-    lsa->checksum = ospf_get_u16(buf + 16);
-    lsa->length = declared_len;
+    libospf_lsa_init(&parsed);
+    parsed.version = LIBOSPF_VERSION_2;
+    parsed.age = ospf_get_u16(buf);
+    parsed.options = buf[2];
+    parsed.raw_type = buf[3];
+    parsed.type = lsa_type_from_raw(parsed.raw_type);
+    parsed.scope = scope_hint;
+    parsed.id = ospf_get_u32(buf + 4);
+    parsed.adv_router = ospf_get_u32(buf + 8);
+    parsed.sequence = ospf_get_u32(buf + 12);
+    parsed.checksum = ospf_get_u16(buf + 16);
+    parsed.length = declared_len;
 
-    err = ospf_memdup(&lsa->body, &lsa->body_len,
+    err = ospf_memdup(&parsed.body, &parsed.body_len,
                       buf + OSPF_V2_LSA_HEADER_LEN,
                       (size_t)declared_len - OSPF_V2_LSA_HEADER_LEN);
     if (err != LIBOSPF_OK)
         return err;
 
+    *lsa = parsed;
     *consumed = declared_len;
     return LIBOSPF_OK;
 }
@@ -257,7 +261,25 @@ libospf_err_t ospf_lsa_checksum_v2(const libospf_lsa_t *lsa,
     if (err != LIBOSPF_OK)
         return err;
 
-    *checksum = ospf_fletcher16(buf, len, OSPF_V2_LSA_CHECKSUM_OFFSET);
+    {
+        uint16_t fletcher;
+        uint16_t c0;
+        uint16_t c1;
+        uint32_t x;
+        uint32_t y;
+
+        fletcher = ospf_fletcher16(buf, len, OSPF_V2_LSA_CHECKSUM_OFFSET);
+        c0 = (uint16_t)(fletcher & 0xffU);
+        c1 = (uint16_t)(fletcher >> 8);
+
+        x = (((len - OSPF_V2_LSA_CHECKSUM_OFFSET - 1u) * c0) + 255U - c1) %
+            255U;
+        y = 510U - c0 - x;
+        if (y > 255U)
+            y -= 255U;
+
+        *checksum = (uint16_t)((x << 8) | y);
+    }
     libospf_free(buf);
     return LIBOSPF_OK;
 }

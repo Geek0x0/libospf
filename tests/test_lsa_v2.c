@@ -1,12 +1,44 @@
+#include <libospf/alloc.h>
 #include <libospf/lsa.h>
 
 #include "test_main.h"
+
+#include <stdlib.h>
 
 static const uint8_t router_lsa_v2[24] = {
     0x00, 0x01, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01,
     0x02, 0x02, 0x02, 0x02, 0x80, 0x00, 0x00, 0x01,
     0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00
 };
+
+static void *always_fail_malloc(void *ctx, size_t size)
+{
+    (void)ctx;
+    (void)size;
+    return NULL;
+}
+
+static void *always_fail_calloc(void *ctx, size_t nmemb, size_t size)
+{
+    (void)ctx;
+    (void)nmemb;
+    (void)size;
+    return NULL;
+}
+
+static void *always_fail_realloc(void *ctx, void *ptr, size_t size)
+{
+    (void)ctx;
+    (void)ptr;
+    (void)size;
+    return NULL;
+}
+
+static void test_free(void *ctx, void *ptr)
+{
+    (void)ctx;
+    free(ptr);
+}
 
 static void test_parse_router_lsa_v2(void)
 {
@@ -33,6 +65,90 @@ static void test_parse_router_lsa_v2(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_lsa_validate(&lsa,
                                             LIBOSPF_LSA_VALIDATE_LENGTH));
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_validate_rejects_network_lsa_without_attached_router(void)
+{
+    uint8_t network_lsa[sizeof(router_lsa_v2)];
+    libospf_lsa_t lsa;
+    size_t consumed = 0;
+
+    memcpy(network_lsa, router_lsa_v2, sizeof(network_lsa));
+    network_lsa[3] = LIBOSPF_LSA_NETWORK;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA,
+                                         network_lsa, sizeof(network_lsa),
+                                         &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH));
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_router_lsa_v2_known_good_checksum(void)
+{
+    uint8_t checked_lsa[sizeof(router_lsa_v2)];
+    libospf_lsa_t lsa;
+    uint16_t checksum = 0;
+    size_t consumed = 0;
+
+    memcpy(checked_lsa, router_lsa_v2, sizeof(checked_lsa));
+    checked_lsa[16] = 0x15;
+    checked_lsa[17] = 0x42;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA,
+                                         checked_lsa, sizeof(checked_lsa),
+                                         &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_CHECKSUM));
+    libospf_lsa_destroy(&lsa);
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA,
+                                         router_lsa_v2,
+                                         sizeof(router_lsa_v2), &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsa_checksum(&lsa, &checksum));
+    TEST_ASSERT_EQ_INT(0x1542, checksum);
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_parse_allocation_failure_leaves_lsa_empty(void)
+{
+    libospf_allocator_t allocator;
+    libospf_lsa_t lsa;
+    size_t consumed = 123;
+
+    allocator.malloc_fn = always_fail_malloc;
+    allocator.calloc_fn = always_fail_calloc;
+    allocator.realloc_fn = always_fail_realloc;
+    allocator.free_fn = test_free;
+    allocator.ctx = NULL;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA,
+                                         router_lsa_v2,
+                                         sizeof(router_lsa_v2), &consumed));
+    libospf_allocator_reset();
+
+    TEST_ASSERT_EQ_SIZE(0, consumed);
+    TEST_ASSERT_EQ_INT(0, lsa.version);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_UNKNOWN, lsa.type);
+    TEST_ASSERT_EQ_INT(0, lsa.length);
+    TEST_ASSERT_EQ_SIZE(0, lsa.body_len);
+    TEST_ASSERT(lsa.body == NULL);
     libospf_lsa_destroy(&lsa);
 }
 
@@ -137,6 +253,12 @@ int main(void)
 {
     const test_case_t tests[] = {
         {"parse router lsa v2", test_parse_router_lsa_v2},
+        {"validate rejects network lsa without attached router",
+         test_validate_rejects_network_lsa_without_attached_router},
+        {"router lsa v2 known good checksum",
+         test_router_lsa_v2_known_good_checksum},
+        {"parse allocation failure leaves lsa empty",
+         test_parse_allocation_failure_leaves_lsa_empty},
         {"write router lsa v2 roundtrip", test_write_router_lsa_v2_roundtrip},
         {"parse rejects short lsa header", test_parse_rejects_short_header},
         {"parse rejects oversized declared length",

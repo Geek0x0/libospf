@@ -6,5 +6,6 @@
 #include <libospf/log.h>
 #include <libospf/packet.h>
 #include <libospf/lsa.h>
+#include <libospf/auth.h>
 
 #endif

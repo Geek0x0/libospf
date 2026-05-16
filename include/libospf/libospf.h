@@ -7,5 +7,6 @@
 #include <libospf/packet.h>
 #include <libospf/lsa.h>
 #include <libospf/auth.h>
+#include <libospf/event.h>
 
 #endif

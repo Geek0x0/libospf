@@ -91,6 +91,15 @@ int ospf_checksum_valid(const uint8_t *buf, size_t len,
 uint16_t ospf_fletcher16(const uint8_t *buf, size_t len,
                          size_t checksum_offset);
 
+typedef void (*ospf_queue_free_fn)(void *item);
+typedef struct ospf_queue ospf_queue_t;
+
+ospf_queue_t *ospf_queue_new(ospf_queue_free_fn free_fn);
+void ospf_queue_free(ospf_queue_t *queue);
+libospf_err_t ospf_queue_push(ospf_queue_t *queue, void *item);
+void *ospf_queue_pop(ospf_queue_t *queue);
+size_t ospf_queue_count(const ospf_queue_t *queue);
+
 static inline libospf_err_t ospf_memdup(uint8_t **dst, size_t *dst_len,
                                         const uint8_t *src, size_t len)
 {

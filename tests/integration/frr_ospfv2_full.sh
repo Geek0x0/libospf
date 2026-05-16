@@ -13,7 +13,7 @@ libospf_int_require_cmd "$NAME" vtysh
 
 TMPDIR_INT=$(libospf_int_tmpdir)
 NS=libospf-ospfv2-$$
-trap 'libospf_int_cleanup_ns "$NS"; rm -rf "$TMPDIR_INT"' EXIT INT TERM
+trap 'libospf_int_cleanup_host_links veth-frr veth-lib; libospf_int_cleanup_ns "$NS"; rm -rf "$TMPDIR_INT"' EXIT INT TERM
 
 ip netns add "$NS"
 ip link add veth-frr type veth peer name veth-lib

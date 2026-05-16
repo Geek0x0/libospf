@@ -26,6 +26,12 @@ libospf_int_tmpdir() {
     mktemp -d "${TMPDIR:-/tmp}/libospf-int.XXXXXX"
 }
 
+libospf_int_cleanup_host_links() {
+    for ifname in "$@"; do
+        ip link show dev "$ifname" >/dev/null 2>&1 && ip link del "$ifname" 2>/dev/null || true
+    done
+}
+
 libospf_int_cleanup_ns() {
     ns="$1"
     ip netns pids "$ns" 2>/dev/null | xargs -r kill 2>/dev/null || true

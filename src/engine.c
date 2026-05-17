@@ -963,9 +963,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
             if (rc != LIBOSPF_OK)
                 return rc;
         }
-    } else if (accepted_new && is_master && was_exstart &&
-               iface->config.version == LIBOSPF_VERSION_2 &&
-               iface->config.type == LIBOSPF_IF_POINT_TO_POINT) {
+    } else if (accepted_new && is_master && was_exstart) {
         rc = ospf_neighbor_next_master_db_desc(
             impl, iface->id, pkt->header.router_id, &master_sequence);
         if (rc != LIBOSPF_OK)

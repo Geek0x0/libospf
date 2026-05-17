@@ -1603,6 +1603,8 @@ static void test_ospfv2_db_desc_initial_master_waits_for_exchange_done(void)
     size_t db_desc_len = 0;
     libospf_event_t event;
     libospf_outgoing_t out;
+    libospf_packet_t response;
+    size_t consumed = 0;
     int saw_exchange = 0;
     int saw_full = 0;
     int saw_accepted = 0;
@@ -1656,8 +1658,17 @@ static void test_ospfv2_db_desc_initial_master_waits_for_exchange_done(void)
     TEST_ASSERT(saw_exchange);
     TEST_ASSERT(!saw_full);
     TEST_ASSERT(saw_accepted);
-    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&response);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&response, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, response.type);
+    TEST_ASSERT_EQ_INT(0, response.body.db_desc.flags);
+    TEST_ASSERT_EQ_INT(0x12345679u, response.body.db_desc.sequence);
+    libospf_packet_destroy(&response);
+    libospf_outgoing_destroy(&out);
 
     libospf_engine_destroy(&engine);
 }

@@ -222,6 +222,7 @@ libospf_err_t ospf_neighbor_on_lsa_ack(ospf_engine_impl_t *impl,
                                        const libospf_lsa_t *header);
 libospf_err_t ospf_origin_build_v2_router_lsa(uint32_t router_id,
                                               uint32_t peer_router_id,
+                                              uint32_t link_data,
                                               uint32_t stub_network,
                                               uint32_t stub_mask,
                                               uint16_t cost,

@@ -180,6 +180,7 @@ static int find_v2_p2p_full_adjacency(const ospf_engine_impl_t *impl,
 
 libospf_err_t ospf_origin_build_v2_router_lsa(uint32_t router_id,
                                               uint32_t peer_router_id,
+                                              uint32_t link_data,
                                               uint32_t stub_network,
                                               uint32_t stub_mask,
                                               uint16_t cost,
@@ -198,7 +199,7 @@ libospf_err_t ospf_origin_build_v2_router_lsa(uint32_t router_id,
     ospf_put_u16(body, 0);
     ospf_put_u16(body + 2, 2);
     ospf_put_u32(body + 4, peer_router_id);
-    ospf_put_u32(body + 8, 0);
+    ospf_put_u32(body + 8, link_data);
     body[12] = 1;
     body[13] = 0;
     ospf_put_u16(body + 14, cost);
@@ -250,7 +251,8 @@ libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl)
     stub_network =
         origin_iface->config.ipv4_addr & origin_iface->config.ipv4_mask;
     rc = ospf_origin_build_v2_router_lsa(
-        impl->config.router_id, origin_neighbor->router_id, stub_network,
+        impl->config.router_id, origin_neighbor->router_id,
+        origin_iface->config.ipv4_addr, stub_network,
         origin_iface->config.ipv4_mask, OSPF_V2_P2P_DEFAULT_COST, &lsa);
     if (rc != LIBOSPF_OK)
         return rc;
@@ -260,7 +262,7 @@ libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl)
     event_type = existing == NULL ? LIBOSPF_EVENT_LSA_INSTALLED
                                   : LIBOSPF_EVENT_LSA_REPLACED;
     if (existing != NULL && existing->sequence >= lsa.sequence &&
-        existing->sequence < 0x7fffffffu) {
+        existing->sequence != 0x7fffffffu) {
         lsa.sequence = existing->sequence + 1u;
         lsa.checksum = 0;
         rc = libospf_lsa_checksum(&lsa, &lsa.checksum);

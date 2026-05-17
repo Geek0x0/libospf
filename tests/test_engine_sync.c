@@ -1929,6 +1929,20 @@ static void test_ospfv2_db_desc_missing_lsa_header_queues_ls_request(void)
                        libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
                                             out.data, out.len, &consumed));
     TEST_ASSERT_EQ_SIZE(out.len, consumed);
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, packet.type);
+    TEST_ASSERT_EQ_INT(0, packet.body.db_desc.flags & 0x05u);
+    TEST_ASSERT_EQ_INT(0x12345679u, packet.body.db_desc.sequence);
+    libospf_packet_destroy(&packet);
+    libospf_outgoing_destroy(&out);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&packet);
+    consumed = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_SIZE(out.len, consumed);
     TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_LS_REQ, packet.type);
     TEST_ASSERT_EQ_SIZE(1, packet.body.ls_req.request_count);
     TEST_ASSERT_EQ_INT(LIBOSPF_LSA_ROUTER, packet.body.ls_req.requests[0].type);
@@ -2127,10 +2141,17 @@ static void test_ospfv2_db_desc_duplicate_non_empty_does_not_repeat_ls_request(
     drain_events(&engine);
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&packet);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, packet.type);
+    libospf_packet_destroy(&packet);
     libospf_outgoing_destroy(&out);
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_pop_outgoing(&engine, &out));
     libospf_packet_init(&packet);
+    consumed = 0;
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
                                             out.data, out.len, &consumed));
@@ -2251,6 +2272,17 @@ static void test_ospfv2_db_desc_newer_lsa_header_queues_ls_request(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
                                             out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, packet.type);
+    libospf_packet_destroy(&packet);
+    libospf_outgoing_destroy(&out);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&packet);
+    consumed = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
     TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_LS_REQ, packet.type);
     TEST_ASSERT_EQ_SIZE(1, packet.body.ls_req.request_count);
     TEST_ASSERT_EQ_INT(new_lsa.id, packet.body.ls_req.requests[0].id);
@@ -2357,6 +2389,17 @@ test_ospfv2_db_desc_signed_newer_lsa_header_queues_ls_request(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_pop_outgoing(&engine, &out));
     libospf_packet_init(&packet);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, packet.type);
+    libospf_packet_destroy(&packet);
+    libospf_outgoing_destroy(&out);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&packet);
+    consumed = 0;
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
                                             out.data, out.len, &consumed));
@@ -2738,6 +2781,17 @@ static void test_ospfv2_loading_waits_for_all_requested_lsas(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_pop_outgoing(&engine, &out));
     libospf_packet_init(&request);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&request, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, request.type);
+    libospf_packet_destroy(&request);
+    libospf_outgoing_destroy(&out);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&request);
+    consumed = 0;
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_packet_parse(&request, LIBOSPF_VERSION_2,
                                             out.data, out.len, &consumed));

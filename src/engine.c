@@ -939,11 +939,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
     if (rc != LIBOSPF_OK)
         return rc;
 
-    queue_slave_ack =
-        !is_master &&
-        (pkt->raw_body_len == 0 ||
-         (iface->config.version == LIBOSPF_VERSION_2 &&
-          iface->config.type == LIBOSPF_IF_POINT_TO_POINT));
+    queue_slave_ack = !is_master;
     if (queue_slave_ack) {
         rc = queue_db_desc_response(impl, iface, meta, pkt);
         if (rc != LIBOSPF_OK)

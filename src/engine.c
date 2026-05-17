@@ -639,10 +639,11 @@ static libospf_err_t handle_ls_request(ospf_engine_impl_t *impl,
     return queue_ls_update_response(impl, iface, meta, pkt);
 }
 
-static libospf_err_t queue_db_desc_response(ospf_engine_impl_t *impl,
-                                            const ospf_interface_t *iface,
-                                            const libospf_rx_meta_t *meta,
-                                            const libospf_packet_t *request)
+static libospf_err_t queue_db_desc_packet(ospf_engine_impl_t *impl,
+                                          const ospf_interface_t *iface,
+                                          const libospf_rx_meta_t *meta,
+                                          const libospf_packet_t *request,
+                                          uint8_t flags, uint32_t sequence)
 {
     libospf_packet_t response;
     libospf_packet_io_context_t ctx;
@@ -661,8 +662,8 @@ static libospf_err_t queue_db_desc_response(ospf_engine_impl_t *impl,
     response.header.instance_id = request->header.instance_id;
     response.body.db_desc.interface_mtu = iface->config.mtu;
     response.body.db_desc.options = request->body.db_desc.options;
-    response.body.db_desc.flags = 0;
-    response.body.db_desc.sequence = request->body.db_desc.sequence;
+    response.body.db_desc.flags = flags;
+    response.body.db_desc.sequence = sequence;
 
     out.if_id = iface->id;
     out.dst = meta->src;
@@ -694,6 +695,15 @@ static libospf_err_t queue_db_desc_response(ospf_engine_impl_t *impl,
     if (rc != LIBOSPF_OK)
         libospf_outgoing_destroy(&out);
     return rc;
+}
+
+static libospf_err_t queue_db_desc_response(ospf_engine_impl_t *impl,
+                                            const ospf_interface_t *iface,
+                                            const libospf_rx_meta_t *meta,
+                                            const libospf_packet_t *request)
+{
+    return queue_db_desc_packet(impl, iface, meta, request, 0,
+                                request->body.db_desc.sequence);
 }
 
 static libospf_err_t queue_initial_db_desc(ospf_engine_impl_t *impl,
@@ -899,6 +909,8 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
     int has_requests = 0;
     int is_master = 0;
     int was_exstart = 0;
+    int queue_slave_ack = 0;
+    uint32_t master_sequence = 0;
 
     if (iface->config.mtu != 0 &&
         pkt->body.db_desc.interface_mtu > iface->config.mtu) {
@@ -923,15 +935,33 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
     if (rc != LIBOSPF_OK)
         return rc;
 
-    if (pkt->raw_body_len == 0) {
-        rc = is_master ? LIBOSPF_OK
-                       : queue_db_desc_response(impl, iface, meta, pkt);
-    } else {
+    queue_slave_ack =
+        !is_master &&
+        (pkt->raw_body_len == 0 ||
+         (iface->config.version == LIBOSPF_VERSION_2 &&
+          iface->config.type == LIBOSPF_IF_POINT_TO_POINT));
+    if (queue_slave_ack) {
+        rc = queue_db_desc_response(impl, iface, meta, pkt);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    if (pkt->raw_body_len != 0) {
         rc = queue_ls_request_for_missing_headers(impl, iface, meta, pkt,
                                                   &has_requests);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    } else if (is_master && was_exstart &&
+               iface->config.version == LIBOSPF_VERSION_2 &&
+               iface->config.type == LIBOSPF_IF_POINT_TO_POINT) {
+        rc = ospf_neighbor_next_master_db_desc(
+            impl, iface->id, pkt->header.router_id, &master_sequence);
+        if (rc != LIBOSPF_OK)
+            return rc;
+        rc = queue_db_desc_packet(impl, iface, meta, pkt, 0, master_sequence);
+        if (rc != LIBOSPF_OK)
+            return rc;
     }
-    if (rc != LIBOSPF_OK)
-        return rc;
 
     if ((pkt->body.db_desc.flags & 0x02u) == 0 &&
         (!is_master || !was_exstart)) {

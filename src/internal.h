@@ -238,6 +238,10 @@ libospf_err_t ospf_neighbor_dd_master(const ospf_engine_impl_t *impl,
                                       libospf_if_id_t if_id,
                                       uint32_t router_id,
                                       int *is_master);
+libospf_err_t ospf_neighbor_next_master_db_desc(ospf_engine_impl_t *impl,
+                                                libospf_if_id_t if_id,
+                                                uint32_t router_id,
+                                                uint32_t *sequence);
 libospf_err_t ospf_neighbor_on_exchange_done(ospf_engine_impl_t *impl,
                                              libospf_if_id_t if_id,
                                              uint32_t router_id,

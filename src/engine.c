@@ -1106,6 +1106,7 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
 {
     size_t i;
     libospf_err_t rc;
+    int ack_direct;
 
     if (!neighbor_allows_database_exchange(impl, iface->id,
                                            pkt->header.router_id)) {
@@ -1128,43 +1129,49 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
         }
     }
 
+    ack_direct = pkt->body.ls_update.lsa_count == 0;
     for (i = 0; i < pkt->body.ls_update.lsa_count; i++) {
         const libospf_lsa_t *lsa = &pkt->body.ls_update.lsas[i];
         const libospf_lsa_t *existing;
-        libospf_event_type_t event_type;
+        ospf_flood_decision_t decision;
         int neighbor_was_loading;
 
+        existing = NULL;
         if (lsa->adv_router == impl->config.router_id) {
-            rc = enqueue_lsa_event(impl, LIBOSPF_EVENT_LSA_IGNORED,
-                                   iface->id, lsa);
+            rc = ospf_flood_decide_self_originated(impl->config.router_id, lsa,
+                                                   &decision);
+        } else {
+            existing = libospf_lsdb_lookup(&impl->lsdb, lsa->scope, lsa->type,
+                                           lsa->id, lsa->adv_router);
+            rc = ospf_flood_decide_received_lsa(existing, lsa, &decision);
+        }
+        if (rc != LIBOSPF_OK)
+            return rc;
+        if (decision.ack_direct)
+            ack_direct = 1;
+
+        if (!decision.install) {
+            rc = enqueue_lsa_event(impl, decision.event_type, iface->id, lsa);
             if (rc != LIBOSPF_OK)
                 return rc;
             continue;
         }
 
-        existing = libospf_lsdb_lookup(&impl->lsdb, lsa->scope, lsa->type,
-                                       lsa->id, lsa->adv_router);
-        if (!ospf_lsa_newer_than_existing(lsa, existing)) {
-            rc = enqueue_lsa_event(impl, LIBOSPF_EVENT_LSA_IGNORED,
-                                   iface->id, lsa);
+        if (decision.install) {
+            rc = libospf_lsdb_install(&impl->lsdb, lsa);
             if (rc != LIBOSPF_OK)
                 return rc;
-            continue;
+
+            rc = enqueue_lsa_event(impl, decision.event_type, iface->id, lsa);
+            if (rc != LIBOSPF_OK)
+                return rc;
         }
 
-        event_type = existing == NULL ? LIBOSPF_EVENT_LSA_INSTALLED
-                                      : LIBOSPF_EVENT_LSA_REPLACED;
-        rc = libospf_lsdb_install(&impl->lsdb, lsa);
-        if (rc != LIBOSPF_OK)
-            return rc;
-
-        rc = enqueue_lsa_event(impl, event_type, iface->id, lsa);
-        if (rc != LIBOSPF_OK)
-            return rc;
-
-        rc = queue_lsa_flood_to_other_interfaces(impl, iface, lsa);
-        if (rc != LIBOSPF_OK)
-            return rc;
+        if (decision.flood_same_area) {
+            rc = queue_lsa_flood_to_other_interfaces(impl, iface, lsa);
+            if (rc != LIBOSPF_OK)
+                return rc;
+        }
 
         neighbor_was_loading =
             find_neighbor_const(impl, iface->id, pkt->header.router_id)
@@ -1183,7 +1190,10 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
         }
     }
 
-    return queue_ls_ack(impl, iface, meta, pkt);
+    if (ack_direct)
+        return queue_ls_ack(impl, iface, meta, pkt);
+
+    return LIBOSPF_OK;
 }
 
 static libospf_err_t handle_ls_ack(ospf_engine_impl_t *impl,

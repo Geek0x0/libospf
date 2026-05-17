@@ -154,6 +154,14 @@ typedef struct ospf_retrans_entry {
     uint64_t next_rxmt_ms;
 } ospf_retrans_entry_t;
 
+typedef struct ospf_flood_decision {
+    int install;
+    int ack_direct;
+    int flood_same_area;
+    int restart_exchange;
+    libospf_event_type_t event_type;
+} ospf_flood_decision_t;
+
 typedef struct ospf_neighbor {
     libospf_if_id_t if_id;
     uint32_t router_id;
@@ -258,6 +266,14 @@ libospf_err_t ospf_neighbor_on_lsa_received(ospf_engine_impl_t *impl,
                                             libospf_if_id_t if_id,
                                             uint32_t router_id,
                                             const libospf_lsa_t *lsa);
+libospf_err_t
+ospf_flood_decide_received_lsa(const libospf_lsa_t *existing,
+                               const libospf_lsa_t *received,
+                               ospf_flood_decision_t *decision);
+libospf_err_t
+ospf_flood_decide_self_originated(uint32_t local_router_id,
+                                  const libospf_lsa_t *received,
+                                  ospf_flood_decision_t *decision);
 libospf_err_t ospf_neighbor_record_retransmission(ospf_engine_impl_t *impl,
                                                   libospf_if_id_t if_id,
                                                   uint32_t router_id,

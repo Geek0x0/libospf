@@ -561,6 +561,26 @@ static void drain_events(libospf_engine_t *engine)
     libospf_event_destroy(&event);
 }
 
+static libospf_neighbor_state_t drain_neighbor_state(
+    libospf_engine_t *engine, libospf_if_id_t if_id, uint32_t router_id,
+    libospf_neighbor_state_t fallback)
+{
+    libospf_event_t event;
+    libospf_neighbor_state_t state = fallback;
+
+    libospf_event_init(&event);
+    while (libospf_engine_pop_event(engine, &event) == LIBOSPF_OK) {
+        if (event.type == LIBOSPF_EVENT_NEIGHBOR_STATE &&
+            event.if_id == if_id &&
+            event.data.neighbor_state.router_id == router_id)
+            state = event.data.neighbor_state.new_state;
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    libospf_event_destroy(&event);
+    return state;
+}
+
 static void test_p2p_two_way_queues_initial_db_desc(void)
 {
     libospf_engine_t engine = {0};
@@ -631,6 +651,114 @@ static void test_p2p_repeated_two_way_hello_does_not_queue_second_initial_db_des
                                                    hello_buf, hello_len));
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_engine_pop_outgoing(&engine, &out));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_ospfv2_p2p_db_desc_local_slave_empty_exchange_reaches_full(
+    void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_2,
+                                   .router_id = 0x02020202u};
+    libospf_interface_config_t ifcfg = make_v2_p2p_ifcfg();
+    libospf_if_id_t if_id = 0;
+    uint8_t hello_buf[128];
+    uint8_t db_desc[LIBOSPF_OSPFV2_HEADER_LEN + 8u];
+    size_t hello_len = 0;
+    size_t db_desc_len = 0;
+    libospf_rx_meta_t meta = make_v2_meta(0x0a000001u, 0xe0000005u);
+    libospf_outgoing_t out;
+    libospf_neighbor_state_t state = LIBOSPF_NEIGHBOR_DOWN;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    drain_events(&engine);
+
+    build_v2_hello(hello_buf, sizeof(hello_buf), &hello_len, 0x03030303u,
+                   cfg.router_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello_buf, hello_len));
+    state = drain_neighbor_state(&engine, if_id, 0x03030303u, state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_EXSTART, state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
+    libospf_outgoing_destroy(&out);
+
+    build_db_desc(db_desc, sizeof(db_desc), &db_desc_len, 0x03030303u, 1500,
+                  0x07u, 0x12345678u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   db_desc, db_desc_len));
+    state = drain_neighbor_state(&engine, if_id, 0x03030303u, state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_EXCHANGE, state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
+    libospf_outgoing_destroy(&out);
+
+    build_db_desc(db_desc, sizeof(db_desc), &db_desc_len, 0x03030303u, 1500,
+                  0x00u, 0x12345679u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   db_desc, db_desc_len));
+    state = drain_neighbor_state(&engine, if_id, 0x03030303u, state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_FULL, state);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
+    libospf_outgoing_destroy(&out);
+    libospf_engine_destroy(&engine);
+}
+
+static void test_ospfv2_p2p_db_desc_local_master_empty_exchange_reaches_full(
+    void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_2,
+                                   .router_id = 0x04040404u};
+    libospf_interface_config_t ifcfg = make_v2_p2p_ifcfg();
+    libospf_if_id_t if_id = 0;
+    uint8_t hello_buf[128];
+    uint8_t db_desc[LIBOSPF_OSPFV2_HEADER_LEN + 8u];
+    size_t hello_len = 0;
+    size_t db_desc_len = 0;
+    libospf_rx_meta_t meta = make_v2_meta(0x0a000001u, 0xe0000005u);
+    libospf_outgoing_t out;
+    libospf_neighbor_state_t state = LIBOSPF_NEIGHBOR_DOWN;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    drain_events(&engine);
+
+    build_v2_hello(hello_buf, sizeof(hello_buf), &hello_len, 0x03030303u,
+                   cfg.router_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello_buf, hello_len));
+    state = drain_neighbor_state(&engine, if_id, 0x03030303u, state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_EXSTART, state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
+    libospf_outgoing_destroy(&out);
+
+    build_db_desc(db_desc, sizeof(db_desc), &db_desc_len, 0x03030303u, 1500,
+                  0x00u, 0x12345678u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   db_desc, db_desc_len));
+    state = drain_neighbor_state(&engine, if_id, 0x03030303u, state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_EXCHANGE, state);
+
+    build_db_desc(db_desc, sizeof(db_desc), &db_desc_len, 0x03030303u, 1500,
+                  0x00u, 0x12345678u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   db_desc, db_desc_len));
+    state = drain_neighbor_state(&engine, if_id, 0x03030303u, state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_FULL, state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
+    libospf_outgoing_destroy(&out);
 
     libospf_engine_destroy(&engine);
 }
@@ -1202,7 +1330,7 @@ static void test_ospfv2_db_desc_initial_slave_negotiation(void)
     libospf_engine_destroy(&engine);
 }
 
-static void test_ospfv2_db_desc_initial_master_accepts_slave_response(void)
+static void test_ospfv2_db_desc_initial_master_waits_for_exchange_done(void)
 {
     libospf_engine_t engine;
     libospf_engine_config_t cfg;
@@ -1264,7 +1392,7 @@ static void test_ospfv2_db_desc_initial_master_accepts_slave_response(void)
         libospf_event_init(&event);
     }
     TEST_ASSERT(saw_exchange);
-    TEST_ASSERT(saw_full);
+    TEST_ASSERT(!saw_full);
     TEST_ASSERT(saw_accepted);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_engine_pop_outgoing(&engine, &out));
@@ -2874,6 +3002,10 @@ int main(void)
          test_p2p_two_way_queues_initial_db_desc},
         {"P2P repeated two-way Hello queues initial DBDesc once",
          test_p2p_repeated_two_way_hello_does_not_queue_second_initial_db_desc},
+        {"OSPFv2 P2P DBDesc local slave empty exchange reaches Full",
+         test_ospfv2_p2p_db_desc_local_slave_empty_exchange_reaches_full},
+        {"OSPFv2 P2P DBDesc local master empty exchange reaches Full",
+         test_ospfv2_p2p_db_desc_local_master_empty_exchange_reaches_full},
         {"OSPFv2 LSUpdate installs LSA and queues LSAck",
          test_ospfv2_ls_update_installs_lsa_and_queues_ack},
         {"OSPFv2 LSUpdate floods new LSA to other area interface",
@@ -2888,8 +3020,8 @@ int main(void)
          test_ospfv2_ls_update_ignores_self_originated_lsa},
         {"OSPFv2 DBDesc initial slave negotiation",
          test_ospfv2_db_desc_initial_slave_negotiation},
-        {"OSPFv2 DBDesc initial master accepts slave response",
-         test_ospfv2_db_desc_initial_master_accepts_slave_response},
+        {"OSPFv2 DBDesc initial master waits for exchange done",
+         test_ospfv2_db_desc_initial_master_waits_for_exchange_done},
         {"OSPFv3 DBDesc initial slave negotiation",
          test_ospfv3_db_desc_initial_slave_negotiation},
         {"OSPFv2 DBDesc rejects oversized MTU",

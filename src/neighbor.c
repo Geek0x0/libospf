@@ -335,6 +335,7 @@ libospf_err_t ospf_neighbor_maybe_start_adjacency(ospf_engine_impl_t *impl,
 
     clear_request_list(neighbor);
     neighbor->dd_master = 1;
+    neighbor->dd_options = 0x02u;
     neighbor->dd_flags = 0x07u;
     neighbor->dd_sequence = dd_sequence;
     *started = 1;
@@ -386,13 +387,15 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
                                        libospf_if_id_t if_id,
                                        uint32_t router_id,
                                        uint32_t local_router_id,
-                                       uint8_t flags, uint32_t sequence)
+                                       uint32_t options, uint8_t flags,
+                                       uint32_t sequence, int *was_exstart)
 {
     ospf_neighbor_t *neighbor;
     libospf_err_t rc;
 
-    if (impl == NULL)
+    if (impl == NULL || was_exstart == NULL)
         return LIBOSPF_ERR_INVALID;
+    *was_exstart = 0;
 
     neighbor = find_neighbor(impl, if_id, router_id);
     if (neighbor == NULL)
@@ -405,6 +408,7 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
                                           LIBOSPF_NEIGHBOR_EXSTART);
                 return LIBOSPF_ERR_INVALID;
             }
+            neighbor->dd_options = options;
             return LIBOSPF_OK;
         }
         if ((flags & 0x05u) != 0)
@@ -421,6 +425,7 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
             return LIBOSPF_ERR_INVALID;
         }
 
+        neighbor->dd_options = options;
         neighbor->dd_sequence = sequence;
         neighbor->dd_flags = flags;
         return LIBOSPF_OK;
@@ -428,12 +433,14 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
 
     if (neighbor->state != LIBOSPF_NEIGHBOR_EXSTART)
         return LIBOSPF_ERR_INVALID;
+    *was_exstart = 1;
 
     if (router_id > local_router_id) {
         if ((flags & 0x05u) != 0x05u)
             return LIBOSPF_ERR_INVALID;
 
         neighbor->dd_master = 0;
+        neighbor->dd_options = options;
         neighbor->dd_sequence = sequence;
         neighbor->dd_flags = flags;
     } else {
@@ -441,6 +448,7 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
             return LIBOSPF_ERR_INVALID;
 
         neighbor->dd_master = 1;
+        neighbor->dd_options = options;
         neighbor->dd_sequence = sequence;
         neighbor->dd_flags = flags;
     }

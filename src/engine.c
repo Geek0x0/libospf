@@ -898,6 +898,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
     libospf_err_t rc;
     int has_requests = 0;
     int is_master = 0;
+    int was_exstart = 0;
 
     if (iface->config.mtu != 0 &&
         pkt->body.db_desc.interface_mtu > iface->config.mtu) {
@@ -908,8 +909,9 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
 
     rc = ospf_neighbor_on_db_desc(impl, iface->id, pkt->header.router_id,
                                   impl->config.router_id,
+                                  pkt->body.db_desc.options,
                                   pkt->body.db_desc.flags,
-                                  pkt->body.db_desc.sequence);
+                                  pkt->body.db_desc.sequence, &was_exstart);
     if (rc != LIBOSPF_OK) {
         (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
                                    iface->id, NULL, 0, pkt);
@@ -931,7 +933,8 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
     if (rc != LIBOSPF_OK)
         return rc;
 
-    if ((pkt->body.db_desc.flags & 0x02u) == 0) {
+    if ((pkt->body.db_desc.flags & 0x02u) == 0 &&
+        (!is_master || !was_exstart)) {
         rc = ospf_neighbor_on_exchange_done(impl, iface->id,
                                             pkt->header.router_id,
                                             has_requests);

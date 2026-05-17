@@ -162,6 +162,7 @@ typedef struct ospf_neighbor {
     uint8_t priority;
     uint32_t designated_router;
     uint32_t backup_designated_router;
+    uint32_t dd_options;
     uint32_t dd_sequence;
     uint8_t dd_flags;
     int dd_master;
@@ -231,7 +232,8 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
                                        libospf_if_id_t if_id,
                                        uint32_t router_id,
                                        uint32_t local_router_id,
-                                       uint8_t flags, uint32_t sequence);
+                                       uint32_t options, uint8_t flags,
+                                       uint32_t sequence, int *was_exstart);
 libospf_err_t ospf_neighbor_dd_master(const ospf_engine_impl_t *impl,
                                       libospf_if_id_t if_id,
                                       uint32_t router_id,

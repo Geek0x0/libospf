@@ -259,10 +259,15 @@ libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl)
 
     existing = libospf_lsdb_lookup(&impl->lsdb, lsa.scope, lsa.type, lsa.id,
                                    lsa.adv_router);
+    if (existing != NULL && existing->sequence == 0x7fffffffu) {
+        /* Proper MaxSequenceNumber handling needs a MaxAge flush before wrap. */
+        libospf_lsa_destroy(&lsa);
+        return LIBOSPF_OK;
+    }
+
     event_type = existing == NULL ? LIBOSPF_EVENT_LSA_INSTALLED
                                   : LIBOSPF_EVENT_LSA_REPLACED;
-    if (existing != NULL && existing->sequence >= lsa.sequence &&
-        existing->sequence != 0x7fffffffu) {
+    if (existing != NULL && existing->sequence >= lsa.sequence) {
         lsa.sequence = existing->sequence + 1u;
         lsa.checksum = 0;
         rc = libospf_lsa_checksum(&lsa, &lsa.checksum);

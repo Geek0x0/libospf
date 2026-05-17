@@ -480,8 +480,9 @@ libospf_err_t ospf_neighbor_on_exchange_done(ospf_engine_impl_t *impl,
         return LIBOSPF_ERR_INVALID;
 
     return transition_neighbor(impl, neighbor,
-                               has_requests ? LIBOSPF_NEIGHBOR_LOADING
-                                            : LIBOSPF_NEIGHBOR_FULL);
+                               (has_requests || neighbor->request_count != 0)
+                                   ? LIBOSPF_NEIGHBOR_LOADING
+                                   : LIBOSPF_NEIGHBOR_FULL);
 }
 
 libospf_err_t ospf_neighbor_record_request(ospf_engine_impl_t *impl,

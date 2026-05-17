@@ -9,6 +9,7 @@
 #define OSPF_V2_ROUTER_LSA_BODY_LEN 28u
 #define OSPF_V2_ROUTER_LSA_WIRE_LEN 48u
 #define OSPF_V2_ROUTER_LSA_INITIAL_SEQUENCE 0x80000001u
+#define OSPF_V2_ROUTER_LSA_MAX_SEQUENCE 0x7fffffffu
 #define OSPF_V2_P2P_DEFAULT_COST 10u
 
 static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
@@ -17,6 +18,15 @@ static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
         return UINT64_MAX;
 
     return a + b;
+}
+
+static int origin_next_sequence(uint32_t existing, uint32_t *next)
+{
+    if (existing == OSPF_V2_ROUTER_LSA_MAX_SEQUENCE)
+        return 0;
+
+    *next = existing + 1u;
+    return 1;
 }
 
 static libospf_err_t enqueue_lsa_event(ospf_engine_impl_t *impl,
@@ -259,7 +269,8 @@ libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl)
 
     existing = libospf_lsdb_lookup(&impl->lsdb, lsa.scope, lsa.type, lsa.id,
                                    lsa.adv_router);
-    if (existing != NULL && existing->sequence == 0x7fffffffu) {
+    if (existing != NULL &&
+        !origin_next_sequence(existing->sequence, &lsa.sequence)) {
         /* Proper MaxSequenceNumber handling needs a MaxAge flush before wrap. */
         libospf_lsa_destroy(&lsa);
         return LIBOSPF_OK;
@@ -267,8 +278,7 @@ libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl)
 
     event_type = existing == NULL ? LIBOSPF_EVENT_LSA_INSTALLED
                                   : LIBOSPF_EVENT_LSA_REPLACED;
-    if (existing != NULL && existing->sequence >= lsa.sequence) {
-        lsa.sequence = existing->sequence + 1u;
+    if (existing != NULL) {
         lsa.checksum = 0;
         rc = libospf_lsa_checksum(&lsa, &lsa.checksum);
         if (rc != LIBOSPF_OK) {

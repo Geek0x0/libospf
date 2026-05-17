@@ -104,11 +104,20 @@ static int lsa_newer_than_existing(const libospf_lsa_t *lsa,
                                    const libospf_lsa_t *existing)
 {
     uint16_t age_diff;
+    int64_t lsa_sequence;
+    int64_t existing_sequence;
 
     if (existing == NULL)
         return 1;
-    if (lsa->sequence != existing->sequence)
-        return lsa->sequence > existing->sequence;
+    if (lsa->sequence != existing->sequence) {
+        lsa_sequence = (lsa->sequence & 0x80000000u) != 0
+                           ? (int64_t)lsa->sequence - 0x100000000LL
+                           : (int64_t)lsa->sequence;
+        existing_sequence = (existing->sequence & 0x80000000u) != 0
+                                ? (int64_t)existing->sequence - 0x100000000LL
+                                : (int64_t)existing->sequence;
+        return lsa_sequence > existing_sequence;
+    }
     if (lsa->checksum != existing->checksum)
         return lsa->checksum > existing->checksum;
     if (lsa->age == LIBOSPF_LSDB_MAX_AGE &&

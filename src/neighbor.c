@@ -411,20 +411,40 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
                                        uint32_t router_id,
                                        uint32_t local_router_id,
                                        uint32_t options, uint8_t flags,
-                                       uint32_t sequence, int *was_exstart)
+                                       uint32_t sequence, int *was_exstart,
+                                       int *accepted_new)
 {
     ospf_neighbor_t *neighbor;
     libospf_err_t rc;
 
-    if (impl == NULL || was_exstart == NULL)
+    if (impl == NULL || was_exstart == NULL || accepted_new == NULL)
         return LIBOSPF_ERR_INVALID;
     *was_exstart = 0;
+    *accepted_new = 0;
 
     neighbor = find_neighbor(impl, if_id, router_id);
     if (neighbor == NULL)
         return LIBOSPF_ERR_NOT_FOUND;
 
     if (neighbor->state == LIBOSPF_NEIGHBOR_EXCHANGE) {
+        if (neighbor->dd_master != 0) {
+            if ((flags & 0x05u) != 0)
+                return LIBOSPF_ERR_INVALID;
+            if (sequence == neighbor->dd_sequence) {
+                neighbor->dd_options = options;
+                neighbor->dd_flags = flags;
+                *accepted_new = 1;
+                return LIBOSPF_OK;
+            }
+            if (sequence + 1u == neighbor->dd_sequence) {
+                neighbor->dd_options = options;
+                return LIBOSPF_OK;
+            }
+            (void)transition_neighbor(impl, neighbor,
+                                      LIBOSPF_NEIGHBOR_EXSTART);
+            return LIBOSPF_ERR_INVALID;
+        }
+
         if (sequence == neighbor->dd_sequence) {
             if (flags != neighbor->dd_flags) {
                 (void)transition_neighbor(impl, neighbor,
@@ -442,21 +462,18 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
                                       LIBOSPF_NEIGHBOR_EXSTART);
             return LIBOSPF_ERR_INVALID;
         }
-        if (neighbor->dd_master != 0 && sequence != neighbor->dd_sequence) {
-            (void)transition_neighbor(impl, neighbor,
-                                      LIBOSPF_NEIGHBOR_EXSTART);
-            return LIBOSPF_ERR_INVALID;
-        }
 
         neighbor->dd_options = options;
         neighbor->dd_sequence = sequence;
         neighbor->dd_flags = flags;
+        *accepted_new = 1;
         return LIBOSPF_OK;
     }
 
     if (neighbor->state != LIBOSPF_NEIGHBOR_EXSTART)
         return LIBOSPF_ERR_INVALID;
     *was_exstart = 1;
+    *accepted_new = 1;
 
     if (router_id > local_router_id) {
         if ((flags & 0x05u) != 0x05u)

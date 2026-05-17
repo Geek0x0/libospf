@@ -233,7 +233,8 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
                                        uint32_t router_id,
                                        uint32_t local_router_id,
                                        uint32_t options, uint8_t flags,
-                                       uint32_t sequence, int *was_exstart);
+                                       uint32_t sequence, int *was_exstart,
+                                       int *accepted_new);
 libospf_err_t ospf_neighbor_dd_master(const ospf_engine_impl_t *impl,
                                       libospf_if_id_t if_id,
                                       uint32_t router_id,

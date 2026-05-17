@@ -913,6 +913,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
     int has_requests = 0;
     int is_master = 0;
     int was_exstart = 0;
+    int accepted_new = 0;
     int queue_slave_ack = 0;
     uint32_t master_sequence = 0;
 
@@ -927,7 +928,8 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
                                   impl->config.router_id,
                                   pkt->body.db_desc.options,
                                   pkt->body.db_desc.flags,
-                                  pkt->body.db_desc.sequence, &was_exstart);
+                                  pkt->body.db_desc.sequence, &was_exstart,
+                                  &accepted_new);
     if (rc != LIBOSPF_OK) {
         (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
                                    iface->id, NULL, 0, pkt);
@@ -946,7 +948,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
             return rc;
     }
 
-    if (pkt->raw_body_len != 0) {
+    if (accepted_new && pkt->raw_body_len != 0) {
         rc = queue_ls_request_for_missing_headers(impl, iface, meta, pkt,
                                                   &has_requests);
         if (rc != LIBOSPF_OK)
@@ -961,7 +963,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
             if (rc != LIBOSPF_OK)
                 return rc;
         }
-    } else if (is_master && was_exstart &&
+    } else if (accepted_new && is_master && was_exstart &&
                iface->config.version == LIBOSPF_VERSION_2 &&
                iface->config.type == LIBOSPF_IF_POINT_TO_POINT) {
         rc = ospf_neighbor_next_master_db_desc(
@@ -973,7 +975,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
             return rc;
     }
 
-    if ((pkt->body.db_desc.flags & 0x02u) == 0 &&
+    if (accepted_new && (pkt->body.db_desc.flags & 0x02u) == 0 &&
         (!is_master || !was_exstart)) {
         rc = ospf_neighbor_on_exchange_done(impl, iface->id,
                                             pkt->header.router_id,

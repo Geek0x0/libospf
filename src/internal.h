@@ -3,6 +3,7 @@
 
 #include <libospf/alloc.h>
 #include <libospf/engine.h>
+#include <libospf/lsa.h>
 #include <libospf/lsdb.h>
 #include <libospf/packet.h>
 #include <libospf/types.h>
@@ -88,6 +89,45 @@ static inline void ospf_put_u32(uint8_t *buf, uint32_t value)
     buf[1] = (uint8_t)(value >> 16);
     buf[2] = (uint8_t)(value >> 8);
     buf[3] = (uint8_t)value;
+}
+
+static inline int64_t ospf_lsa_sequence_signed_value(uint32_t sequence)
+{
+    if ((sequence & 0x80000000u) != 0)
+        return (int64_t)sequence - 0x100000000LL;
+
+    return (int64_t)sequence;
+}
+
+static inline int ospf_lsa_sequence_newer(uint32_t sequence,
+                                          uint32_t existing_sequence)
+{
+    return ospf_lsa_sequence_signed_value(sequence) >
+           ospf_lsa_sequence_signed_value(existing_sequence);
+}
+
+static inline int ospf_lsa_newer_than_existing(const libospf_lsa_t *lsa,
+                                               const libospf_lsa_t *existing)
+{
+    uint16_t age_diff;
+
+    if (existing == NULL)
+        return 1;
+    if (lsa->sequence != existing->sequence)
+        return ospf_lsa_sequence_newer(lsa->sequence, existing->sequence);
+    if (lsa->checksum != existing->checksum)
+        return lsa->checksum > existing->checksum;
+    if (lsa->age == 3600u && existing->age != 3600u)
+        return 1;
+    if (existing->age == 3600u && lsa->age != 3600u)
+        return 0;
+
+    age_diff = lsa->age > existing->age ? (uint16_t)(lsa->age - existing->age)
+                                        : (uint16_t)(existing->age - lsa->age);
+    if (age_diff > 900u)
+        return lsa->age < existing->age;
+
+    return 0;
 }
 
 typedef struct ospf_interface {

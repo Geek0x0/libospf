@@ -7,7 +7,6 @@
 #include <string.h>
 
 #define LIBOSPF_LSDB_MAX_AGE 3600u
-#define LIBOSPF_LSDB_MAX_AGE_DIFF 900u
 
 typedef struct ospf_lsdb_impl {
     libospf_lsa_t *items;
@@ -100,41 +99,6 @@ static libospf_err_t lsdb_ensure_capacity(ospf_lsdb_impl_t *impl)
     return LIBOSPF_OK;
 }
 
-static int lsa_newer_than_existing(const libospf_lsa_t *lsa,
-                                   const libospf_lsa_t *existing)
-{
-    uint16_t age_diff;
-    int64_t lsa_sequence;
-    int64_t existing_sequence;
-
-    if (existing == NULL)
-        return 1;
-    if (lsa->sequence != existing->sequence) {
-        lsa_sequence = (lsa->sequence & 0x80000000u) != 0
-                           ? (int64_t)lsa->sequence - 0x100000000LL
-                           : (int64_t)lsa->sequence;
-        existing_sequence = (existing->sequence & 0x80000000u) != 0
-                                ? (int64_t)existing->sequence - 0x100000000LL
-                                : (int64_t)existing->sequence;
-        return lsa_sequence > existing_sequence;
-    }
-    if (lsa->checksum != existing->checksum)
-        return lsa->checksum > existing->checksum;
-    if (lsa->age == LIBOSPF_LSDB_MAX_AGE &&
-        existing->age != LIBOSPF_LSDB_MAX_AGE)
-        return 1;
-    if (existing->age == LIBOSPF_LSDB_MAX_AGE &&
-        lsa->age != LIBOSPF_LSDB_MAX_AGE)
-        return 0;
-
-    age_diff = lsa->age > existing->age ? (uint16_t)(lsa->age - existing->age)
-                                        : (uint16_t)(existing->age - lsa->age);
-    if (age_diff > LIBOSPF_LSDB_MAX_AGE_DIFF)
-        return lsa->age < existing->age;
-
-    return 0;
-}
-
 static void lsdb_remove_index(ospf_lsdb_impl_t *impl, size_t index)
 {
     libospf_lsa_destroy(&impl->items[index]);
@@ -205,7 +169,7 @@ libospf_err_t libospf_lsdb_install(libospf_lsdb_t *db,
     if (index < impl->count) {
         libospf_lsa_t *existing = &impl->items[index];
 
-        if (!lsa_newer_than_existing(lsa, existing)) {
+        if (!ospf_lsa_newer_than_existing(lsa, existing)) {
             ospf_lock_unlock(&impl->lock);
             return LIBOSPF_OK;
         }

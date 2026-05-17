@@ -199,30 +199,6 @@ static int neighbor_allows_database_exchange(const ospf_engine_impl_t *impl,
     return neighbor != NULL && neighbor->state >= LIBOSPF_NEIGHBOR_EXCHANGE;
 }
 
-static int lsa_newer_than_existing(const libospf_lsa_t *lsa,
-                                   const libospf_lsa_t *existing)
-{
-    uint16_t age_diff;
-
-    if (existing == NULL)
-        return 1;
-    if (lsa->sequence != existing->sequence)
-        return lsa->sequence > existing->sequence;
-    if (lsa->checksum != existing->checksum)
-        return lsa->checksum > existing->checksum;
-    if (lsa->age == 3600u && existing->age != 3600u)
-        return 1;
-    if (existing->age == 3600u && lsa->age != 3600u)
-        return 0;
-
-    age_diff = lsa->age > existing->age ? (uint16_t)(lsa->age - existing->age)
-                                        : (uint16_t)(existing->age - lsa->age);
-    if (age_diff > 900u)
-        return lsa->age < existing->age;
-
-    return 0;
-}
-
 static libospf_err_t enqueue_lsa_event(ospf_engine_impl_t *impl,
                                        libospf_event_type_t type,
                                        libospf_if_id_t if_id,
@@ -840,7 +816,8 @@ static libospf_err_t queue_ls_request_for_missing_headers(
         advertised.checksum = ospf_get_u16(header + 16);
         advertised.length = ospf_get_u16(header + 18);
 
-        if (existing != NULL && !lsa_newer_than_existing(&advertised, existing))
+        if (existing != NULL &&
+            !ospf_lsa_newer_than_existing(&advertised, existing))
             continue;
 
         requests[request_count].type = raw_type;
@@ -1112,6 +1089,7 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
         const libospf_lsa_t *lsa = &pkt->body.ls_update.lsas[i];
         const libospf_lsa_t *existing;
         libospf_event_type_t event_type;
+        int neighbor_was_loading;
 
         if (lsa->adv_router == impl->config.router_id) {
             rc = enqueue_lsa_event(impl, LIBOSPF_EVENT_LSA_IGNORED,
@@ -1123,7 +1101,7 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
 
         existing = libospf_lsdb_lookup(&impl->lsdb, lsa->scope, lsa->type,
                                        lsa->id, lsa->adv_router);
-        if (!lsa_newer_than_existing(lsa, existing)) {
+        if (!ospf_lsa_newer_than_existing(lsa, existing)) {
             rc = enqueue_lsa_event(impl, LIBOSPF_EVENT_LSA_IGNORED,
                                    iface->id, lsa);
             if (rc != LIBOSPF_OK)
@@ -1145,10 +1123,21 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
         if (rc != LIBOSPF_OK)
             return rc;
 
+        neighbor_was_loading =
+            find_neighbor_const(impl, iface->id, pkt->header.router_id)
+                ->state == LIBOSPF_NEIGHBOR_LOADING;
         rc = ospf_neighbor_on_lsa_received(impl, iface->id,
                                            pkt->header.router_id, lsa);
         if (rc != LIBOSPF_OK)
             return rc;
+        if (neighbor_was_loading && iface->config.version == LIBOSPF_VERSION_2 &&
+            iface->config.type == LIBOSPF_IF_POINT_TO_POINT &&
+            neighbor_state_at_least(impl, iface->id, pkt->header.router_id,
+                                    LIBOSPF_NEIGHBOR_FULL)) {
+            rc = ospf_origin_refresh_self_lsas(impl);
+            if (rc != LIBOSPF_OK)
+                return rc;
+        }
     }
 
     return queue_ls_ack(impl, iface, meta, pkt);

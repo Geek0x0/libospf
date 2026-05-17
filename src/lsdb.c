@@ -7,6 +7,9 @@
 #include <string.h>
 
 #define LIBOSPF_LSDB_MAX_AGE 3600u
+#define OSPF_V3_LSA_SCOPE_LINK_BITS 0x0000u
+#define OSPF_V3_LSA_SCOPE_AREA_BITS 0x2000u
+#define OSPF_V3_LSA_SCOPE_AS_BITS 0x4000u
 
 typedef struct ospf_lsdb_impl {
     libospf_lsa_t *items;
@@ -26,7 +29,43 @@ static int lsdb_key_matches(const libospf_lsa_t *lsa,
 
 static uint32_t lsdb_wire_type_key(const libospf_lsa_t *lsa)
 {
-    return lsa->raw_type != 0 ? lsa->raw_type : (uint32_t)lsa->type;
+    uint32_t scope_bits;
+
+    if (lsa->raw_type != 0)
+        return lsa->raw_type;
+
+    if (lsa->version != LIBOSPF_VERSION_3)
+        return (uint32_t)lsa->type;
+
+    switch (lsa->type) {
+    case LIBOSPF_LSA_ROUTER:
+    case LIBOSPF_LSA_NETWORK:
+    case LIBOSPF_LSA_SUMMARY:
+    case LIBOSPF_LSA_ASBR_SUMMARY:
+    case LIBOSPF_LSA_AS_EXTERNAL:
+    case LIBOSPF_LSA_NSSA:
+    case LIBOSPF_LSA_V3_LINK:
+    case LIBOSPF_LSA_V3_INTRA_AREA_PREFIX:
+        break;
+    case LIBOSPF_LSA_UNKNOWN:
+    default:
+        return 0;
+    }
+
+    switch (lsa->scope) {
+    case LIBOSPF_LSA_SCOPE_LINK:
+        scope_bits = OSPF_V3_LSA_SCOPE_LINK_BITS;
+        break;
+    case LIBOSPF_LSA_SCOPE_AREA:
+        scope_bits = OSPF_V3_LSA_SCOPE_AREA_BITS;
+        break;
+    case LIBOSPF_LSA_SCOPE_AS:
+    default:
+        scope_bits = OSPF_V3_LSA_SCOPE_AS_BITS;
+        break;
+    }
+
+    return scope_bits | (uint32_t)lsa->type;
 }
 
 static int lsdb_raw_key_matches(const libospf_lsa_t *lsa,

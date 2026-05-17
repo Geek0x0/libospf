@@ -49,8 +49,8 @@ caller has sent or discarded it.
 `libospf_lsdb_lookup()` and `libospf_lsdb_lookup_raw_type()` return DB-owned
 borrowed pointers. Those pointers are valid until the next mutating LSDB
 operation or `libospf_lsdb_destroy()`. Mutating operations include install,
-age, and destroy. Use the raw-type lookup when matching protocol wire keys such
-as OSPFv3 scoped LS types.
+remove, age, and destroy. Use the raw-type lookup when matching protocol wire
+keys such as OSPFv3 scoped LS types.
 
 `libospf_lsdb_snapshot()` returns an owned snapshot container that must be
 released with `libospf_lsdb_snapshot_destroy()`. The current SPF loader treats

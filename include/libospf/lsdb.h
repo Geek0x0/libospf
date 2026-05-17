@@ -27,6 +27,9 @@ LIBOSPF_API const libospf_lsa_t *
 libospf_lsdb_lookup_raw_type(const libospf_lsdb_t *db,
                              libospf_lsa_scope_t scope, uint32_t raw_type,
                              uint32_t id, uint32_t adv_router);
+/* raw_type is the protocol wire LS type. For OSPFv3, include the scope bits
+ * such as area-scope Router-LSA type 0x2001.
+ */
 LIBOSPF_API libospf_err_t
 libospf_lsdb_remove(libospf_lsdb_t *db, libospf_lsa_scope_t scope,
                     uint32_t raw_type, uint32_t id, uint32_t adv_router);

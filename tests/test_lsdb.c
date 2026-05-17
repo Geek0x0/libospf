@@ -346,6 +346,34 @@ static void test_remove_existing_lsa_by_raw_key(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_remove_constructed_ospfv3_lsa_by_derived_raw_key(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&lsa, 1, 2, 0x80000001u, 0x1111, NULL, 0);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    lsa.raw_type = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &lsa));
+    TEST_ASSERT_EQ_SIZE(1, libospf_lsdb_count(&db));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_remove(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                           0x2001u, 1, 2));
+    TEST_ASSERT_EQ_SIZE(0, libospf_lsdb_count(&db));
+    TEST_ASSERT(libospf_lsdb_lookup_raw_type(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                             0x2001u, 1, 2) == NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_lsdb_remove(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                           0x2001u, 1, 2));
+
+    libospf_lsdb_destroy(&db);
+}
+
 static void test_remove_missing_lsa_returns_not_found(void)
 {
     libospf_lsdb_t db;
@@ -571,6 +599,8 @@ int main(void)
         {"raw LSA type distinguishes unknown LSDB keys",
          test_raw_lsa_type_distinguishes_unknown_lsdb_keys},
         {"remove existing LSA by raw key", test_remove_existing_lsa_by_raw_key},
+        {"remove constructed OSPFv3 LSA by derived raw key",
+         test_remove_constructed_ospfv3_lsa_by_derived_raw_key},
         {"remove missing LSA returns not found",
          test_remove_missing_lsa_returns_not_found},
         {"install deep copies body", test_install_deep_copies_body},

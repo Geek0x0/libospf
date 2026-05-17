@@ -257,6 +257,32 @@ libospf_lsdb_lookup_raw_type(const libospf_lsdb_t *db,
     return found;
 }
 
+libospf_err_t libospf_lsdb_remove(libospf_lsdb_t *db,
+                                  libospf_lsa_scope_t scope,
+                                  uint32_t raw_type, uint32_t id,
+                                  uint32_t adv_router)
+{
+    ospf_lsdb_impl_t *impl;
+    size_t i;
+
+    if (db == NULL || db->impl == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    impl = db->impl;
+    ospf_lock_lock(&impl->lock);
+    for (i = 0; i < impl->count; i++) {
+        if (lsdb_raw_key_matches(&impl->items[i], scope, raw_type, id,
+                                 adv_router)) {
+            lsdb_remove_index(impl, i);
+            ospf_lock_unlock(&impl->lock);
+            return LIBOSPF_OK;
+        }
+    }
+    ospf_lock_unlock(&impl->lock);
+
+    return LIBOSPF_ERR_NOT_FOUND;
+}
+
 size_t libospf_lsdb_count(const libospf_lsdb_t *db)
 {
     ospf_lsdb_impl_t *impl;
@@ -282,20 +308,13 @@ libospf_err_t libospf_lsdb_age(libospf_lsdb_t *db, uint16_t seconds)
 
     impl = db->impl;
     ospf_lock_lock(&impl->lock);
-    i = 0;
-    while (i < impl->count) {
+    for (i = 0; i < impl->count; i++) {
         libospf_lsa_t *lsa = &impl->items[i];
-
-        if (lsa->age >= LIBOSPF_LSDB_MAX_AGE) {
-            lsdb_remove_index(impl, i);
-            continue;
-        }
 
         if ((uint32_t)lsa->age + seconds >= LIBOSPF_LSDB_MAX_AGE)
             lsa->age = LIBOSPF_LSDB_MAX_AGE;
         else
             lsa->age = (uint16_t)(lsa->age + seconds);
-        i++;
     }
     ospf_lock_unlock(&impl->lock);
 

@@ -321,6 +321,48 @@ static void test_raw_lsa_type_distinguishes_unknown_lsdb_keys(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_remove_existing_lsa_by_raw_key(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t lsa;
+    const uint8_t body[] = {0x01};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&lsa, 1, 2, 0x80000001u, 0x1111, body, sizeof(body));
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_UNKNOWN;
+    lsa.raw_type = 0xa001u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &lsa));
+    TEST_ASSERT_EQ_SIZE(1, libospf_lsdb_count(&db));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_remove(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                           0xa001u, 1, 2));
+    TEST_ASSERT_EQ_SIZE(0, libospf_lsdb_count(&db));
+    TEST_ASSERT(libospf_lsdb_lookup_raw_type(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                             0xa001u, 1, 2) == NULL);
+
+    libospf_lsdb_destroy(&db);
+}
+
+static void test_remove_missing_lsa_returns_not_found(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&lsa, 1, 2, 0x80000001u, 0x1111, NULL, 0);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_lsdb_remove(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                           LIBOSPF_LSA_ROUTER, 9, 2));
+    TEST_ASSERT_EQ_SIZE(1, libospf_lsdb_count(&db));
+
+    libospf_lsdb_destroy(&db);
+}
+
 static void test_install_deep_copies_body(void)
 {
     libospf_lsdb_t db;
@@ -385,8 +427,12 @@ static void test_snapshot_copies_lsas_and_destroy_resets_it(void)
     TEST_ASSERT_EQ_INT(0x3333, found->checksum);
     TEST_ASSERT_MEM_EQ(replacement_body, found->body, sizeof(replacement_body));
 
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_age(&db, 3600));
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_age(&db, 1));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_remove(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                           LIBOSPF_LSA_ROUTER, 1, 2));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_remove(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                           LIBOSPF_LSA_ROUTER, 3, 4));
     TEST_ASSERT_EQ_SIZE(0, libospf_lsdb_count(&db));
     TEST_ASSERT(libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
                                     LIBOSPF_LSA_ROUTER, 1, 2) == NULL);
@@ -405,7 +451,7 @@ static void test_snapshot_copies_lsas_and_destroy_resets_it(void)
     libospf_lsdb_destroy(&db);
 }
 
-static void test_age_clamps_to_max_age_and_removes_already_max_age_entries(void)
+static void test_age_clamps_to_max_age_and_retains_max_age_entries(void)
 {
     libospf_lsdb_t db;
     libospf_lsa_t fresh;
@@ -427,9 +473,7 @@ static void test_age_clamps_to_max_age_and_removes_already_max_age_entries(void)
     TEST_ASSERT_EQ_SIZE(3, libospf_lsdb_count(&db));
 
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_age(&db, 20));
-    TEST_ASSERT_EQ_SIZE(2, libospf_lsdb_count(&db));
-    TEST_ASSERT(libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
-                                    LIBOSPF_LSA_ROUTER, 5, 6) == NULL);
+    TEST_ASSERT_EQ_SIZE(3, libospf_lsdb_count(&db));
 
     found = libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
                                 LIBOSPF_LSA_ROUTER, 1, 2);
@@ -442,10 +486,35 @@ static void test_age_clamps_to_max_age_and_removes_already_max_age_entries(void)
     TEST_ASSERT(found != NULL);
     TEST_ASSERT_EQ_INT(3600, found->age);
 
+    found = libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                LIBOSPF_LSA_ROUTER, 5, 6);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(3600, found->age);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_age(&db, 1));
+    TEST_ASSERT_EQ_SIZE(3, libospf_lsdb_count(&db));
+
+    found = libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                LIBOSPF_LSA_ROUTER, 3, 4);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(3600, found->age);
+
+    libospf_lsdb_destroy(&db);
+}
+
+static void test_maxage_lsa_is_retained_until_explicit_flush_complete(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&lsa, 0x01010101u, 0x01010101u, 0x80000001u, 0x1111,
+             NULL, 0);
+    lsa.age = 3599;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &lsa));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_age(&db, 1));
     TEST_ASSERT_EQ_SIZE(1, libospf_lsdb_count(&db));
-    TEST_ASSERT(libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
-                                    LIBOSPF_LSA_ROUTER, 3, 4) == NULL);
 
     libospf_lsdb_destroy(&db);
 }
@@ -465,6 +534,9 @@ static void test_null_inputs_are_handled(void)
                                              1, 2) == NULL);
     TEST_ASSERT_EQ_SIZE(0, libospf_lsdb_count(NULL));
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID, libospf_lsdb_age(NULL, 1));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsdb_remove(NULL, LIBOSPF_LSA_SCOPE_AREA,
+                                           LIBOSPF_LSA_ROUTER, 1, 2));
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID, libospf_lsdb_snapshot(NULL, NULL));
     libospf_lsdb_snapshot_destroy(NULL);
 
@@ -498,11 +570,16 @@ int main(void)
          test_same_instance_younger_lsa_replaces_when_age_diff_is_large},
         {"raw LSA type distinguishes unknown LSDB keys",
          test_raw_lsa_type_distinguishes_unknown_lsdb_keys},
+        {"remove existing LSA by raw key", test_remove_existing_lsa_by_raw_key},
+        {"remove missing LSA returns not found",
+         test_remove_missing_lsa_returns_not_found},
         {"install deep copies body", test_install_deep_copies_body},
         {"snapshot copies lsas and destroy resets it",
          test_snapshot_copies_lsas_and_destroy_resets_it},
-        {"age clamps to max age and removes already max age entries",
-         test_age_clamps_to_max_age_and_removes_already_max_age_entries},
+        {"age clamps to max age and retains MaxAge entries",
+         test_age_clamps_to_max_age_and_retains_max_age_entries},
+        {"MaxAge LSA is retained until explicit flush complete",
+         test_maxage_lsa_is_retained_until_explicit_flush_complete},
         {"null inputs are handled", test_null_inputs_are_handled},
     };
 

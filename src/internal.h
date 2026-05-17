@@ -251,7 +251,8 @@ libospf_err_t ospf_neighbor_record_request(ospf_engine_impl_t *impl,
                                            uint32_t router_id,
                                            uint32_t raw_type,
                                            uint32_t id,
-                                           uint32_t adv_router);
+                                           uint32_t adv_router,
+                                           int *added);
 libospf_err_t ospf_neighbor_on_lsa_received(ospf_engine_impl_t *impl,
                                             libospf_if_id_t if_id,
                                             uint32_t router_id,

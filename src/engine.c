@@ -813,6 +813,7 @@ static libospf_err_t queue_ls_request_for_missing_headers(
         libospf_lsa_t advertised;
         libospf_lsa_scope_t scope =
             lsa_scope_from_request_type(db_desc->version, raw_type);
+        int added = 0;
 
         existing = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, raw_type,
                                                 id, adv_router);
@@ -830,16 +831,19 @@ static libospf_err_t queue_ls_request_for_missing_headers(
             !ospf_lsa_newer_than_existing(&advertised, existing))
             continue;
 
-        requests[request_count].type = raw_type;
-        requests[request_count].id = id;
-        requests[request_count].adv_router = adv_router;
         rc = ospf_neighbor_record_request(impl, iface->id,
                                           db_desc->header.router_id, raw_type,
-                                          id, adv_router);
+                                          id, adv_router, &added);
         if (rc != LIBOSPF_OK) {
             libospf_free(requests);
             return rc;
         }
+        if (!added)
+            continue;
+
+        requests[request_count].type = raw_type;
+        requests[request_count].id = id;
+        requests[request_count].adv_router = adv_router;
         request_count++;
     }
 

@@ -2072,6 +2072,96 @@ static void test_ospfv2_db_desc_final_empty_stays_loading_with_pending_request(
     libospf_engine_destroy(&engine);
 }
 
+static void test_ospfv2_db_desc_duplicate_non_empty_does_not_repeat_ls_request(
+    void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_lsa_t lsa;
+    uint8_t db_desc[LIBOSPF_OSPFV2_HEADER_LEN + 8u + 20u];
+    size_t db_desc_len = 0;
+    libospf_outgoing_t out;
+    libospf_packet_t packet;
+    size_t consumed = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    if_cfg.area_id = 0;
+    if_cfg.mtu = 1500;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+    advance_test_neighbor(&engine, if_id, 0x03030303u,
+                          LIBOSPF_NEIGHBOR_EXSTART);
+    init_meta(&meta);
+
+    build_db_desc(db_desc, sizeof(db_desc), &db_desc_len, 0x03030303u, 1500,
+                  0x07u, 0x12345678u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   db_desc, db_desc_len));
+    drain_events(&engine);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_outgoing_destroy(&out);
+
+    build_router_lsa(&lsa);
+    build_db_desc_with_lsa_header(db_desc, sizeof(db_desc), &db_desc_len,
+                                  0x03030303u, 1500, 0x02u, 0x12345679u,
+                                  &lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   db_desc, db_desc_len));
+    drain_events(&engine);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_outgoing_destroy(&out);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&packet);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_LS_REQ, packet.type);
+    TEST_ASSERT_EQ_SIZE(1, packet.body.ls_req.request_count);
+    libospf_packet_destroy(&packet);
+    libospf_outgoing_destroy(&out);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   db_desc, db_desc_len));
+    drain_events(&engine);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&packet);
+    consumed = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, packet.type);
+    libospf_packet_destroy(&packet);
+    libospf_outgoing_destroy(&out);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine, &out));
+
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+    libospf_engine_destroy(&engine);
+}
+
 static void test_ospfv2_db_desc_newer_lsa_header_queues_ls_request(void)
 {
     libospf_engine_t engine;
@@ -3243,6 +3333,8 @@ int main(void)
          test_ospfv2_db_desc_missing_lsa_header_queues_ls_request},
         {"OSPFv2 DBDesc final empty stays Loading with pending request",
          test_ospfv2_db_desc_final_empty_stays_loading_with_pending_request},
+        {"OSPFv2 DBDesc duplicate non-empty does not repeat LSRequest",
+         test_ospfv2_db_desc_duplicate_non_empty_does_not_repeat_ls_request},
         {"OSPFv2 DBDesc newer LSA header queues LSRequest",
          test_ospfv2_db_desc_newer_lsa_header_queues_ls_request},
         {"OSPFv2 DBDesc signed newer LSA header queues LSRequest",

@@ -516,12 +516,14 @@ libospf_err_t ospf_neighbor_record_request(ospf_engine_impl_t *impl,
                                            uint32_t router_id,
                                            uint32_t raw_type,
                                            uint32_t id,
-                                           uint32_t adv_router)
+                                           uint32_t adv_router,
+                                           int *added)
 {
     ospf_neighbor_t *neighbor;
 
-    if (impl == NULL)
+    if (impl == NULL || added == NULL)
         return LIBOSPF_ERR_INVALID;
+    *added = 0;
 
     neighbor = find_neighbor(impl, if_id, router_id);
     if (neighbor == NULL)
@@ -544,6 +546,7 @@ libospf_err_t ospf_neighbor_record_request(ospf_engine_impl_t *impl,
     neighbor->request_raw_type = raw_type;
     neighbor->request_id = id;
     neighbor->request_adv_router = adv_router;
+    *added = 1;
     return LIBOSPF_OK;
 }
 

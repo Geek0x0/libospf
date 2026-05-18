@@ -69,7 +69,7 @@ static libospf_err_t reserve_lsa_event(ospf_engine_impl_t *impl,
 }
 
 static void abort_reserved_lsa_event(libospf_event_t *event,
-                                     ospf_queue_node_t *node)
+                                     ospf_queue_node_t **node)
 {
     ospf_queue_abort_reserved_push(node);
     libospf_event_destroy(event);
@@ -290,7 +290,7 @@ static libospf_err_t install_event_and_flood(ospf_engine_impl_t *impl,
 
     rc = libospf_lsdb_install(&impl->lsdb, lsa);
     if (rc != LIBOSPF_OK) {
-        abort_reserved_lsa_event(event, event_node);
+        abort_reserved_lsa_event(event, &event_node);
         return rc;
     }
 
@@ -500,8 +500,14 @@ libospf_err_t ospf_origin_refresh_v2_network_lsa(ospf_engine_impl_t *impl,
                                    iface->config.ipv4_addr,
                                    impl->config.router_id);
     if (existing != NULL &&
-        existing->sequence == OSPF_V2_ROUTER_LSA_MAX_SEQUENCE)
+        existing->sequence == OSPF_V2_ROUTER_LSA_MAX_SEQUENCE) {
+        rc = lsa_copy(&lsa, existing);
+        if (rc != LIBOSPF_OK) {
+            libospf_lsa_destroy(&lsa);
+            return rc;
+        }
         lsa.age = OSPF_V2_LSA_MAX_AGE;
+    }
 
     rc = install_event_and_flood(impl, iface, &lsa);
     libospf_lsa_destroy(&lsa);

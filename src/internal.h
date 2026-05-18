@@ -219,7 +219,7 @@ libospf_err_t ospf_queue_reserve_push(ospf_queue_t *queue, void *item,
                                       ospf_queue_node_t **node_out);
 void ospf_queue_commit_reserved_push(ospf_queue_t *queue,
                                      ospf_queue_node_t *node);
-void ospf_queue_abort_reserved_push(ospf_queue_node_t *node);
+void ospf_queue_abort_reserved_push(ospf_queue_node_t **node);
 void *ospf_queue_pop(ospf_queue_t *queue);
 size_t ospf_queue_count(const ospf_queue_t *queue);
 

@@ -92,12 +92,19 @@ void ospf_queue_commit_reserved_push(ospf_queue_t *queue,
     queue->count++;
 }
 
-void ospf_queue_abort_reserved_push(ospf_queue_node_t *node)
+void ospf_queue_abort_reserved_push(ospf_queue_node_t **node)
 {
-    if (node != NULL && node->committed)
+    ospf_queue_node_t *reserved;
+
+    if (node == NULL || *node == NULL)
         return;
 
-    libospf_free(node);
+    reserved = *node;
+    *node = NULL;
+    if (reserved->committed)
+        return;
+
+    libospf_free(reserved);
 }
 
 void *ospf_queue_pop(ospf_queue_t *queue)

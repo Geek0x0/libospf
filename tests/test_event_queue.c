@@ -174,6 +174,51 @@ static void queue_reserved_push_commit_is_single_use(void)
     ospf_queue_free(queue);
 }
 
+static void queue_reserved_push_abort_clears_reservation(void)
+{
+    ospf_queue_t *queue;
+    ospf_queue_node_t *node = NULL;
+    int item = 1;
+
+    queue = ospf_queue_new(NULL);
+    TEST_ASSERT(queue != NULL);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_queue_reserve_push(queue, &item, &node));
+    TEST_ASSERT(node != NULL);
+
+    ospf_queue_abort_reserved_push(&node);
+    TEST_ASSERT(node == NULL);
+    ospf_queue_abort_reserved_push(&node);
+
+    TEST_ASSERT_EQ_SIZE(0, ospf_queue_count(queue));
+    TEST_ASSERT(ospf_queue_pop(queue) == NULL);
+
+    ospf_queue_free(queue);
+}
+
+static void queue_reserved_push_commit_after_abort_is_ignored(void)
+{
+    ospf_queue_t *queue;
+    ospf_queue_node_t *node = NULL;
+    int item = 1;
+
+    queue = ospf_queue_new(NULL);
+    TEST_ASSERT(queue != NULL);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_queue_reserve_push(queue, &item, &node));
+    TEST_ASSERT(node != NULL);
+
+    ospf_queue_abort_reserved_push(&node);
+    ospf_queue_commit_reserved_push(queue, node);
+
+    TEST_ASSERT_EQ_SIZE(0, ospf_queue_count(queue));
+    TEST_ASSERT(ospf_queue_pop(queue) == NULL);
+
+    ospf_queue_free(queue);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -187,6 +232,10 @@ int main(void)
         {"queue handles null inputs", queue_handles_null_inputs},
         {"queue reserved push commit is single-use",
          queue_reserved_push_commit_is_single_use},
+        {"queue reserved push abort clears reservation",
+         queue_reserved_push_abort_clears_reservation},
+        {"queue reserved push commit after abort is ignored",
+         queue_reserved_push_commit_after_abort_is_ignored},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

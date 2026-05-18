@@ -429,6 +429,60 @@ static void test_nssa_translation_elects_highest_router_id(void)
     libospf_lsa_destroy(&translated);
 }
 
+static void test_nssa_translation_rejects_short_type7_body(void)
+{
+    const uint32_t candidates[] = {0x04040404u};
+    libospf_lsa_t nssa_lsa;
+    libospf_lsa_t translated;
+    uint8_t nssa_body[16];
+    int did_translate = 1;
+
+    make_external_lsa(&nssa_lsa, LIBOSPF_LSA_NSSA, 0xcb007700u,
+                      0x02020202u, 0xffffff00u, 30u, 1, nssa_body,
+                      sizeof(nssa_body));
+    nssa_lsa.body_len = 12u;
+    nssa_lsa.length = 32u;
+    libospf_lsa_init(&translated);
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_BAD_LEN,
+        ospf_origin_translate_v2_nssa_lsa(0x04040404u, candidates,
+                                          sizeof(candidates) /
+                                              sizeof(candidates[0]),
+                                          &nssa_lsa, &translated,
+                                          &did_translate));
+    TEST_ASSERT_EQ_INT(0, did_translate);
+
+    libospf_lsa_destroy(&translated);
+}
+
+static void test_nssa_translation_rejects_partial_tos_type7_body(void)
+{
+    const uint32_t candidates[] = {0x04040404u};
+    libospf_lsa_t nssa_lsa;
+    libospf_lsa_t translated;
+    uint8_t nssa_body[20];
+    int did_translate = 1;
+
+    make_external_lsa(&nssa_lsa, LIBOSPF_LSA_NSSA, 0xcb007800u,
+                      0x02020202u, 0xffffff00u, 30u, 1, nssa_body,
+                      sizeof(nssa_body));
+    nssa_lsa.body_len = sizeof(nssa_body);
+    nssa_lsa.length = 40u;
+    libospf_lsa_init(&translated);
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_BAD_LEN,
+        ospf_origin_translate_v2_nssa_lsa(0x04040404u, candidates,
+                                          sizeof(candidates) /
+                                              sizeof(candidates[0]),
+                                          &nssa_lsa, &translated,
+                                          &did_translate));
+    TEST_ASSERT_EQ_INT(0, did_translate);
+
+    libospf_lsa_destroy(&translated);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -442,6 +496,10 @@ int main(void)
          test_spf_v2_nssa_type7_type1_beats_type2},
         {"nssa translation elects highest router id",
          test_nssa_translation_elects_highest_router_id},
+        {"nssa translation rejects short type7 body",
+         test_nssa_translation_rejects_short_type7_body},
+        {"nssa translation rejects partial tos type7 body",
+         test_nssa_translation_rejects_partial_tos_type7_body},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

@@ -10,6 +10,7 @@
 #define OSPF_V2_ROUTER_LSA_WIRE_LEN 48u
 #define OSPF_V2_NETWORK_LSA_BASE_BODY_LEN 4u
 #define OSPF_V2_SUMMARY_LSA_BODY_LEN 8u
+#define OSPF_V2_EXTERNAL_LSA_MIN_BODY_LEN 16u
 #define OSPF_V2_LSA_HEADER_LEN 20u
 #define OSPF_V2_ROUTER_LSA_INITIAL_SEQUENCE 0x80000001u
 #define OSPF_V2_ROUTER_LSA_MAX_SEQUENCE 0x7fffffffu
@@ -52,6 +53,11 @@ libospf_err_t ospf_origin_translate_v2_nssa_lsa(
         return LIBOSPF_ERR_INVALID;
 
     *did_translate = 0;
+    if (nssa_lsa->body == NULL ||
+        nssa_lsa->body_len < OSPF_V2_EXTERNAL_LSA_MIN_BODY_LEN ||
+        ((nssa_lsa->body_len - 4u) % 12u) != 0u)
+        return LIBOSPF_ERR_BAD_LEN;
+
     if ((nssa_lsa->options & OSPF_V2_OPTION_NP) == 0)
         return LIBOSPF_OK;
 

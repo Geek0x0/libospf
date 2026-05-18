@@ -34,6 +34,12 @@ a clean `THREADSAFE=1` verification gate, and `THREADSAFE=0`
 sanitizer-backed tests/examples when the compiler supports the configured
 sanitizer flags.
 
+Run the optional FRR integration harness:
+
+```sh
+LIBOSPF_RUN_INTEGRATION=1 make integration
+```
+
 ## Symbol policy
 
 Shared-library exported symbols must start with `libospf_` and must not expose
@@ -56,7 +62,15 @@ The FRR integration harness is skipped by default. Run it explicitly with:
 LIBOSPF_RUN_INTEGRATION=1 make integration
 ```
 
-The integration scripts require root privileges or equivalent raw socket
-capabilities. They also expect FRR daemons such as `ospfd` or `ospf6d` to be
-available in `PATH`. Without `LIBOSPF_RUN_INTEGRATION=1`, the integration target
-does not perform privileged network checks.
+The Milestone A harness targets FRR `ospfd` interoperability for the supported
+OSPFv2 point-to-point single-area path. The scripts require:
+
+- `ip`
+- `ospfd`
+- `vtysh`
+- root privileges or equivalent raw socket capability
+
+Without `LIBOSPF_RUN_INTEGRATION=1`, the integration target does not perform
+privileged network checks. When enabled but the required tools or privileges
+are unavailable, the integration scripts skip with code 77 and skip messages
+rather than reporting a pass.

@@ -57,6 +57,10 @@ released with `libospf_lsdb_snapshot_destroy()`. The current SPF loader treats
 the snapshot as a boundary and computes the supported root OSPFv2 intra-area
 route subset from that immutable snapshot.
 
+`libospf_engine_lsdb_snapshot()` returns an owned LSDB snapshot cloned from the
+engine's internal database. The caller releases it with
+`libospf_lsdb_snapshot_destroy()`.
+
 ## Engine Protocol Boundary
 
 The engine handles core datagram validation, Hello admission, basic Neighbor
@@ -83,6 +87,11 @@ transit-network routes through attached Network-LSAs. OSPFv2 simple and
 cryptographic authentication are verified through an optional interface
 keyring; OSPFv2 cryptographic authentication trailers are modeled in the packet
 API.
+
+Applications own sockets, packet I/O integration, and route installation. The
+engine queues outgoing datagrams and exposes route extraction data; callers
+decide how to send packets and whether or how to install routes into the
+operating system.
 
 ## Threading
 

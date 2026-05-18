@@ -294,7 +294,7 @@ static libospf_err_t install_event_and_flood(ospf_engine_impl_t *impl,
         return rc;
     }
 
-    ospf_queue_commit_reserved_push(impl->events, event_node);
+    ospf_queue_commit_reserved_push(impl->events, &event_node);
 
     /*
      * LSDB installation and the matching event are committed before flooding.

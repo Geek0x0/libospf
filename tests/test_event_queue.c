@@ -163,12 +163,16 @@ static void queue_reserved_push_commit_is_single_use(void)
                        ospf_queue_reserve_push(queue, &item, &node));
     TEST_ASSERT(node != NULL);
 
-    ospf_queue_commit_reserved_push(queue, node);
-    ospf_queue_commit_reserved_push(queue, node);
+    ospf_queue_commit_reserved_push(queue, &node);
+    TEST_ASSERT(node == NULL);
+    ospf_queue_commit_reserved_push(queue, &node);
+    ospf_queue_abort_reserved_push(&node);
 
     TEST_ASSERT_EQ_SIZE(1, ospf_queue_count(queue));
     TEST_ASSERT(ospf_queue_pop(queue) == &item);
     TEST_ASSERT_EQ_SIZE(0, ospf_queue_count(queue));
+    ospf_queue_commit_reserved_push(queue, &node);
+    ospf_queue_abort_reserved_push(&node);
     TEST_ASSERT(ospf_queue_pop(queue) == NULL);
 
     ospf_queue_free(queue);
@@ -211,7 +215,7 @@ static void queue_reserved_push_commit_after_abort_is_ignored(void)
     TEST_ASSERT(node != NULL);
 
     ospf_queue_abort_reserved_push(&node);
-    ospf_queue_commit_reserved_push(queue, node);
+    ospf_queue_commit_reserved_push(queue, &node);
 
     TEST_ASSERT_EQ_SIZE(0, ospf_queue_count(queue));
     TEST_ASSERT(ospf_queue_pop(queue) == NULL);

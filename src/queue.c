@@ -54,7 +54,7 @@ libospf_err_t ospf_queue_push(ospf_queue_t *queue, void *item)
     if (rc != LIBOSPF_OK)
         return rc;
 
-    ospf_queue_commit_reserved_push(queue, node);
+    ospf_queue_commit_reserved_push(queue, &node);
     return LIBOSPF_OK;
 }
 
@@ -78,18 +78,25 @@ libospf_err_t ospf_queue_reserve_push(ospf_queue_t *queue, void *item,
 }
 
 void ospf_queue_commit_reserved_push(ospf_queue_t *queue,
-                                     ospf_queue_node_t *node)
+                                     ospf_queue_node_t **node)
 {
-    if (queue == NULL || node == NULL || node->committed)
+    ospf_queue_node_t *reserved;
+
+    if (queue == NULL || node == NULL || *node == NULL)
         return;
 
-    node->committed = 1;
+    reserved = *node;
+    if (reserved->committed)
+        return;
+
+    reserved->committed = 1;
     if (queue->tail != NULL)
-        queue->tail->next = node;
+        queue->tail->next = reserved;
     else
-        queue->head = node;
-    queue->tail = node;
+        queue->head = reserved;
+    queue->tail = reserved;
     queue->count++;
+    *node = NULL;
 }
 
 void ospf_queue_abort_reserved_push(ospf_queue_node_t **node)

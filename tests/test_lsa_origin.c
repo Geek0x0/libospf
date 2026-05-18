@@ -542,6 +542,91 @@ test_tick_deadline_flushes_network_lsa_when_last_full_neighbor_drops(void)
 }
 
 static void
+test_tick_deadline_failed_network_lsa_flush_is_retried(void)
+{
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    const libospf_lsa_t *installed;
+    libospf_rx_meta_t meta;
+    uint8_t hello[sizeof(fixture_ospfv2_hello_noauth) + sizeof(uint32_t)];
+    size_t hello_len = 0;
+    libospf_err_t rc;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_addr = 0x0a000002u;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.priority = 1;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 40000));
+    drain_events(&engine);
+    drain_outgoing(&engine);
+
+    init_meta(&meta);
+    build_hello_from_router(0x01010101u, cfg.router_id, hello, sizeof(hello),
+                            &hello_len);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello, hello_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+    drain_events(&engine);
+    drain_outgoing(&engine);
+
+    impl = (ospf_engine_impl_t *)engine.impl;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, ospf_origin_refresh_self_lsas(impl));
+    drain_events(&engine);
+    drain_outgoing(&engine);
+    impl->interfaces[0].hello_deadline_ms = 90000;
+
+    alloc_tracker_reset(&tracker);
+    tracker.fail_after = 2;
+    allocator.malloc_fn = alloc_tracker_malloc;
+    allocator.calloc_fn = alloc_tracker_calloc;
+    allocator.realloc_fn = alloc_tracker_realloc;
+    allocator.free_fn = alloc_tracker_free;
+    allocator.ctx = &tracker;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+    rc = libospf_engine_tick(&engine, 80000);
+    libospf_allocator_reset();
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM, rc);
+
+    installed = libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_NETWORK, if_cfg.ipv4_addr,
+                                    cfg.router_id);
+    TEST_ASSERT(installed != NULL);
+    TEST_ASSERT_EQ_INT(0u, installed->age);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 80001));
+    installed = libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_NETWORK, if_cfg.ipv4_addr,
+                                    cfg.router_id);
+    TEST_ASSERT(installed != NULL);
+    TEST_ASSERT_EQ_INT(3600u, installed->age);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void
 test_one_way_hello_flushes_network_lsa_when_last_full_neighbor_drops(void)
 {
     libospf_engine_t engine;
@@ -639,6 +724,91 @@ test_one_way_hello_flushes_network_lsa_when_last_full_neighbor_drops(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_one_way_hello_failed_network_lsa_flush_is_retried(void)
+{
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    const libospf_lsa_t *installed;
+    libospf_rx_meta_t meta;
+    uint8_t hello[sizeof(fixture_ospfv2_hello_noauth) + sizeof(uint32_t)];
+    size_t hello_len = 0;
+    libospf_err_t rc;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_addr = 0x0a000002u;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.priority = 1;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 40000));
+    drain_events(&engine);
+    drain_outgoing(&engine);
+
+    init_meta(&meta);
+    build_hello_from_router(0x01010101u, cfg.router_id, hello, sizeof(hello),
+                            &hello_len);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello, hello_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+    drain_events(&engine);
+    drain_outgoing(&engine);
+
+    impl = (ospf_engine_impl_t *)engine.impl;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, ospf_origin_refresh_self_lsas(impl));
+    drain_events(&engine);
+    drain_outgoing(&engine);
+
+    build_hello_from_router(0x01010101u, 0x04040404u, hello, sizeof(hello),
+                            &hello_len);
+    alloc_tracker_reset(&tracker);
+    tracker.fail_after = 3;
+    allocator.malloc_fn = alloc_tracker_malloc;
+    allocator.calloc_fn = alloc_tracker_calloc;
+    allocator.realloc_fn = alloc_tracker_realloc;
+    allocator.free_fn = alloc_tracker_free;
+    allocator.ctx = &tracker;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+    rc = libospf_engine_feed_datagram(&engine, if_id, &meta, hello, hello_len);
+    libospf_allocator_reset();
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM, rc);
+
+    installed = libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_NETWORK, if_cfg.ipv4_addr,
+                                    cfg.router_id);
+    TEST_ASSERT(installed != NULL);
+    TEST_ASSERT_EQ_INT(0u, installed->age);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 40001));
+    installed = libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_NETWORK, if_cfg.ipv4_addr,
+                                    cfg.router_id);
+    TEST_ASSERT(installed != NULL);
+    TEST_ASSERT_EQ_INT(3600u, installed->age);
+
+    libospf_engine_destroy(&engine);
+}
+
 static void test_broadcast_leaving_dr_flushes_self_network_lsa(void)
 {
     libospf_engine_t engine;
@@ -715,6 +885,62 @@ static void test_broadcast_leaving_dr_flushes_self_network_lsa(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
     TEST_ASSERT_EQ_INT(if_id, out.if_id);
     libospf_outgoing_destroy(&out);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_pending_flush_does_not_flush_after_dr_refresh(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    const libospf_lsa_t *installed;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_addr = 0x0a000002u;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.priority = 1;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x03030303u,
+                           LIBOSPF_NEIGHBOR_FULL));
+
+    impl = (ospf_engine_impl_t *)engine.impl;
+    iface = &impl->interfaces[0];
+    iface->state = LIBOSPF_INTERFACE_DR;
+    iface->designated_router = cfg.router_id;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_refresh_v2_network_lsa(impl, iface));
+    drain_events(&engine);
+    drain_outgoing(&engine);
+
+    iface->pending_v2_network_lsa_flush = 1;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_refresh_v2_network_lsa(impl, iface));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_retry_pending_v2_network_lsas(impl));
+
+    installed = libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_NETWORK, if_cfg.ipv4_addr,
+                                    cfg.router_id);
+    TEST_ASSERT(installed != NULL);
+    TEST_ASSERT_EQ_INT(0u, installed->age);
 
     libospf_engine_destroy(&engine);
 }
@@ -1292,10 +1518,16 @@ int main(void)
          test_refresh_flushes_network_lsa_when_last_full_neighbor_drops},
         {"tick deadline flushes network lsa when last full neighbor drops",
          test_tick_deadline_flushes_network_lsa_when_last_full_neighbor_drops},
+        {"tick deadline failed network lsa flush is retried",
+         test_tick_deadline_failed_network_lsa_flush_is_retried},
         {"one-way hello flushes network lsa when last full neighbor drops",
          test_one_way_hello_flushes_network_lsa_when_last_full_neighbor_drops},
+        {"one-way hello failed network lsa flush is retried",
+         test_one_way_hello_failed_network_lsa_flush_is_retried},
         {"broadcast leaving dr flushes self network lsa",
          test_broadcast_leaving_dr_flushes_self_network_lsa},
+        {"pending flush does not flush after DR refresh",
+         test_pending_flush_does_not_flush_after_dr_refresh},
         {"broadcast leaving dr flushes max sequence network lsa",
          test_broadcast_leaving_dr_flushes_max_sequence_network_lsa},
         {"refresh flushes max sequence network lsa",

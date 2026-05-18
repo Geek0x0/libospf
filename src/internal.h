@@ -313,11 +313,15 @@ libospf_err_t ospf_origin_build_v2_network_lsa(uint32_t router_id,
 libospf_err_t ospf_origin_refresh_v2_router_lsa(ospf_engine_impl_t *impl);
 libospf_err_t ospf_origin_refresh_v2_network_lsa(ospf_engine_impl_t *impl,
                                                  const ospf_interface_t *iface);
+libospf_err_t ospf_origin_refresh_v2_network_lsa_with_retry(
+    ospf_engine_impl_t *impl, ospf_interface_t *iface);
 libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl);
 libospf_err_t ospf_origin_retry_pending_v2_network_lsas(
     ospf_engine_impl_t *impl);
 libospf_err_t ospf_origin_flush_v2_network_lsa(ospf_engine_impl_t *impl,
                                                const ospf_interface_t *iface);
+libospf_err_t ospf_origin_flush_v2_network_lsa_with_retry(
+    ospf_engine_impl_t *impl, ospf_interface_t *iface);
 #ifdef LIBOSPF_ENABLE_TEST_API
 libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
                                          libospf_if_id_t if_id,

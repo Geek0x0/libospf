@@ -527,6 +527,31 @@ libospf_err_t ospf_origin_refresh_v2_network_lsa(ospf_engine_impl_t *impl,
     return rc;
 }
 
+libospf_err_t ospf_origin_refresh_v2_network_lsa_with_retry(
+    ospf_engine_impl_t *impl, ospf_interface_t *iface)
+{
+    libospf_err_t rc;
+
+    rc = ospf_origin_refresh_v2_network_lsa(impl, iface);
+    if (iface == NULL)
+        return rc;
+
+    if (rc != LIBOSPF_OK) {
+        if (iface->config.version == LIBOSPF_VERSION_2 &&
+            iface->config.type == LIBOSPF_IF_BROADCAST &&
+            iface->state == LIBOSPF_INTERFACE_DR)
+            iface->pending_v2_network_lsa_refresh = 1;
+        return rc;
+    }
+
+    iface->pending_v2_network_lsa_refresh = 0;
+    if (iface->config.version == LIBOSPF_VERSION_2 &&
+        iface->config.type == LIBOSPF_IF_BROADCAST &&
+        iface->state == LIBOSPF_INTERFACE_DR)
+        iface->pending_v2_network_lsa_flush = 0;
+    return LIBOSPF_OK;
+}
+
 static libospf_err_t refresh_v2_network_lsas(ospf_engine_impl_t *impl)
 {
     libospf_err_t rc;
@@ -587,6 +612,31 @@ libospf_err_t ospf_origin_flush_v2_network_lsa(ospf_engine_impl_t *impl,
     return rc;
 }
 
+libospf_err_t ospf_origin_flush_v2_network_lsa_with_retry(
+    ospf_engine_impl_t *impl, ospf_interface_t *iface)
+{
+    libospf_err_t rc;
+
+    rc = ospf_origin_flush_v2_network_lsa(impl, iface);
+    if (iface == NULL)
+        return rc;
+
+    if (rc != LIBOSPF_OK) {
+        if (iface->config.version == LIBOSPF_VERSION_2 &&
+            iface->config.type == LIBOSPF_IF_BROADCAST &&
+            iface->state != LIBOSPF_INTERFACE_DR)
+            iface->pending_v2_network_lsa_flush = 1;
+        return rc;
+    }
+
+    iface->pending_v2_network_lsa_flush = 0;
+    if (iface->config.version == LIBOSPF_VERSION_2 &&
+        iface->config.type == LIBOSPF_IF_BROADCAST &&
+        iface->state != LIBOSPF_INTERFACE_DR)
+        iface->pending_v2_network_lsa_refresh = 0;
+    return LIBOSPF_OK;
+}
+
 libospf_err_t ospf_origin_retry_pending_v2_network_lsas(
     ospf_engine_impl_t *impl)
 {
@@ -599,16 +649,18 @@ libospf_err_t ospf_origin_retry_pending_v2_network_lsas(
         ospf_interface_t *iface = &impl->interfaces[i];
 
         if (iface->pending_v2_network_lsa_flush) {
-            rc = ospf_origin_flush_v2_network_lsa(impl, iface);
-            if (rc != LIBOSPF_OK)
-                return rc;
-            iface->pending_v2_network_lsa_flush = 0;
+            if (iface->state == LIBOSPF_INTERFACE_DR) {
+                iface->pending_v2_network_lsa_flush = 0;
+            } else {
+                rc = ospf_origin_flush_v2_network_lsa_with_retry(impl, iface);
+                if (rc != LIBOSPF_OK)
+                    return rc;
+            }
         }
         if (iface->pending_v2_network_lsa_refresh) {
-            rc = ospf_origin_refresh_v2_network_lsa(impl, iface);
+            rc = ospf_origin_refresh_v2_network_lsa_with_retry(impl, iface);
             if (rc != LIBOSPF_OK)
                 return rc;
-            iface->pending_v2_network_lsa_refresh = 0;
         }
     }
 

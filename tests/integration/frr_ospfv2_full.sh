@@ -52,6 +52,10 @@ if ! ip netns exec "$NS" build/threadsafe-0/examples/frr_ospfv2_peer veth-lib 2.
 fi
 
 if ip netns exec "$NS" vtysh -c "show ip ospf neighbor" | grep -q "Full"; then
+    ip netns exec "$NS" vtysh -c "show ip ospf database router" >"$TMPDIR_INT/frr-db.txt"
+    grep -q "Router Link States" "$TMPDIR_INT/frr-db.txt"
+    grep -q "1.1.1.1" "$TMPDIR_INT/frr-db.txt"
+    grep -q "2.2.2.2" "$TMPDIR_INT/frr-db.txt"
     echo "PASS $NAME"
     exit 0
 fi

@@ -12,13 +12,18 @@ libospf_int_require_cmd "$NAME" ospfd
 libospf_int_require_cmd "$NAME" vtysh
 
 TMPDIR_INT=$(libospf_int_tmpdir)
-NS=libospf-ospfv2-$$
-trap 'libospf_int_cleanup_host_links veth-frr veth-lib; libospf_int_cleanup_ns "$NS"; rm -rf "$TMPDIR_INT"' EXIT INT TERM
+BASE=lf$$
+NS=${BASE}-ns
+HOST_FRR=${BASE}-frrh
+HOST_LIB=${BASE}-libh
+trap 'libospf_int_cleanup_host_links "$HOST_FRR" "$HOST_LIB"; libospf_int_cleanup_ns "$NS"; rm -rf "$TMPDIR_INT"' EXIT INT TERM
 
 ip netns add "$NS"
-ip link add veth-frr type veth peer name veth-lib
-ip link set veth-frr netns "$NS"
-ip link set veth-lib netns "$NS"
+ip link add "$HOST_FRR" type veth peer name "$HOST_LIB"
+ip link set "$HOST_FRR" netns "$NS"
+ip link set "$HOST_LIB" netns "$NS"
+ip -n "$NS" link set "$HOST_FRR" name veth-frr
+ip -n "$NS" link set "$HOST_LIB" name veth-lib
 ip -n "$NS" addr add 10.0.0.1/30 dev veth-frr
 ip -n "$NS" addr add 10.0.0.2/30 dev veth-lib
 ip -n "$NS" link set lo up
@@ -42,7 +47,7 @@ interface veth-frr
 !
 EOF_CONF
 
-ip netns exec "$NS" ospfd -f "$TMPDIR_INT/ospfd.conf" -i "$TMPDIR_INT/ospfd.pid" -z "$TMPDIR_INT/zserv.api" -A 127.0.0.1 -P 2604 -d
+libospf_int_start_ospfd "$NAME" "$NS" "$TMPDIR_INT/ospfd.conf" "$TMPDIR_INT/ospfd.pid" "$TMPDIR_INT/zserv.api" /tmp/libospf-frr-ospfv2.log
 
 THREADSAFE=0 BUILD_ROOT=build make examples >/dev/null
 if ! ip netns exec "$NS" build/threadsafe-0/examples/frr_ospfv2_peer veth-lib 2.2.2.2 0.0.0.0 10.0.0.2 255.255.255.252 6 >"$TMPDIR_INT/peer.log" 2>&1; then

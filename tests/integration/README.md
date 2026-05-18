@@ -1,7 +1,7 @@
 # Integration Harness
 
-These scripts are optional placeholders for future full-system checks against
-FRR `ospfd` and `ospf6d`.
+These scripts are optional full-system checks against FRR. They are skipped by
+default so the normal verification path stays local and unprivileged.
 
 Run them only when the host is prepared for raw sockets, routing daemons, and
 network namespace or interface setup:
@@ -10,6 +10,11 @@ network namespace or interface setup:
 LIBOSPF_RUN_INTEGRATION=1 make integration
 ```
 
-The harness requires root or equivalent capabilities for raw sockets and must
-find the relevant FRR daemon in `PATH`. Without `LIBOSPF_RUN_INTEGRATION=1`,
-each script skips cleanly.
+`frr_ospfv2_full.sh` is the active optional Milestone A OSPFv2
+point-to-point FRR `ospfd` harness. It requires `LIBOSPF_RUN_INTEGRATION=1`,
+root or equivalent raw-socket capability, and tools such as `ip`, `ospfd`, and
+`vtysh` in `PATH`. When those prerequisites are unavailable, it may skip with
+exit 77 and a skip message.
+
+`frr_ospfv3_full.sh` remains a placeholder for future OSPFv3 full-system
+checks.

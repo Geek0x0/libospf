@@ -63,7 +63,7 @@ LIBOSPF_RUN_INTEGRATION=1 make integration
 ```
 
 The Milestone A harness targets FRR `ospfd` interoperability for the supported
-OSPFv2 point-to-point single-area path. The scripts require:
+OSPFv2 point-to-point single-area path. The OSPFv2 Milestone A script requires:
 
 - `ip`
 - `ospfd`

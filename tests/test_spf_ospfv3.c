@@ -497,6 +497,22 @@ static void test_spf_v3_rejects_unrelated_malformed_link_lsa(void)
                               LIBOSPF_ERR_BAD_LEN);
 }
 
+static void test_spf_v3_rejects_routerless_malformed_link_lsa(void)
+{
+    libospf_lsa_t link_lsa;
+    uint8_t link_body[25];
+    uint8_t link_local[16] = {0};
+    const libospf_lsa_t *items[1];
+
+    make_link_lsa(&link_lsa, 77u, 0x02020202u, link_local, NULL, 0u, 0u,
+                  link_body, sizeof(link_body));
+
+    items[0] = &link_lsa;
+
+    expect_snapshot_run_error(items, sizeof(items) / sizeof(items[0]),
+                              LIBOSPF_ERR_BAD_LEN);
+}
+
 static void test_spf_v3_rejects_unreachable_malformed_intra_prefix_lsa(void)
 {
     libospf_lsa_t root_lsa;
@@ -520,6 +536,25 @@ static void test_spf_v3_rejects_unreachable_malformed_intra_prefix_lsa(void)
                               LIBOSPF_ERR_BAD_LEN);
 }
 
+static void
+test_spf_v3_rejects_routerless_malformed_intra_prefix_lsa(void)
+{
+    libospf_lsa_t prefix_lsa;
+    uint8_t prefix_fragment[3] = {0};
+    uint8_t prefix_body[15];
+    const libospf_lsa_t *items[1];
+
+    make_intra_area_prefix_lsa(
+        &prefix_lsa, 99u, 0x03030303u, OSPF_V3_ROUTER_LSA_RAW_TYPE, 0u,
+        0x03030303u, prefix_fragment, sizeof(prefix_fragment), 1u,
+        prefix_body, sizeof(prefix_body));
+
+    items[0] = &prefix_lsa;
+
+    expect_snapshot_run_error(items, sizeof(items) / sizeof(items[0]),
+                              LIBOSPF_ERR_BAD_LEN);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -535,8 +570,12 @@ int main(void)
          test_spf_v3_intra_area_prefix_lsa_referencing_network_lsa},
         {"spf v3 rejects unrelated malformed Link-LSA",
          test_spf_v3_rejects_unrelated_malformed_link_lsa},
+        {"spf v3 rejects routerless malformed Link-LSA",
+         test_spf_v3_rejects_routerless_malformed_link_lsa},
         {"spf v3 rejects unreachable malformed Intra-Area-Prefix-LSA",
          test_spf_v3_rejects_unreachable_malformed_intra_prefix_lsa},
+        {"spf v3 rejects routerless malformed Intra-Area-Prefix-LSA",
+         test_spf_v3_rejects_routerless_malformed_intra_prefix_lsa},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

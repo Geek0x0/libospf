@@ -1672,16 +1672,16 @@ static libospf_err_t spf_run_v3(ospf_spf_impl_t *impl)
             prefix_count++;
     }
 
-    if (router_count == 0u)
-        return LIBOSPF_OK;
-
-    routers = libospf_calloc(router_count, sizeof(*routers));
-    router_distances = libospf_calloc(router_count, sizeof(*router_distances));
-    router_parent = libospf_calloc(router_count, sizeof(*router_parent));
-    router_first_hop_router =
-        libospf_calloc(router_count, sizeof(*router_first_hop_router));
-    router_first_hop_interface =
-        libospf_calloc(router_count, sizeof(*router_first_hop_interface));
+    if (router_count != 0u) {
+        routers = libospf_calloc(router_count, sizeof(*routers));
+        router_distances =
+            libospf_calloc(router_count, sizeof(*router_distances));
+        router_parent = libospf_calloc(router_count, sizeof(*router_parent));
+        router_first_hop_router =
+            libospf_calloc(router_count, sizeof(*router_first_hop_router));
+        router_first_hop_interface =
+            libospf_calloc(router_count, sizeof(*router_first_hop_interface));
+    }
     if (network_count != 0u) {
         networks = libospf_calloc(network_count, sizeof(*networks));
         network_distances =
@@ -1698,9 +1698,10 @@ static libospf_err_t spf_run_v3(ospf_spf_impl_t *impl)
     if (prefix_count != 0u)
         prefixes = libospf_calloc(prefix_count, sizeof(*prefixes));
 
-    if (routers == NULL || router_distances == NULL ||
-        router_parent == NULL || router_first_hop_router == NULL ||
-        router_first_hop_interface == NULL ||
+    if ((router_count != 0u &&
+         (routers == NULL || router_distances == NULL ||
+          router_parent == NULL || router_first_hop_router == NULL ||
+          router_first_hop_interface == NULL)) ||
         (network_count != 0u &&
          (networks == NULL || network_distances == NULL ||
           network_parent == NULL || network_first_hop_router == NULL ||
@@ -1731,6 +1732,9 @@ static libospf_err_t spf_run_v3(ospf_spf_impl_t *impl)
     err = spf_v3_validate_lsas(routers, router_count, networks, network_count,
                                links, link_count, prefixes, prefix_count);
     if (err != LIBOSPF_OK)
+        goto cleanup;
+
+    if (router_count == 0u)
         goto cleanup;
 
     err = spf_v3_compute_distances(

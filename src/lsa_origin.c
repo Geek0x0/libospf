@@ -17,6 +17,17 @@
 #define OSPF_V2_LSA_MAX_AGE 3600u
 #define OSPF_V2_P2P_DEFAULT_COST 10u
 #define OSPF_V2_OPTION_NP 0x08u
+#define OSPF_V3_LINK_LSA_BASE_BODY_LEN 24u
+#define OSPF_V3_INTRA_AREA_PREFIX_BASE_BODY_LEN 12u
+#define OSPF_V3_LSA_HEADER_LEN 20u
+#define OSPF_V3_LSA_SCOPE_AREA 0x2000u
+
+typedef struct ospf_v3_prefix_spec {
+    uint8_t length;
+    uint8_t options;
+    uint16_t metric;
+    uint8_t bytes[16];
+} ospf_v3_prefix_spec_t;
 
 static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
 {
@@ -176,25 +187,37 @@ static libospf_err_t queue_lsa_update(ospf_engine_impl_t *impl,
                                       const libospf_lsa_t *lsa)
 {
     libospf_packet_t update;
+    libospf_packet_io_context_t ctx;
     libospf_outgoing_t out;
     size_t written = 0;
     libospf_err_t rc;
 
     memset(&out, 0, sizeof(out));
+    memset(&ctx, 0, sizeof(ctx));
     libospf_packet_init(&update);
-    update.version = LIBOSPF_VERSION_2;
+    update.version = iface->config.version;
     update.type = LIBOSPF_PACKET_LS_UPDATE;
     update.raw_type = LIBOSPF_PACKET_LS_UPDATE;
     update.header.router_id = impl->config.router_id;
     update.header.area_id = iface->config.area_id;
+    update.header.instance_id = iface->config.instance_id;
     update.body.ls_update.lsa_count = 1;
     update.body.ls_update.lsas = (libospf_lsa_t *)lsa;
 
     out.if_id = iface->id;
     out.ttl = 1;
-    out.dst.family = LIBOSPF_ADDR_FAMILY_IPV4;
-    out.dst.bytes.ipv4[0] = 224;
-    out.dst.bytes.ipv4[3] = 5;
+    if (iface->config.version == LIBOSPF_VERSION_2) {
+        out.dst.family = LIBOSPF_ADDR_FAMILY_IPV4;
+        out.dst.bytes.ipv4[0] = 224;
+        out.dst.bytes.ipv4[3] = 5;
+    } else {
+        ctx.src = iface->config.tx_src;
+        ctx.dst.family = LIBOSPF_ADDR_FAMILY_IPV6;
+        ctx.dst.bytes.ipv6[0] = 0xff;
+        ctx.dst.bytes.ipv6[1] = 0x02;
+        ctx.dst.bytes.ipv6[15] = 0x05;
+        out.dst = ctx.dst;
+    }
     out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
     if (out.data == NULL) {
         update.body.ls_update.lsas = NULL;
@@ -203,8 +226,13 @@ static libospf_err_t queue_lsa_update(ospf_engine_impl_t *impl,
         return LIBOSPF_ERR_NOMEM;
     }
 
-    rc = libospf_packet_write(&update, out.data, LIBOSPF_MAX_PACKET_LEN,
-                              &written);
+    if (iface->config.version == LIBOSPF_VERSION_3)
+        rc = libospf_packet_write_with_context(&update, &ctx, out.data,
+                                               LIBOSPF_MAX_PACKET_LEN,
+                                               &written);
+    else
+        rc = libospf_packet_write(&update, out.data, LIBOSPF_MAX_PACKET_LEN,
+                                  &written);
     update.body.ls_update.lsas = NULL;
     update.body.ls_update.lsa_count = 0;
     libospf_packet_destroy(&update);
@@ -367,8 +395,10 @@ static libospf_err_t install_event_and_flood(ospf_engine_impl_t *impl,
     for (size_t i = 0; i < impl->interface_count; i++) {
         const ospf_interface_t *iface = &impl->interfaces[i];
 
-        if (iface->config.version != LIBOSPF_VERSION_2 ||
+        if (iface->config.version != origin_iface->config.version ||
             iface->config.area_id != origin_iface->config.area_id ||
+            (lsa->scope == LIBOSPF_LSA_SCOPE_LINK &&
+             iface->id != origin_iface->id) ||
             !interface_has_exchange_neighbor(impl, iface->id))
             continue;
 
@@ -542,6 +572,164 @@ libospf_err_t ospf_origin_build_v2_summary_lsa(uint32_t router_id,
         libospf_lsa_destroy(lsa);
 
     return rc;
+}
+
+static size_t v3_prefix_wire_prefix_len(uint8_t prefix_len)
+{
+    return ((size_t)prefix_len + 31u) / 32u * 4u;
+}
+
+static libospf_err_t v3_prefixes_body_len(const ospf_v3_prefix_spec_t *prefixes,
+                                          size_t prefix_count,
+                                          size_t base_len,
+                                          size_t *body_len_out)
+{
+    size_t body_len;
+
+    if (body_len_out == NULL || (prefixes == NULL && prefix_count != 0))
+        return LIBOSPF_ERR_INVALID;
+
+    body_len = base_len;
+    for (size_t i = 0; i < prefix_count; i++) {
+        size_t prefix_len;
+
+        if (prefixes[i].length > 128u)
+            return LIBOSPF_ERR_INVALID;
+        prefix_len = v3_prefix_wire_prefix_len(prefixes[i].length);
+        if (body_len > UINT16_MAX - OSPF_V3_LSA_HEADER_LEN - 4u ||
+            prefix_len >
+                UINT16_MAX - OSPF_V3_LSA_HEADER_LEN - body_len - 4u)
+            return LIBOSPF_ERR_INVALID;
+        body_len += 4u + prefix_len;
+    }
+
+    *body_len_out = body_len;
+    return LIBOSPF_OK;
+}
+
+static void write_v3_prefixes(uint8_t *body, size_t offset,
+                              const ospf_v3_prefix_spec_t *prefixes,
+                              size_t prefix_count)
+{
+    for (size_t i = 0; i < prefix_count; i++) {
+        size_t prefix_len = v3_prefix_wire_prefix_len(prefixes[i].length);
+
+        body[offset] = prefixes[i].length;
+        body[offset + 1u] = prefixes[i].options;
+        ospf_put_u16(body + offset + 2u, prefixes[i].metric);
+        if (prefix_len != 0)
+            memcpy(body + offset + 4u, prefixes[i].bytes, prefix_len);
+        offset += 4u + prefix_len;
+    }
+}
+
+static libospf_err_t finish_v3_origin_lsa(libospf_lsa_t *lsa, uint8_t *body,
+                                          size_t body_len)
+{
+    libospf_err_t rc;
+
+    lsa->length = (uint16_t)(OSPF_V3_LSA_HEADER_LEN + body_len);
+    lsa->body = body;
+    lsa->body_len = body_len;
+    rc = libospf_lsa_checksum(lsa, &lsa->checksum);
+    if (rc != LIBOSPF_OK)
+        libospf_lsa_destroy(lsa);
+    return rc;
+}
+
+libospf_err_t
+ospf_origin_build_v3_link_lsa(uint32_t router_id, uint32_t interface_id,
+                              uint8_t priority, uint32_t options,
+                              const uint8_t link_local[16],
+                              const ospf_v3_prefix_spec_t *prefixes,
+                              size_t prefix_count, libospf_lsa_t *lsa)
+{
+    uint8_t *body;
+    size_t body_len;
+    libospf_err_t rc;
+
+    if (lsa == NULL || link_local == NULL || options > 0x00ffffffu ||
+        prefix_count > UINT32_MAX)
+        return LIBOSPF_ERR_INVALID;
+
+    rc = v3_prefixes_body_len(prefixes, prefix_count,
+                              OSPF_V3_LINK_LSA_BASE_BODY_LEN, &body_len);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    body = libospf_calloc(body_len, sizeof(*body));
+    if (body == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    body[0] = priority;
+    body[1] = (uint8_t)(options >> 16);
+    body[2] = (uint8_t)(options >> 8);
+    body[3] = (uint8_t)options;
+    memcpy(body + 4u, link_local, 16u);
+    ospf_put_u32(body + 20u, (uint32_t)prefix_count);
+    write_v3_prefixes(body, OSPF_V3_LINK_LSA_BASE_BODY_LEN, prefixes,
+                      prefix_count);
+
+    libospf_lsa_destroy(lsa);
+    lsa->version = LIBOSPF_VERSION_3;
+    lsa->type = LIBOSPF_LSA_V3_LINK;
+    lsa->scope = LIBOSPF_LSA_SCOPE_LINK;
+    lsa->age = 0;
+    lsa->options = 0;
+    lsa->id = interface_id;
+    lsa->adv_router = router_id;
+    lsa->sequence = OSPF_V2_ROUTER_LSA_INITIAL_SEQUENCE;
+    lsa->raw_type = LIBOSPF_LSA_V3_LINK;
+
+    return finish_v3_origin_lsa(lsa, body, body_len);
+}
+
+libospf_err_t ospf_origin_build_v3_intra_area_prefix_lsa(
+    uint32_t router_id, uint32_t lsa_id, uint16_t ref_raw_type,
+    uint32_t ref_lsa_id, uint32_t ref_adv_router,
+    const ospf_v3_prefix_spec_t *prefixes, size_t prefix_count,
+    libospf_lsa_t *lsa)
+{
+    uint8_t *body;
+    size_t body_len;
+    libospf_err_t rc;
+
+    if (lsa == NULL || prefix_count > UINT16_MAX)
+        return LIBOSPF_ERR_INVALID;
+    if ((ref_raw_type & 0x1fffu) != LIBOSPF_LSA_ROUTER &&
+        (ref_raw_type & 0x1fffu) != LIBOSPF_LSA_NETWORK)
+        return LIBOSPF_ERR_INVALID;
+
+    rc = v3_prefixes_body_len(prefixes, prefix_count,
+                              OSPF_V3_INTRA_AREA_PREFIX_BASE_BODY_LEN,
+                              &body_len);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    body = libospf_calloc(body_len, sizeof(*body));
+    if (body == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    ospf_put_u16(body, (uint16_t)prefix_count);
+    ospf_put_u16(body + 2u, ref_raw_type);
+    ospf_put_u32(body + 4u, ref_lsa_id);
+    ospf_put_u32(body + 8u, ref_adv_router);
+    write_v3_prefixes(body, OSPF_V3_INTRA_AREA_PREFIX_BASE_BODY_LEN, prefixes,
+                      prefix_count);
+
+    libospf_lsa_destroy(lsa);
+    lsa->version = LIBOSPF_VERSION_3;
+    lsa->type = LIBOSPF_LSA_V3_INTRA_AREA_PREFIX;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa->age = 0;
+    lsa->options = 0;
+    lsa->id = lsa_id;
+    lsa->adv_router = router_id;
+    lsa->sequence = OSPF_V2_ROUTER_LSA_INITIAL_SEQUENCE;
+    lsa->raw_type = (uint16_t)(OSPF_V3_LSA_SCOPE_AREA |
+                               LIBOSPF_LSA_V3_INTRA_AREA_PREFIX);
+
+    return finish_v3_origin_lsa(lsa, body, body_len);
 }
 
 libospf_err_t ospf_origin_refresh_v2_summary_lsa(
@@ -796,6 +984,35 @@ libospf_err_t ospf_origin_retry_pending_v2_network_lsas(
     return LIBOSPF_OK;
 }
 
+static libospf_err_t refresh_v3_link_lsas(ospf_engine_impl_t *impl)
+{
+    libospf_err_t rc;
+
+    for (size_t i = 0; i < impl->interface_count; i++) {
+        const ospf_interface_t *iface = &impl->interfaces[i];
+        libospf_lsa_t lsa;
+
+        if (iface->config.version != LIBOSPF_VERSION_3 ||
+            iface->config.tx_src.family != LIBOSPF_ADDR_FAMILY_IPV6)
+            continue;
+
+        libospf_lsa_init(&lsa);
+        rc = ospf_origin_build_v3_link_lsa(
+            impl->config.router_id, iface->config.interface_id,
+            iface->config.priority, 0, iface->config.tx_src.bytes.ipv6, NULL,
+            0, &lsa);
+        if (rc != LIBOSPF_OK)
+            return rc;
+
+        rc = install_event_and_flood(impl, iface, &lsa);
+        libospf_lsa_destroy(&lsa);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    return LIBOSPF_OK;
+}
+
 libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl)
 {
     libospf_err_t rc;
@@ -812,6 +1029,10 @@ libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl)
         return rc;
 
     rc = refresh_v2_network_lsas(impl);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    rc = refresh_v3_link_lsas(impl);
     if (rc != LIBOSPF_OK)
         return rc;
 

@@ -497,6 +497,7 @@ static void test_spf_v2_router_lsa_stub_network_route(void)
     TEST_ASSERT_EQ_INT(24, route.prefix_len);
     TEST_ASSERT_EQ_INT(10, route.metric);
     TEST_ASSERT_EQ_INT(valid_cfg.router_id, route.adv_router);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ROUTE_PATH_INTRA_AREA, route.path_type);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_spf_pop_route(&spf, &route));
 
@@ -546,6 +547,7 @@ static void test_spf_v2_root_transit_link_installs_network_lsa_route(void)
     TEST_ASSERT_EQ_INT(24, route.prefix_len);
     TEST_ASSERT_EQ_INT(7, route.metric);
     TEST_ASSERT_EQ_INT(network_lsa.adv_router, route.adv_router);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ROUTE_PATH_INTRA_AREA, route.path_type);
     TEST_ASSERT_EQ_INT(LIBOSPF_ADDR_FAMILY_IPV4, route.next_hop.family);
     TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[0]);
     TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[1]);
@@ -779,6 +781,7 @@ static void test_spf_v2_installs_summary_after_intra_area_routes(void)
     TEST_ASSERT_EQ_INT(16, route.prefix_len);
     TEST_ASSERT_EQ_INT(0x00010203u, route.metric);
     TEST_ASSERT_EQ_INT(0x02020202u, route.adv_router);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ROUTE_PATH_INTER_AREA, route.path_type);
     TEST_ASSERT_EQ_INT(LIBOSPF_ADDR_FAMILY_IPV4, route.next_hop.family);
     TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[0]);
     TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[1]);
@@ -824,6 +827,7 @@ static void test_spf_v2_intra_area_route_wins_over_summary(void)
     TEST_ASSERT_EQ_INT(16, route.prefix_len);
     TEST_ASSERT_EQ_INT(100, route.metric);
     TEST_ASSERT_EQ_INT(valid_cfg.router_id, route.adv_router);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ROUTE_PATH_INTRA_AREA, route.path_type);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_spf_pop_route(&spf, &route));
 

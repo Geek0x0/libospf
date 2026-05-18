@@ -653,11 +653,12 @@ static int spf_path_type_is_external(libospf_route_path_type_t path_type)
 static libospf_err_t
 spf_external_lsa_route_fields(const libospf_lsa_t *lsa, uint32_t *prefix,
                               uint32_t *mask, uint8_t *prefix_len,
-                              uint32_t *metric,
+    uint32_t *metric,
                               libospf_route_path_type_t *path_type)
 {
     if (lsa->body == NULL ||
-        lsa->body_len < OSPF_V2_EXTERNAL_LSA_MIN_BODY_LEN)
+        lsa->body_len < OSPF_V2_EXTERNAL_LSA_MIN_BODY_LEN ||
+        ((lsa->body_len - 4u) % 12u) != 0u)
         return LIBOSPF_ERR_BAD_LEN;
 
     *mask = spf_get_u32(lsa->body);
@@ -731,7 +732,8 @@ spf_resolve_asbr(const libospf_lsa_t **routers, size_t router_count,
 static int
 spf_external_route_is_better(const libospf_route_t *current,
                              libospf_route_path_type_t path_type,
-                             uint32_t metric)
+                             uint32_t metric, uint32_t asbr_cost,
+                             uint32_t current_asbr_cost)
 {
     if (current->path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2 &&
         path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1)
@@ -739,6 +741,11 @@ spf_external_route_is_better(const libospf_route_t *current,
     if (current->path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1 &&
         path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2)
         return 0;
+
+    if (current->path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2 &&
+        path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2 &&
+        metric == current->metric)
+        return asbr_cost < current_asbr_cost;
 
     return metric < current->metric;
 }
@@ -757,6 +764,8 @@ spf_append_external_route(ospf_spf_impl_t *impl, const libospf_lsa_t *lsa,
     uint32_t asbr_cost;
     uint32_t first_hop;
     uint32_t route_metric;
+    uint32_t current_asbr_cost;
+    uint32_t current_first_hop;
     uint8_t prefix_len;
     libospf_route_path_type_t path_type;
     libospf_route_t *route;
@@ -793,7 +802,22 @@ spf_append_external_route(ospf_spf_impl_t *impl, const libospf_lsa_t *lsa,
         route = &impl->routes[route_index];
         if (!spf_path_type_is_external(route->path_type))
             return LIBOSPF_OK;
-        if (!spf_external_route_is_better(route, path_type, route_metric))
+        current_asbr_cost = UINT32_MAX;
+        if (route->path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2 &&
+            path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2 &&
+            route_metric == route->metric) {
+            err = spf_resolve_asbr(routers, router_count, asbr_summaries,
+                                   asbr_summary_count, router_distances,
+                                   router_first_hop, route->adv_router,
+                                   &current_asbr_cost, &current_first_hop,
+                                   &reachable);
+            if (err != LIBOSPF_OK)
+                return err;
+            if (!reachable)
+                return LIBOSPF_OK;
+        }
+        if (!spf_external_route_is_better(route, path_type, route_metric,
+                                          asbr_cost, current_asbr_cost))
             return LIBOSPF_OK;
     } else {
         route = &impl->routes[impl->route_count++];

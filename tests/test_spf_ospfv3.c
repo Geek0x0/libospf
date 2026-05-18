@@ -555,6 +555,27 @@ test_spf_v3_rejects_routerless_malformed_intra_prefix_lsa(void)
                               LIBOSPF_ERR_BAD_LEN);
 }
 
+static void test_spf_v3_rejects_invalid_intra_prefix_ref_type(void)
+{
+    libospf_lsa_t prefix_lsa;
+    uint8_t route_prefix[16] = {0};
+    uint8_t route_prefix_entry[12];
+    uint8_t prefix_body[24];
+    const libospf_lsa_t *items[1];
+
+    set_v6(route_prefix, 0x2001u, 0x0db8u, 0x23u, 0u, 0u, 0u, 0u, 0u);
+    put_prefix_entry(route_prefix_entry, 64u, 1u, route_prefix);
+    make_intra_area_prefix_lsa(
+        &prefix_lsa, 99u, 0x03030303u, 0x0001u, 0u, 0x03030303u,
+        route_prefix_entry, sizeof(route_prefix_entry), 1u, prefix_body,
+        sizeof(prefix_body));
+
+    items[0] = &prefix_lsa;
+
+    expect_snapshot_run_error(items, sizeof(items) / sizeof(items[0]),
+                              LIBOSPF_ERR_BAD_LEN);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -576,6 +597,8 @@ int main(void)
          test_spf_v3_rejects_unreachable_malformed_intra_prefix_lsa},
         {"spf v3 rejects routerless malformed Intra-Area-Prefix-LSA",
          test_spf_v3_rejects_routerless_malformed_intra_prefix_lsa},
+        {"spf v3 rejects invalid Intra-Area-Prefix-LSA ref type",
+         test_spf_v3_rejects_invalid_intra_prefix_ref_type},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

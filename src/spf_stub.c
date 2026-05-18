@@ -1061,6 +1061,12 @@ static libospf_err_t spf_v3_prefix_entry_next(const uint8_t *body,
     return LIBOSPF_OK;
 }
 
+static int spf_v3_intra_prefix_ref_type_valid(uint16_t ref_type)
+{
+    return ref_type == OSPF_V3_ROUTER_LSA_RAW_TYPE ||
+           ref_type == OSPF_V3_NETWORK_LSA_RAW_TYPE;
+}
+
 static libospf_err_t spf_v3_link_lsa_validate_prefixes(
     const libospf_lsa_t *lsa)
 {
@@ -1480,6 +1486,9 @@ static libospf_err_t spf_v3_intra_prefix_ref_cost(
     ref_adv_router = spf_get_u32(lsa->body + 8);
     *reachable = 0;
 
+    if (!spf_v3_intra_prefix_ref_type_valid(ref_type))
+        return LIBOSPF_ERR_BAD_LEN;
+
     if (ref_type == OSPF_V3_ROUTER_LSA_RAW_TYPE) {
         size_t router_index = spf_v3_find_router_ref_index(
             routers, router_count, ref_id, ref_adv_router);
@@ -1518,6 +1527,9 @@ static libospf_err_t spf_v3_count_intra_prefix_routes(
 
     if (lsa->body == NULL ||
         lsa->body_len < OSPF_V3_INTRA_AREA_PREFIX_LSA_BASE_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    if (!spf_v3_intra_prefix_ref_type_valid(spf_get_u16(lsa->body + 2)))
         return LIBOSPF_ERR_BAD_LEN;
 
     prefix_count = spf_get_u16(lsa->body);

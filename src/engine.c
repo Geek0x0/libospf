@@ -1703,6 +1703,7 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
         ospf_interface_t *current_iface = find_interface(impl, if_id);
         int adjacency_started = 0;
         int was_two_way_or_higher = 0;
+        int was_full = 0;
         uint32_t dd_sequence;
 
         if (current_iface == NULL) {
@@ -1714,11 +1715,27 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
             neighbor_state_at_least(impl, current_iface->id,
                                     pkt.header.router_id,
                                     LIBOSPF_NEIGHBOR_TWO_WAY);
+        was_full = neighbor_state_at_least(impl, current_iface->id,
+                                           pkt.header.router_id,
+                                           LIBOSPF_NEIGHBOR_FULL);
         rc = ospf_neighbor_on_hello(impl, current_iface, meta, &pkt);
         if (rc != LIBOSPF_OK) {
             ospf_lock_unlock(&impl->lock);
             libospf_packet_destroy(&pkt);
             return rc;
+        }
+        if (current_iface->config.version == LIBOSPF_VERSION_2 &&
+            current_iface->config.type == LIBOSPF_IF_BROADCAST &&
+            current_iface->state == LIBOSPF_INTERFACE_DR && was_full &&
+            !neighbor_state_at_least(impl, current_iface->id,
+                                     pkt.header.router_id,
+                                     LIBOSPF_NEIGHBOR_FULL)) {
+            rc = ospf_origin_refresh_v2_network_lsa(impl, current_iface);
+            if (rc != LIBOSPF_OK) {
+                ospf_lock_unlock(&impl->lock);
+                libospf_packet_destroy(&pkt);
+                return rc;
+            }
         }
         if (current_iface->config.version == LIBOSPF_VERSION_2 &&
             current_iface->config.type == LIBOSPF_IF_BROADCAST &&

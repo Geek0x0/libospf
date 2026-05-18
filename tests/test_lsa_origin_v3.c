@@ -132,6 +132,37 @@ static void test_v3_link_lsa_body_encodes_link_local_and_prefix_options(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_v3_link_lsa_masks_partial_prefix_and_zeroes_padding(void)
+{
+    static const uint8_t link_local[16] = {
+        0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x5e, 0xff, 0xfe, 0x00, 0x53, 0x01,
+    };
+    test_v3_prefix_t prefix;
+    libospf_lsa_t lsa;
+
+    set_prefix(&prefix, 65u, 0xa0, 10, 0x20);
+    prefix.bytes[8] = 0xff;
+    prefix.bytes[9] = 0xaa;
+    prefix.bytes[10] = 0xbb;
+    prefix.bytes[11] = 0xcc;
+    libospf_lsa_init(&lsa);
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        ospf_origin_build_v3_link_lsa(0x02020202u, 77u, 9u, 0x000013u,
+                                      link_local, &prefix, 1u, &lsa));
+
+    TEST_ASSERT_EQ_SIZE(40u, lsa.body_len);
+    TEST_ASSERT_EQ_INT(65u, lsa.body[24]);
+    TEST_ASSERT_EQ_INT(0x80u, lsa.body[36]);
+    TEST_ASSERT_EQ_INT(0x00u, lsa.body[37]);
+    TEST_ASSERT_EQ_INT(0x00u, lsa.body[38]);
+    TEST_ASSERT_EQ_INT(0x00u, lsa.body[39]);
+
+    libospf_lsa_destroy(&lsa);
+}
+
 static void test_v3_link_lsa_rejects_null_prefix_array_with_count(void)
 {
     static const uint8_t link_local[16] = {
@@ -251,6 +282,39 @@ static void test_v3_intra_area_prefix_lsa_references_network_lsa(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_v3_intra_area_prefix_lsa_requires_area_scoped_reference_type(
+    void)
+{
+    static const uint16_t accepted_refs[] = {0x2001u, 0x2002u};
+    static const uint16_t rejected_refs[] = {0x0001u, 0x4001u, 0x6001u};
+    test_v3_prefix_t prefix;
+    libospf_lsa_t lsa;
+
+    set_prefix(&prefix, 64, 0x20, 7, 0x20);
+    for (size_t i = 0; i < sizeof(accepted_refs) / sizeof(accepted_refs[0]);
+         i++) {
+        libospf_lsa_init(&lsa);
+        TEST_ASSERT_EQ_INT(
+            LIBOSPF_OK,
+            ospf_origin_build_v3_intra_area_prefix_lsa(
+                0x02020202u, 0u, accepted_refs[i], 0u, 0x02020202u, &prefix,
+                1u, &lsa));
+        TEST_ASSERT_EQ_INT(accepted_refs[i], get_be16(lsa.body + 2));
+        libospf_lsa_destroy(&lsa);
+    }
+
+    for (size_t i = 0; i < sizeof(rejected_refs) / sizeof(rejected_refs[0]);
+         i++) {
+        libospf_lsa_init(&lsa);
+        TEST_ASSERT_EQ_INT(
+            LIBOSPF_ERR_INVALID,
+            ospf_origin_build_v3_intra_area_prefix_lsa(
+                0x02020202u, 0u, rejected_refs[i], 0u, 0x02020202u, &prefix,
+                1u, &lsa));
+        libospf_lsa_destroy(&lsa);
+    }
+}
+
 static void test_v3_link_lsas_flood_only_on_matching_interface(void)
 {
     libospf_engine_config_t cfg;
@@ -353,6 +417,8 @@ int main(void)
     const test_case_t tests[] = {
         {"v3 link lsa body encodes link-local and prefix options",
          test_v3_link_lsa_body_encodes_link_local_and_prefix_options},
+        {"v3 link lsa masks partial prefix and zeroes padding",
+         test_v3_link_lsa_masks_partial_prefix_and_zeroes_padding},
         {"v3 link lsa rejects null prefix array with count",
          test_v3_link_lsa_rejects_null_prefix_array_with_count},
         {"v3 link lsa rejects invalid prefix length",
@@ -363,6 +429,8 @@ int main(void)
          test_v3_intra_area_prefix_lsa_references_router_lsa},
         {"v3 intra-area-prefix lsa references network lsa",
          test_v3_intra_area_prefix_lsa_references_network_lsa},
+        {"v3 intra-area-prefix lsa requires area-scoped reference type",
+         test_v3_intra_area_prefix_lsa_requires_area_scoped_reference_type},
         {"v3 link lsas flood only on matching interface",
          test_v3_link_lsas_flood_only_on_matching_interface},
     };

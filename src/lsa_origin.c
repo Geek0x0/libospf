@@ -579,6 +579,11 @@ static size_t v3_prefix_wire_prefix_len(uint8_t prefix_len)
     return ((size_t)prefix_len + 31u) / 32u * 4u;
 }
 
+static size_t v3_prefix_value_len(uint8_t prefix_len)
+{
+    return ((size_t)prefix_len + 7u) / 8u;
+}
+
 static libospf_err_t v3_prefixes_body_len(const ospf_v3_prefix_spec_t *prefixes,
                                           size_t prefix_count,
                                           size_t base_len,
@@ -613,12 +618,20 @@ static void write_v3_prefixes(uint8_t *body, size_t offset,
 {
     for (size_t i = 0; i < prefix_count; i++) {
         size_t prefix_len = v3_prefix_wire_prefix_len(prefixes[i].length);
+        size_t value_len = v3_prefix_value_len(prefixes[i].length);
 
         body[offset] = prefixes[i].length;
         body[offset + 1u] = prefixes[i].options;
         ospf_put_u16(body + offset + 2u, prefixes[i].metric);
-        if (prefix_len != 0)
-            memcpy(body + offset + 4u, prefixes[i].bytes, prefix_len);
+        if (value_len != 0) {
+            memcpy(body + offset + 4u, prefixes[i].bytes, value_len);
+            if ((prefixes[i].length % 8u) != 0u) {
+                uint8_t mask =
+                    (uint8_t)(0xffu << (8u - (prefixes[i].length % 8u)));
+
+                body[offset + 4u + value_len - 1u] &= mask;
+            }
+        }
         offset += 4u + prefix_len;
     }
 }
@@ -696,8 +709,8 @@ libospf_err_t ospf_origin_build_v3_intra_area_prefix_lsa(
 
     if (lsa == NULL || prefix_count > UINT16_MAX)
         return LIBOSPF_ERR_INVALID;
-    if ((ref_raw_type & 0x1fffu) != LIBOSPF_LSA_ROUTER &&
-        (ref_raw_type & 0x1fffu) != LIBOSPF_LSA_NETWORK)
+    if (ref_raw_type != (OSPF_V3_LSA_SCOPE_AREA | LIBOSPF_LSA_ROUTER) &&
+        ref_raw_type != (OSPF_V3_LSA_SCOPE_AREA | LIBOSPF_LSA_NETWORK))
         return LIBOSPF_ERR_INVALID;
 
     rc = v3_prefixes_body_len(prefixes, prefix_count,

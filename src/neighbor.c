@@ -272,6 +272,20 @@ static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
     return a + b;
 }
 
+static int neighbor_declares_self_dr(const ospf_neighbor_t *neighbor)
+{
+    return neighbor->designated_router == neighbor->router_id ||
+           (neighbor->ipv4_addr != 0u &&
+            neighbor->designated_router == neighbor->ipv4_addr);
+}
+
+static int neighbor_declares_self_bdr(const ospf_neighbor_t *neighbor)
+{
+    return neighbor->backup_designated_router == neighbor->router_id ||
+           (neighbor->ipv4_addr != 0u &&
+            neighbor->backup_designated_router == neighbor->ipv4_addr);
+}
+
 libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
                                      const ospf_interface_t *iface,
                                      const libospf_rx_meta_t *meta,
@@ -333,8 +347,15 @@ static int neighbor_should_be_adjacent(const ospf_engine_impl_t *impl,
         if (iface->state == LIBOSPF_INTERFACE_DR ||
             iface->state == LIBOSPF_INTERFACE_BACKUP)
             return 1;
-        if (neighbor->router_id == iface->designated_router ||
-            neighbor->router_id == iface->backup_designated_router)
+        if (neighbor->priority == 0 ||
+            neighbor->state < LIBOSPF_NEIGHBOR_TWO_WAY)
+            return 0;
+        if (neighbor->router_id == iface->designated_router &&
+            (neighbor_declares_self_dr(neighbor) ||
+             neighbor_declares_self_bdr(neighbor)))
+            return 1;
+        if (neighbor->router_id == iface->backup_designated_router &&
+            neighbor_declares_self_bdr(neighbor))
             return 1;
     }
 

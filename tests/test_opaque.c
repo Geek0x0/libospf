@@ -1,6 +1,10 @@
+#include <libospf/engine.h>
 #include <libospf/opaque.h>
+#include <libospf/packet.h>
 
 #include "test_main.h"
+
+#include <string.h>
 
 typedef struct callback_ctx {
     int originate_count;
@@ -10,6 +14,203 @@ typedef struct callback_ctx {
     libospf_lsa_type_t last_type;
     uint32_t last_id;
 } callback_ctx_t;
+
+typedef struct opaque_flood_fixture {
+    libospf_engine_t engine;
+    libospf_if_id_t rx_if;
+    libospf_if_id_t same_area_if;
+    libospf_if_id_t other_area_if;
+} opaque_flood_fixture_t;
+
+static libospf_interface_config_t make_v2_p2p_ifcfg(uint32_t area_id,
+                                                    uint32_t ipv4_addr)
+{
+    libospf_interface_config_t cfg;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version = LIBOSPF_VERSION_2;
+    cfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    cfg.area_id = area_id;
+    cfg.ipv4_addr = ipv4_addr;
+    cfg.ipv4_mask = 0xffffffffu;
+    cfg.mtu = 1500;
+    cfg.hello_interval_ms = 10000;
+    cfg.dead_interval_ms = 40000;
+    cfg.rxmt_interval_ms = 5000;
+
+    return cfg;
+}
+
+static void make_v2_meta(libospf_rx_meta_t *meta, uint32_t src, uint32_t dst)
+{
+    memset(meta, 0, sizeof(*meta));
+    meta->src.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    meta->src.bytes.ipv4[0] = (uint8_t)(src >> 24);
+    meta->src.bytes.ipv4[1] = (uint8_t)(src >> 16);
+    meta->src.bytes.ipv4[2] = (uint8_t)(src >> 8);
+    meta->src.bytes.ipv4[3] = (uint8_t)src;
+    meta->dst.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    meta->dst.bytes.ipv4[0] = (uint8_t)(dst >> 24);
+    meta->dst.bytes.ipv4[1] = (uint8_t)(dst >> 16);
+    meta->dst.bytes.ipv4[2] = (uint8_t)(dst >> 8);
+    meta->dst.bytes.ipv4[3] = (uint8_t)dst;
+    meta->ttl = 1;
+}
+
+static void drain_engine_events(libospf_engine_t *engine)
+{
+    libospf_event_t event;
+
+    while (libospf_engine_pop_event(engine, &event) == LIBOSPF_OK)
+        libospf_event_destroy(&event);
+}
+
+static void init_opaque_flood_fixture(opaque_flood_fixture_t *fixture)
+{
+    libospf_engine_config_t engine_cfg = {
+        .version_mode = LIBOSPF_ENGINE_VERSION_2,
+        .router_id = 0x02020202u,
+    };
+    libospf_interface_config_t ifcfg;
+
+    memset(fixture, 0, sizeof(*fixture));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_init(&fixture->engine, &engine_cfg));
+
+    ifcfg = make_v2_p2p_ifcfg(0, 0x0a000001u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&fixture->engine, &ifcfg,
+                                                   &fixture->rx_if));
+    ifcfg = make_v2_p2p_ifcfg(0, 0x0a000002u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&fixture->engine, &ifcfg,
+                                                   &fixture->same_area_if));
+    ifcfg = make_v2_p2p_ifcfg(1, 0x0a000003u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&fixture->engine, &ifcfg,
+                                                   &fixture->other_area_if));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &fixture->engine, fixture->rx_if, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &fixture->engine, fixture->same_area_if,
+                           0x03030303u, LIBOSPF_NEIGHBOR_FULL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &fixture->engine, fixture->other_area_if,
+                           0x04040404u, LIBOSPF_NEIGHBOR_FULL));
+
+    drain_engine_events(&fixture->engine);
+}
+
+static void build_opaque_lsa(libospf_lsa_t *lsa, libospf_lsa_scope_t scope,
+                             uint32_t sequence)
+{
+    uint16_t checksum = 0;
+    libospf_lsa_type_t lsa_type;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_opaque_lsa_type_for_scope(scope, &lsa_type));
+    libospf_lsa_init(lsa);
+    lsa->version = LIBOSPF_VERSION_2;
+    lsa->type = lsa_type;
+    lsa->raw_type = lsa_type;
+    lsa->scope = scope;
+    lsa->age = 1;
+    lsa->options = 0x02u;
+    lsa->id = LIBOSPF_OPAQUE_LSA_ID(7, 0x010203u);
+    lsa->adv_router = 0x01010101u;
+    lsa->sequence = sequence;
+    lsa->length = 20;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsa_checksum(lsa, &checksum));
+    lsa->checksum = checksum;
+}
+
+static void build_opaque_ls_update(uint8_t *buf, size_t buf_len,
+                                   size_t *written,
+                                   const libospf_lsa_t *lsa)
+{
+    libospf_packet_t pkt;
+    uint8_t raw_body[4u + 20u];
+    size_t lsa_len = 0;
+
+    memset(raw_body, 0, sizeof(raw_body));
+    raw_body[3] = 1;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_write(lsa, raw_body + 4,
+                                         sizeof(raw_body) - 4u, &lsa_len));
+    TEST_ASSERT_EQ_SIZE(20, lsa_len);
+
+    libospf_packet_init(&pkt);
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_LS_UPDATE;
+    pkt.raw_type = LIBOSPF_PACKET_LS_UPDATE;
+    pkt.header.router_id = 0x01010101u;
+    pkt.header.area_id = 0;
+    pkt.raw_body = raw_body;
+    pkt.raw_body_len = sizeof(raw_body);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, buf, buf_len, written));
+
+    pkt.raw_body = NULL;
+    pkt.raw_body_len = 0;
+    libospf_packet_destroy(&pkt);
+}
+
+static void drain_opaque_floods(libospf_engine_t *engine,
+                                libospf_if_id_t *flood_if_ids,
+                                size_t *flood_count)
+{
+    libospf_outgoing_t out;
+
+    *flood_count = 0;
+    while (libospf_engine_pop_outgoing(engine, &out) == LIBOSPF_OK) {
+        libospf_packet_t packet;
+        size_t consumed = 0;
+
+        libospf_packet_init(&packet);
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                           libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                                out.data, out.len,
+                                                &consumed));
+        TEST_ASSERT_EQ_SIZE(out.len, consumed);
+        if (packet.type == LIBOSPF_PACKET_LS_UPDATE) {
+            TEST_ASSERT(*flood_count < 4);
+            flood_if_ids[*flood_count] = out.if_id;
+            (*flood_count)++;
+            TEST_ASSERT_EQ_SIZE(1, packet.body.ls_update.lsa_count);
+        }
+        libospf_packet_destroy(&packet);
+        libospf_outgoing_destroy(&out);
+    }
+}
+
+static void feed_opaque_lsa_and_collect_floods(opaque_flood_fixture_t *fixture,
+                                               libospf_lsa_scope_t scope,
+                                               libospf_if_id_t *flood_if_ids,
+                                               size_t *flood_count)
+{
+    libospf_lsa_t lsa;
+    libospf_rx_meta_t meta;
+    uint8_t update[LIBOSPF_MAX_PACKET_LEN];
+    size_t update_len = 0;
+
+    build_opaque_lsa(&lsa, scope, 0x80000001u);
+    build_opaque_ls_update(update, sizeof(update), &update_len, &lsa);
+    make_v2_meta(&meta, 0x0a0000feu, 0xe0000005u);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(
+                           &fixture->engine, fixture->rx_if, &meta, update,
+                           update_len));
+    drain_opaque_floods(&fixture->engine, flood_if_ids, flood_count);
+
+    libospf_lsa_destroy(&lsa);
+}
 
 static libospf_err_t originate_cb(void *arg, libospf_lsa_t *lsa)
 {
@@ -242,6 +443,62 @@ static void test_opaque_lsa_scope_mapping_for_flooding(void)
                                                         &scope));
 }
 
+static void test_opaque_link_scope_is_not_flooded_to_other_interfaces(void)
+{
+    opaque_flood_fixture_t fixture;
+    libospf_if_id_t flood_if_ids[4];
+    size_t flood_count = 0;
+
+    init_opaque_flood_fixture(&fixture);
+    feed_opaque_lsa_and_collect_floods(&fixture, LIBOSPF_LSA_SCOPE_LINK,
+                                       flood_if_ids, &flood_count);
+
+    TEST_ASSERT_EQ_SIZE(0, flood_count);
+
+    libospf_engine_destroy(&fixture.engine);
+}
+
+static void test_opaque_area_scope_floods_only_same_area_interfaces(void)
+{
+    opaque_flood_fixture_t fixture;
+    libospf_if_id_t flood_if_ids[4];
+    size_t flood_count = 0;
+
+    init_opaque_flood_fixture(&fixture);
+    feed_opaque_lsa_and_collect_floods(&fixture, LIBOSPF_LSA_SCOPE_AREA,
+                                       flood_if_ids, &flood_count);
+
+    TEST_ASSERT_EQ_SIZE(1, flood_count);
+    TEST_ASSERT_EQ_INT(fixture.same_area_if, flood_if_ids[0]);
+
+    libospf_engine_destroy(&fixture.engine);
+}
+
+static void test_opaque_as_scope_floods_same_and_other_area_interfaces(void)
+{
+    opaque_flood_fixture_t fixture;
+    libospf_if_id_t flood_if_ids[4];
+    size_t flood_count = 0;
+    int saw_same_area = 0;
+    int saw_other_area = 0;
+
+    init_opaque_flood_fixture(&fixture);
+    feed_opaque_lsa_and_collect_floods(&fixture, LIBOSPF_LSA_SCOPE_AS,
+                                       flood_if_ids, &flood_count);
+
+    for (size_t i = 0; i < flood_count; i++) {
+        if (flood_if_ids[i] == fixture.same_area_if)
+            saw_same_area = 1;
+        if (flood_if_ids[i] == fixture.other_area_if)
+            saw_other_area = 1;
+    }
+    TEST_ASSERT_EQ_SIZE(2, flood_count);
+    TEST_ASSERT_EQ_INT(1, saw_same_area);
+    TEST_ASSERT_EQ_INT(1, saw_other_area);
+
+    libospf_engine_destroy(&fixture.engine);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -257,6 +514,12 @@ int main(void)
          test_callback_invocation_rejects_missing_callbacks},
         {"opaque LSA scope mapping for flooding",
          test_opaque_lsa_scope_mapping_for_flooding},
+        {"opaque link scope is not flooded to other interfaces",
+         test_opaque_link_scope_is_not_flooded_to_other_interfaces},
+        {"opaque area scope floods only same area interfaces",
+         test_opaque_area_scope_floods_only_same_area_interfaces},
+        {"opaque AS scope floods same and other area interfaces",
+         test_opaque_as_scope_floods_same_and_other_area_interfaces},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

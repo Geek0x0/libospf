@@ -512,6 +512,103 @@ static void test_broadcast_leaving_dr_flushes_max_sequence_network_lsa(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_refresh_flushes_max_sequence_network_lsa(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    libospf_lsa_t max_sequence_lsa;
+    const uint32_t routers[] = {0x02020202u, 0x03030303u};
+    const libospf_lsa_t *installed;
+    libospf_event_t event;
+    libospf_outgoing_t out;
+    libospf_packet_t packet;
+    size_t consumed = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_addr = 0x0a000002u;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.priority = 1;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x03030303u,
+                           LIBOSPF_NEIGHBOR_FULL));
+
+    drain_events(&engine);
+    drain_outgoing(&engine);
+
+    impl = (ospf_engine_impl_t *)engine.impl;
+    iface = &impl->interfaces[0];
+    iface->state = LIBOSPF_INTERFACE_DR;
+    iface->designated_router = cfg.router_id;
+
+    libospf_lsa_init(&max_sequence_lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        ospf_origin_build_v2_network_lsa(
+            cfg.router_id, if_cfg.ipv4_addr, if_cfg.ipv4_mask, routers, 2,
+            &max_sequence_lsa));
+    max_sequence_lsa.sequence = 0x7fffffffu;
+    max_sequence_lsa.checksum = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_checksum(&max_sequence_lsa,
+                                            &max_sequence_lsa.checksum));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(&impl->lsdb, &max_sequence_lsa));
+    libospf_lsa_destroy(&max_sequence_lsa);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_refresh_v2_network_lsa(impl, iface));
+
+    installed = libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_NETWORK, if_cfg.ipv4_addr,
+                                    cfg.router_id);
+    TEST_ASSERT(installed != NULL);
+    TEST_ASSERT_EQ_INT(3600u, installed->age);
+    TEST_ASSERT_EQ_INT(0x7fffffffu, installed->sequence);
+
+    libospf_event_init(&event);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &event));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_LSA_REPLACED, event.type);
+    TEST_ASSERT_EQ_INT(if_id, event.if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_NETWORK, event.data.lsa.lsa_type);
+    TEST_ASSERT_EQ_INT(if_cfg.ipv4_addr, event.data.lsa.lsa_id);
+    TEST_ASSERT_EQ_INT(cfg.router_id, event.data.lsa.advertising_router);
+    libospf_event_destroy(&event);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&packet);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(out.len, consumed);
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_LS_UPDATE, packet.type);
+    TEST_ASSERT_EQ_INT(1u, packet.body.ls_update.lsa_count);
+    TEST_ASSERT_EQ_INT(3600u, packet.body.ls_update.lsas[0].age);
+    TEST_ASSERT_EQ_INT(0x7fffffffu,
+                       packet.body.ls_update.lsas[0].sequence);
+    libospf_packet_destroy(&packet);
+    libospf_outgoing_destroy(&out);
+
+    libospf_engine_destroy(&engine);
+}
+
 static void test_refresh_twice_replaces_with_next_sequence(void)
 {
     libospf_engine_t engine;
@@ -834,6 +931,8 @@ int main(void)
          test_broadcast_leaving_dr_flushes_self_network_lsa},
         {"broadcast leaving dr flushes max sequence network lsa",
          test_broadcast_leaving_dr_flushes_max_sequence_network_lsa},
+        {"refresh flushes max sequence network lsa",
+         test_refresh_flushes_max_sequence_network_lsa},
         {"refresh twice replaces with next sequence",
          test_refresh_twice_replaces_with_next_sequence},
         {"refresh at max sequence defers wrap",

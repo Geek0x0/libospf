@@ -3,6 +3,7 @@
 struct ospf_queue_node {
     void *item;
     struct ospf_queue_node *next;
+    int committed;
 };
 
 struct ospf_queue {
@@ -71,6 +72,7 @@ libospf_err_t ospf_queue_reserve_push(ospf_queue_t *queue, void *item,
 
     node->item = item;
     node->next = NULL;
+    node->committed = 0;
     *node_out = node;
     return LIBOSPF_OK;
 }
@@ -78,9 +80,10 @@ libospf_err_t ospf_queue_reserve_push(ospf_queue_t *queue, void *item,
 void ospf_queue_commit_reserved_push(ospf_queue_t *queue,
                                      ospf_queue_node_t *node)
 {
-    if (queue == NULL || node == NULL)
+    if (queue == NULL || node == NULL || node->committed)
         return;
 
+    node->committed = 1;
     if (queue->tail != NULL)
         queue->tail->next = node;
     else
@@ -91,6 +94,9 @@ void ospf_queue_commit_reserved_push(ospf_queue_t *queue,
 
 void ospf_queue_abort_reserved_push(ospf_queue_node_t *node)
 {
+    if (node != NULL && node->committed)
+        return;
+
     libospf_free(node);
 }
 

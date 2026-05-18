@@ -468,6 +468,7 @@ static libospf_err_t refresh_v2_router_lsa(ospf_engine_impl_t *impl)
 libospf_err_t ospf_origin_refresh_v2_network_lsa(ospf_engine_impl_t *impl,
                                                  const ospf_interface_t *iface)
 {
+    const libospf_lsa_t *existing;
     uint32_t *routers = NULL;
     size_t router_count = 0;
     libospf_lsa_t lsa;
@@ -493,6 +494,14 @@ libospf_err_t ospf_origin_refresh_v2_network_lsa(ospf_engine_impl_t *impl,
     libospf_free(routers);
     if (rc != LIBOSPF_OK)
         return rc;
+
+    existing = libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                   LIBOSPF_LSA_NETWORK,
+                                   iface->config.ipv4_addr,
+                                   impl->config.router_id);
+    if (existing != NULL &&
+        existing->sequence == OSPF_V2_ROUTER_LSA_MAX_SEQUENCE)
+        lsa.age = OSPF_V2_LSA_MAX_AGE;
 
     rc = install_event_and_flood(impl, iface, &lsa);
     libospf_lsa_destroy(&lsa);

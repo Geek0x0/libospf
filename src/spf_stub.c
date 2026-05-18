@@ -173,9 +173,10 @@ static size_t spf_find_network_index(const libospf_lsa_t **networks,
     return network_count;
 }
 
-static libospf_err_t spf_router_lsa_has_p2p_link(const libospf_lsa_t *lsa,
-                                                 uint32_t peer_router_id,
-                                                 int *has_link)
+static libospf_err_t
+spf_router_lsa_find_p2p_link_data(const libospf_lsa_t *lsa,
+                                  uint32_t peer_router_id, int *has_link,
+                                  uint32_t *link_data)
 {
     uint16_t links;
     size_t offset = OSPF_V2_ROUTER_LSA_BASE_LEN;
@@ -196,6 +197,8 @@ static libospf_err_t spf_router_lsa_has_p2p_link(const libospf_lsa_t *lsa,
         if (link[8] == OSPF_V2_ROUTER_LINK_TYPE_P2P &&
             spf_get_u32(link) == peer_router_id) {
             *has_link = 1;
+            if (link_data != NULL)
+                *link_data = spf_get_u32(link + 4);
             break;
         }
     }
@@ -320,12 +323,13 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                     size_t w = spf_find_router_index(
                         routers, router_count, spf_get_u32(link));
                     int reverse = 0;
+                    uint32_t reverse_link_data = 0u;
 
                     if (w == router_count || done[w])
                         continue;
 
-                    err = spf_router_lsa_has_p2p_link(routers[w], lsa->id,
-                                                      &reverse);
+                    err = spf_router_lsa_find_p2p_link_data(
+                        routers[w], lsa->id, &reverse, &reverse_link_data);
                     if (err != LIBOSPF_OK) {
                         libospf_free(done);
                         return err;
@@ -338,7 +342,7 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                         router_distances[w] = best + metric;
                         router_parent[w] = v;
                         router_first_hop[w] =
-                            v == root ? spf_get_u32(link + 4)
+                            v == root ? reverse_link_data
                                       : router_first_hop[v];
                     }
                 } else if (link[8] == OSPF_V2_ROUTER_LINK_TYPE_TRANSIT) {

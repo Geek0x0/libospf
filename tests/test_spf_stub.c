@@ -683,6 +683,9 @@ static void test_spf_v2_remote_stub_route_has_neighbor_next_hop(void)
     TEST_ASSERT_EQ_INT(20, route.metric);
     TEST_ASSERT_EQ_INT(LIBOSPF_ADDR_FAMILY_IPV4, route.next_hop.family);
     TEST_ASSERT_EQ_INT(10, route.next_hop.bytes.ipv4[0]);
+    TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[1]);
+    TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[2]);
+    TEST_ASSERT_EQ_INT(2, route.next_hop.bytes.ipv4[3]);
 
     libospf_spf_destroy(&spf);
     libospf_lsdb_snapshot_destroy(&snapshot);

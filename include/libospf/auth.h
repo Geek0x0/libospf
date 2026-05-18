@@ -6,7 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Fixed maximum number of keys stored directly in a keyring. */
 #define LIBOSPF_AUTH_KEYRING_MAX_KEYS 16u
+
+/* Maximum algorithm name storage, including the terminating NUL. */
 #define LIBOSPF_AUTH_ALGORITHM_NAME_MAX 16u
 
 typedef struct libospf_auth_key {
@@ -66,14 +69,29 @@ LIBOSPF_API libospf_err_t
 libospf_auth_keyring_set_signer(libospf_auth_keyring_t *keyring,
                                 libospf_auth_digest_fn sign_fn,
                                 void *ctx);
+
+/*
+ * Stores a borrowed secret pointer; the caller must keep it alive until the
+ * keyring is destroyed/reinitialized or until future key replacement.
+ */
 LIBOSPF_API libospf_err_t
 libospf_auth_keyring_add_key(libospf_auth_keyring_t *keyring,
                              uint8_t key_id, const char *algorithm,
                              const uint8_t *secret, size_t secret_len,
                              uint8_t digest_len);
+
+/*
+ * Returned keys are owned by the keyring and must not be freed or mutated.
+ * Pointers are invalid after init/destroy or mutating keyring operations.
+ */
 LIBOSPF_API const libospf_auth_key_t *
 libospf_auth_keyring_lookup_key(const libospf_auth_keyring_t *keyring,
                                 uint8_t key_id);
+
+/*
+ * Returned keys are owned by the keyring and must not be freed or mutated.
+ * Pointers are invalid after init/destroy or mutating keyring operations.
+ */
 LIBOSPF_API const libospf_auth_key_t *
 libospf_auth_keyring_lookup_algorithm(const libospf_auth_keyring_t *keyring,
                                       const char *algorithm);

@@ -186,8 +186,16 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
         iface->backup_designated_router = old_bdr;
         iface->waiting_deadline_ms = old_waiting_deadline;
         iface->state = old_state;
+        return rc;
     }
-    return rc;
+    if (old_state == LIBOSPF_INTERFACE_DR &&
+        iface->state != LIBOSPF_INTERFACE_DR)
+        return ospf_origin_flush_v2_network_lsa(impl, iface);
+    if (old_state != LIBOSPF_INTERFACE_DR &&
+        iface->state == LIBOSPF_INTERFACE_DR)
+        return ospf_origin_refresh_self_lsas(impl);
+
+    return LIBOSPF_OK;
 }
 
 libospf_err_t ospf_interface_on_wait_timer(ospf_engine_impl_t *impl,

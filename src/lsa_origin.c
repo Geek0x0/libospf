@@ -8,8 +8,11 @@
 
 #define OSPF_V2_ROUTER_LSA_BODY_LEN 28u
 #define OSPF_V2_ROUTER_LSA_WIRE_LEN 48u
+#define OSPF_V2_NETWORK_LSA_BASE_BODY_LEN 4u
+#define OSPF_V2_LSA_HEADER_LEN 20u
 #define OSPF_V2_ROUTER_LSA_INITIAL_SEQUENCE 0x80000001u
 #define OSPF_V2_ROUTER_LSA_MAX_SEQUENCE 0x7fffffffu
+#define OSPF_V2_LSA_MAX_AGE 3600u
 #define OSPF_V2_P2P_DEFAULT_COST 10u
 
 static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
@@ -188,6 +191,121 @@ static int find_v2_p2p_full_adjacency(const ospf_engine_impl_t *impl,
     return 0;
 }
 
+static size_t count_full_neighbors_on_interface(const ospf_engine_impl_t *impl,
+                                                libospf_if_id_t if_id)
+{
+    size_t count = 0;
+
+    for (size_t i = 0; i < impl->neighbor_count; i++) {
+        const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+
+        if (neighbor->if_id == if_id &&
+            neighbor->state == LIBOSPF_NEIGHBOR_FULL)
+            count++;
+    }
+
+    return count;
+}
+
+static libospf_err_t collect_attached_routers(const ospf_engine_impl_t *impl,
+                                              const ospf_interface_t *iface,
+                                              uint32_t **routers_out,
+                                              size_t *router_count_out)
+{
+    uint32_t *routers;
+    size_t router_count;
+    size_t idx = 0;
+
+    if (routers_out == NULL || router_count_out == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    router_count = 1u + count_full_neighbors_on_interface(impl, iface->id);
+    routers = libospf_calloc(router_count, sizeof(*routers));
+    if (routers == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    routers[idx++] = impl->config.router_id;
+    for (size_t i = 0; i < impl->neighbor_count; i++) {
+        const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+
+        if (neighbor->if_id != iface->id ||
+            neighbor->state != LIBOSPF_NEIGHBOR_FULL)
+            continue;
+        routers[idx++] = neighbor->router_id;
+    }
+
+    *routers_out = routers;
+    *router_count_out = router_count;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t install_event_and_flood(ospf_engine_impl_t *impl,
+                                             const ospf_interface_t *origin_iface,
+                                             libospf_lsa_t *lsa)
+{
+    const libospf_lsa_t *existing;
+    libospf_event_type_t event_type;
+    libospf_err_t rc;
+
+    existing = libospf_lsdb_lookup(&impl->lsdb, lsa->scope, lsa->type,
+                                   lsa->id, lsa->adv_router);
+    if (existing != NULL &&
+        !origin_next_sequence(existing->sequence, &lsa->sequence)) {
+        /* Proper MaxSequenceNumber handling needs a MaxAge flush before wrap. */
+        return LIBOSPF_OK;
+    }
+
+    event_type = existing == NULL ? LIBOSPF_EVENT_LSA_INSTALLED
+                                  : LIBOSPF_EVENT_LSA_REPLACED;
+    if (existing != NULL) {
+        lsa->checksum = 0;
+        rc = libospf_lsa_checksum(lsa, &lsa->checksum);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    rc = libospf_lsdb_install(&impl->lsdb, lsa);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    rc = enqueue_lsa_event(impl, event_type, origin_iface->id, lsa);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    for (size_t i = 0; i < impl->interface_count; i++) {
+        const ospf_interface_t *iface = &impl->interfaces[i];
+
+        if (iface->config.version != LIBOSPF_VERSION_2 ||
+            iface->config.area_id != origin_iface->config.area_id ||
+            !interface_has_exchange_neighbor(impl, iface->id))
+            continue;
+
+        rc = queue_lsa_update(impl, iface, lsa);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t lsa_copy(libospf_lsa_t *dst, const libospf_lsa_t *src)
+{
+    libospf_err_t rc;
+
+    if (dst == NULL || src == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    libospf_lsa_destroy(dst);
+    *dst = *src;
+    dst->body = NULL;
+    dst->body_len = 0;
+    rc = ospf_memdup(&dst->body, &dst->body_len, src->body, src->body_len);
+    if (rc != LIBOSPF_OK)
+        libospf_lsa_init(dst);
+
+    return rc;
+}
+
 libospf_err_t ospf_origin_build_v2_router_lsa(uint32_t router_id,
                                               uint32_t peer_router_id,
                                               uint32_t link_data,
@@ -240,19 +358,64 @@ libospf_err_t ospf_origin_build_v2_router_lsa(uint32_t router_id,
     return rc;
 }
 
-libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl)
+libospf_err_t ospf_origin_build_v2_network_lsa(uint32_t router_id,
+                                               uint32_t lsa_id,
+                                               uint32_t network_mask,
+                                               const uint32_t *routers,
+                                               size_t router_count,
+                                               libospf_lsa_t *lsa)
+{
+    uint8_t *body;
+    size_t body_len;
+    libospf_err_t rc;
+
+    if (lsa == NULL || (routers == NULL && router_count != 0))
+        return LIBOSPF_ERR_INVALID;
+
+    if (router_count > (SIZE_MAX - OSPF_V2_NETWORK_LSA_BASE_BODY_LEN) / 4u)
+        return LIBOSPF_ERR_INVALID;
+
+    body_len = OSPF_V2_NETWORK_LSA_BASE_BODY_LEN + router_count * 4u;
+    if (body_len > UINT16_MAX - OSPF_V2_LSA_HEADER_LEN)
+        return LIBOSPF_ERR_INVALID;
+
+    body = libospf_calloc(body_len, sizeof(*body));
+    if (body == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    ospf_put_u32(body, network_mask);
+    for (size_t i = 0; i < router_count; i++)
+        ospf_put_u32(body + OSPF_V2_NETWORK_LSA_BASE_BODY_LEN + i * 4u,
+                     routers[i]);
+
+    libospf_lsa_destroy(lsa);
+    lsa->version = LIBOSPF_VERSION_2;
+    lsa->type = LIBOSPF_LSA_NETWORK;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa->age = 0;
+    lsa->options = 0x02;
+    lsa->id = lsa_id;
+    lsa->adv_router = router_id;
+    lsa->sequence = OSPF_V2_ROUTER_LSA_INITIAL_SEQUENCE;
+    lsa->length = (uint16_t)(OSPF_V2_LSA_HEADER_LEN + body_len);
+    lsa->body = body;
+    lsa->body_len = body_len;
+    lsa->raw_type = LIBOSPF_LSA_NETWORK;
+
+    rc = libospf_lsa_checksum(lsa, &lsa->checksum);
+    if (rc != LIBOSPF_OK)
+        libospf_lsa_destroy(lsa);
+
+    return rc;
+}
+
+static libospf_err_t refresh_v2_router_lsa(ospf_engine_impl_t *impl)
 {
     const ospf_interface_t *origin_iface = NULL;
     const ospf_neighbor_t *origin_neighbor = NULL;
-    const libospf_lsa_t *existing;
     libospf_lsa_t lsa;
-    libospf_event_type_t event_type;
     uint32_t stub_network;
-    size_t i;
     libospf_err_t rc;
-
-    if (impl == NULL)
-        return LIBOSPF_ERR_INVALID;
 
     if (!find_v2_p2p_full_adjacency(impl, &origin_iface, &origin_neighbor))
         return LIBOSPF_OK;
@@ -267,53 +430,107 @@ libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl)
     if (rc != LIBOSPF_OK)
         return rc;
 
-    existing = libospf_lsdb_lookup(&impl->lsdb, lsa.scope, lsa.type, lsa.id,
-                                   lsa.adv_router);
-    if (existing != NULL &&
-        !origin_next_sequence(existing->sequence, &lsa.sequence)) {
-        /* Proper MaxSequenceNumber handling needs a MaxAge flush before wrap. */
-        libospf_lsa_destroy(&lsa);
-        return LIBOSPF_OK;
-    }
+    rc = install_event_and_flood(impl, origin_iface, &lsa);
+    libospf_lsa_destroy(&lsa);
+    return rc;
+}
 
-    event_type = existing == NULL ? LIBOSPF_EVENT_LSA_INSTALLED
-                                  : LIBOSPF_EVENT_LSA_REPLACED;
-    if (existing != NULL) {
-        lsa.checksum = 0;
-        rc = libospf_lsa_checksum(&lsa, &lsa.checksum);
-        if (rc != LIBOSPF_OK) {
-            libospf_lsa_destroy(&lsa);
-            return rc;
-        }
-    }
+static libospf_err_t refresh_v2_network_lsas(ospf_engine_impl_t *impl)
+{
+    libospf_err_t rc;
 
-    rc = libospf_lsdb_install(&impl->lsdb, &lsa);
-    if (rc != LIBOSPF_OK) {
-        libospf_lsa_destroy(&lsa);
-        return rc;
-    }
-
-    rc = enqueue_lsa_event(impl, event_type, origin_iface->id, &lsa);
-    if (rc != LIBOSPF_OK) {
-        libospf_lsa_destroy(&lsa);
-        return rc;
-    }
-
-    for (i = 0; i < impl->interface_count; i++) {
+    for (size_t i = 0; i < impl->interface_count; i++) {
         const ospf_interface_t *iface = &impl->interfaces[i];
+        uint32_t *routers = NULL;
+        size_t router_count = 0;
+        libospf_lsa_t lsa;
 
         if (iface->config.version != LIBOSPF_VERSION_2 ||
-            iface->config.area_id != origin_iface->config.area_id ||
-            !interface_has_exchange_neighbor(impl, iface->id))
+            iface->config.type != LIBOSPF_IF_BROADCAST ||
+            iface->state != LIBOSPF_INTERFACE_DR ||
+            count_full_neighbors_on_interface(impl, iface->id) == 0)
             continue;
 
-        rc = queue_lsa_update(impl, iface, &lsa);
-        if (rc != LIBOSPF_OK) {
-            libospf_lsa_destroy(&lsa);
+        rc = collect_attached_routers(impl, iface, &routers, &router_count);
+        if (rc != LIBOSPF_OK)
             return rc;
-        }
+
+        libospf_lsa_init(&lsa);
+        rc = ospf_origin_build_v2_network_lsa(
+            impl->config.router_id, iface->config.ipv4_addr,
+            iface->config.ipv4_mask, routers, router_count, &lsa);
+        libospf_free(routers);
+        if (rc != LIBOSPF_OK)
+            return rc;
+
+        rc = install_event_and_flood(impl, iface, &lsa);
+        libospf_lsa_destroy(&lsa);
+        if (rc != LIBOSPF_OK)
+            return rc;
     }
 
+    return LIBOSPF_OK;
+}
+
+libospf_err_t ospf_origin_flush_v2_network_lsa(ospf_engine_impl_t *impl,
+                                               const ospf_interface_t *iface)
+{
+    const libospf_lsa_t *existing;
+    libospf_lsa_t lsa;
+    uint32_t *routers = NULL;
+    size_t router_count = 0;
+    libospf_err_t rc;
+
+    if (impl == NULL || iface == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    if (iface->config.version != LIBOSPF_VERSION_2 ||
+        iface->config.type != LIBOSPF_IF_BROADCAST)
+        return LIBOSPF_OK;
+
+    existing = libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                   LIBOSPF_LSA_NETWORK,
+                                   iface->config.ipv4_addr,
+                                   impl->config.router_id);
+
+    libospf_lsa_init(&lsa);
+    if (existing != NULL) {
+        rc = lsa_copy(&lsa, existing);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    } else {
+        rc = collect_attached_routers(impl, iface, &routers, &router_count);
+        if (rc != LIBOSPF_OK)
+            return rc;
+
+        rc = ospf_origin_build_v2_network_lsa(
+            impl->config.router_id, iface->config.ipv4_addr,
+            iface->config.ipv4_mask, routers, router_count, &lsa);
+        libospf_free(routers);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    lsa.age = OSPF_V2_LSA_MAX_AGE;
+    rc = install_event_and_flood(impl, iface, &lsa);
     libospf_lsa_destroy(&lsa);
+    return rc;
+}
+
+libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl)
+{
+    libospf_err_t rc;
+
+    if (impl == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    rc = refresh_v2_router_lsa(impl);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    rc = refresh_v2_network_lsas(impl);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
     return LIBOSPF_OK;
 }

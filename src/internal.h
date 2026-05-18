@@ -296,7 +296,15 @@ libospf_err_t ospf_origin_build_v2_router_lsa(uint32_t router_id,
                                               uint32_t stub_mask,
                                               uint16_t cost,
                                               libospf_lsa_t *lsa);
+libospf_err_t ospf_origin_build_v2_network_lsa(uint32_t router_id,
+                                               uint32_t lsa_id,
+                                               uint32_t network_mask,
+                                               const uint32_t *routers,
+                                               size_t router_count,
+                                               libospf_lsa_t *lsa);
 libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl);
+libospf_err_t ospf_origin_flush_v2_network_lsa(ospf_engine_impl_t *impl,
+                                               const ospf_interface_t *iface);
 #ifdef LIBOSPF_ENABLE_TEST_API
 libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
                                          libospf_if_id_t if_id,

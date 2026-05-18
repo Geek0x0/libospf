@@ -122,18 +122,20 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
 
     for (i = 0; i < impl->neighbor_count; i++) {
         const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+        int declares_self_dr;
 
         if (neighbor->if_id != iface->id ||
             neighbor->state < LIBOSPF_NEIGHBOR_TWO_WAY ||
             neighbor->priority == 0)
             continue;
 
+        declares_self_dr = neighbor_declares_self_dr(neighbor);
         election_consider(&best_eligible, neighbor->priority,
                           neighbor->router_id);
-        if (neighbor_declares_self_dr(neighbor))
+        if (declares_self_dr)
             election_consider(&declared_dr, neighbor->priority,
                               neighbor->router_id);
-        if (neighbor_declares_self_bdr(neighbor))
+        if (!declares_self_dr && neighbor_declares_self_bdr(neighbor))
             election_consider(&declared_bdr, neighbor->priority,
                               neighbor->router_id);
     }
@@ -154,7 +156,8 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
 
             if (neighbor->if_id != iface->id ||
                 neighbor->state < LIBOSPF_NEIGHBOR_TWO_WAY ||
-                neighbor->priority == 0 || neighbor->router_id == dr)
+                neighbor->priority == 0 || neighbor->router_id == dr ||
+                neighbor_declares_self_dr(neighbor))
                 continue;
             election_consider(&bdr, neighbor->priority, neighbor->router_id);
         }

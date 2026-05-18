@@ -161,6 +161,94 @@ static void build_ls_update(uint8_t *buf, size_t buf_len, size_t *written,
     libospf_packet_destroy(&pkt);
 }
 
+static void build_ls_request(uint8_t *buf, size_t buf_len, size_t *written,
+                             uint32_t area_id, uint32_t router_id,
+                             const libospf_lsa_t *lsa)
+{
+    libospf_packet_t pkt;
+    libospf_ls_request_entry_t request;
+
+    memset(&request, 0, sizeof(request));
+    request.type = lsa->raw_type;
+    request.id = lsa->id;
+    request.adv_router = lsa->adv_router;
+
+    libospf_packet_init(&pkt);
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_LS_REQ;
+    pkt.raw_type = LIBOSPF_PACKET_LS_REQ;
+    pkt.header.router_id = router_id;
+    pkt.header.area_id = area_id;
+    pkt.body.ls_req.request_count = 1;
+    pkt.body.ls_req.requests = &request;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, buf, buf_len, written));
+
+    pkt.body.ls_req.request_count = 0;
+    pkt.body.ls_req.requests = NULL;
+    libospf_packet_destroy(&pkt);
+}
+
+static void build_db_desc_with_lsa_header(uint8_t *buf, size_t buf_len,
+                                          size_t *written, uint32_t area_id,
+                                          uint32_t router_id,
+                                          uint8_t flags, uint32_t sequence,
+                                          const libospf_lsa_t *lsa)
+{
+    libospf_packet_t pkt;
+    uint8_t header[20];
+
+    memset(header, 0, sizeof(header));
+    put_u16(header, lsa->age);
+    header[2] = lsa->options;
+    header[3] = (uint8_t)lsa->raw_type;
+    put_u32(header + 4, lsa->id);
+    put_u32(header + 8, lsa->adv_router);
+    put_u32(header + 12, lsa->sequence);
+    put_u16(header + 16, lsa->checksum);
+    put_u16(header + 18, lsa->length);
+
+    libospf_packet_init(&pkt);
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_DB_DESC;
+    pkt.raw_type = LIBOSPF_PACKET_DB_DESC;
+    pkt.header.router_id = router_id;
+    pkt.header.area_id = area_id;
+    pkt.body.db_desc.interface_mtu = 1500u;
+    pkt.body.db_desc.options = 0x02u;
+    pkt.body.db_desc.flags = flags;
+    pkt.body.db_desc.sequence = sequence;
+    pkt.raw_body = header;
+    pkt.raw_body_len = sizeof(header);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, buf, buf_len, written));
+
+    pkt.raw_body = NULL;
+    pkt.raw_body_len = 0;
+    libospf_packet_destroy(&pkt);
+}
+
+static void set_neighbor_exchange_master(libospf_engine_t *engine,
+                                         libospf_if_id_t if_id,
+                                         uint32_t router_id,
+                                         uint32_t sequence)
+{
+    ospf_engine_impl_t *impl = (ospf_engine_impl_t *)engine->impl;
+    size_t i;
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        if (impl->neighbors[i].if_id == if_id &&
+            impl->neighbors[i].router_id == router_id) {
+            impl->neighbors[i].dd_master = 1;
+            impl->neighbors[i].dd_sequence = sequence;
+            impl->neighbors[i].dd_flags = 0x00u;
+            return;
+        }
+    }
+
+    TEST_ASSERT(0);
+}
+
 static libospf_interface_config_t make_p2p_ifcfg(uint32_t area_id)
 {
     libospf_interface_config_t cfg;
@@ -319,6 +407,175 @@ static void test_nssa_ls_update_ignores_type5_on_interface_area(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_pop_outgoing(&engine, &out));
     TEST_ASSERT_EQ_INT(if_id, out.if_id);
+    libospf_outgoing_destroy(&out);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_nssa_ls_request_does_not_send_forbidden_type5(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = {
+        .version_mode = LIBOSPF_ENGINE_VERSION_2,
+        .router_id = 0x01010101u,
+    };
+    libospf_interface_config_t ifcfg = make_p2p_ifcfg(1u);
+    libospf_if_id_t if_id = 0;
+    libospf_lsa_t type5;
+    libospf_lsa_t type7;
+    uint8_t type5_body[16];
+    uint8_t type7_body[16];
+    uint8_t request[256];
+    size_t request_len = 0;
+    libospf_rx_meta_t meta = make_meta();
+    libospf_outgoing_t out;
+    libospf_packet_t packet;
+    size_t consumed = 0;
+    ospf_engine_impl_t *impl;
+
+    make_external_lsa(&type5, LIBOSPF_LSA_AS_EXTERNAL, 0xcb007a00u,
+                      0x02020202u, 0xffffff00u, 20u, 0, type5_body,
+                      sizeof(type5_body));
+    make_external_lsa(&type7, LIBOSPF_LSA_NSSA, 0xcb007b00u, 0x02020202u,
+                      0xffffff00u, 20u, 0, type7_body, sizeof(type7_body));
+    finish_lsa_checksum(&type5);
+    finish_lsa_checksum(&type7);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 1u,
+                                               LIBOSPF_AREA_NSSA));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x02020202u,
+                           LIBOSPF_NEIGHBOR_FULL));
+    impl = (ospf_engine_impl_t *)engine.impl;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&impl->lsdb, &type5));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&impl->lsdb, &type7));
+    drain_events(&engine);
+
+    build_ls_request(request, sizeof(request), &request_len, 1u, 0x02020202u,
+                     &type5);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   request, request_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine, &out));
+
+    build_ls_request(request, sizeof(request), &request_len, 1u, 0x02020202u,
+                     &type7);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   request, request_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&packet);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_LS_UPDATE, packet.type);
+    TEST_ASSERT_EQ_SIZE(1u, packet.body.ls_update.lsa_count);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_NSSA,
+                       packet.body.ls_update.lsas[0].type);
+    libospf_packet_destroy(&packet);
+    libospf_outgoing_destroy(&out);
+
+    type5.body = NULL;
+    type5.body_len = 0;
+    type7.body = NULL;
+    type7.body_len = 0;
+    libospf_engine_destroy(&engine);
+}
+
+static void test_nssa_db_desc_does_not_request_forbidden_type5(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = {
+        .version_mode = LIBOSPF_ENGINE_VERSION_2,
+        .router_id = 0x01010101u,
+    };
+    libospf_interface_config_t ifcfg = make_p2p_ifcfg(1u);
+    libospf_if_id_t if_id = 0;
+    libospf_lsa_t type5;
+    libospf_lsa_t type7;
+    uint8_t type5_body[16];
+    uint8_t type7_body[16];
+    uint8_t db_desc[256];
+    size_t db_desc_len = 0;
+    libospf_rx_meta_t meta = make_meta();
+    libospf_outgoing_t out;
+    libospf_packet_t packet;
+    size_t consumed = 0;
+
+    make_external_lsa(&type5, LIBOSPF_LSA_AS_EXTERNAL, 0xcb007c00u,
+                      0x02020202u, 0xffffff00u, 20u, 0, type5_body,
+                      sizeof(type5_body));
+    make_external_lsa(&type7, LIBOSPF_LSA_NSSA, 0xcb007d00u, 0x02020202u,
+                      0xffffff00u, 20u, 0, type7_body, sizeof(type7_body));
+    finish_lsa_checksum(&type5);
+    finish_lsa_checksum(&type7);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 1u,
+                                               LIBOSPF_AREA_NSSA));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x02020202u,
+                           LIBOSPF_NEIGHBOR_EXCHANGE));
+    drain_events(&engine);
+
+    set_neighbor_exchange_master(&engine, if_id, 0x02020202u, 0x12345678u);
+    build_db_desc_with_lsa_header(db_desc, sizeof(db_desc), &db_desc_len, 1u,
+                                  0x02020202u, 0x02u, 0x12345678u, &type5);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   db_desc, db_desc_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&packet);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, packet.type);
+    libospf_packet_destroy(&packet);
+    libospf_outgoing_destroy(&out);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine, &out));
+
+    set_neighbor_exchange_master(&engine, if_id, 0x02020202u, 0x12345679u);
+    build_db_desc_with_lsa_header(db_desc, sizeof(db_desc), &db_desc_len, 1u,
+                                  0x02020202u, 0x02u, 0x12345679u, &type7);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   db_desc, db_desc_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&packet);
+    consumed = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_LS_REQ, packet.type);
+    TEST_ASSERT_EQ_SIZE(1u, packet.body.ls_req.request_count);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_NSSA, packet.body.ls_req.requests[0].type);
+    TEST_ASSERT_EQ_INT(type7.id, packet.body.ls_req.requests[0].id);
+    libospf_packet_destroy(&packet);
+    libospf_outgoing_destroy(&out);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&packet);
+    consumed = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, packet.type);
+    libospf_packet_destroy(&packet);
     libospf_outgoing_destroy(&out);
 
     libospf_engine_destroy(&engine);
@@ -548,6 +805,10 @@ int main(void)
          test_nssa_area_policy_blocks_type5_but_allows_type7},
         {"nssa ls update ignores type5 on interface area",
          test_nssa_ls_update_ignores_type5_on_interface_area},
+        {"nssa ls request does not send forbidden type5",
+         test_nssa_ls_request_does_not_send_forbidden_type5},
+        {"nssa db desc does not request forbidden type5",
+         test_nssa_db_desc_does_not_request_forbidden_type5},
         {"spf v2 nssa type7 adds nssa external route",
          test_spf_v2_nssa_type7_adds_nssa_external_route},
         {"spf v2 nssa type7 requires area reachable asbr",

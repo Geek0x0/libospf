@@ -494,6 +494,52 @@ static libospf_lsa_scope_t lsa_scope_from_request_type(libospf_version_t version
     return v2_lsa_scope_from_request_type(raw_type);
 }
 
+static libospf_lsa_type_t lsa_type_from_request_type(
+    libospf_version_t version, uint32_t raw_type)
+{
+    uint32_t function;
+
+    if (version == LIBOSPF_VERSION_3) {
+        function = raw_type & 0x1fffu;
+    } else {
+        function = raw_type;
+    }
+
+    switch (function) {
+    case LIBOSPF_LSA_ROUTER:
+        return LIBOSPF_LSA_ROUTER;
+    case LIBOSPF_LSA_NETWORK:
+        return LIBOSPF_LSA_NETWORK;
+    case LIBOSPF_LSA_SUMMARY:
+        return LIBOSPF_LSA_SUMMARY;
+    case LIBOSPF_LSA_ASBR_SUMMARY:
+        return LIBOSPF_LSA_ASBR_SUMMARY;
+    case LIBOSPF_LSA_AS_EXTERNAL:
+        return LIBOSPF_LSA_AS_EXTERNAL;
+    case LIBOSPF_LSA_NSSA:
+        return LIBOSPF_LSA_NSSA;
+    case LIBOSPF_LSA_OPAQUE_LINK:
+        return LIBOSPF_LSA_OPAQUE_LINK;
+    case LIBOSPF_LSA_OPAQUE_AREA:
+        return LIBOSPF_LSA_OPAQUE_AREA;
+    case LIBOSPF_LSA_OPAQUE_AS:
+        return LIBOSPF_LSA_OPAQUE_AS;
+    default:
+        return LIBOSPF_LSA_UNKNOWN;
+    }
+}
+
+static void init_lsa_header_from_request_type(libospf_lsa_t *lsa,
+                                              libospf_version_t version,
+                                              uint32_t raw_type)
+{
+    libospf_lsa_init(lsa);
+    lsa->version = version;
+    lsa->raw_type = (uint16_t)raw_type;
+    lsa->type = lsa_type_from_request_type(version, raw_type);
+    lsa->scope = lsa_scope_from_request_type(version, raw_type);
+}
+
 static libospf_err_t queue_ls_update_response(
     ospf_engine_impl_t *impl, const ospf_interface_t *iface,
     const libospf_rx_meta_t *meta, const libospf_packet_t *request)
@@ -503,18 +549,27 @@ static libospf_err_t queue_ls_update_response(
     libospf_outgoing_t out;
     uint8_t *raw_body = NULL;
     size_t raw_body_len;
+    size_t lsa_count;
     size_t offset;
     size_t written = 0;
     size_t i;
     libospf_err_t rc;
+    const ospf_area_t *area;
 
+    area = ospf_area_find_const(impl, iface->config.area_id);
     raw_body_len = 4u;
+    lsa_count = 0;
     for (i = 0; i < request->body.ls_req.request_count; i++) {
         const libospf_ls_request_entry_t *entry;
         const libospf_lsa_t *lsa;
+        libospf_lsa_t requested;
         libospf_lsa_scope_t scope;
 
         entry = &request->body.ls_req.requests[i];
+        init_lsa_header_from_request_type(&requested, request->version,
+                                          entry->type);
+        if (!ospf_area_lsa_allowed(area, &requested))
+            continue;
         scope = lsa_scope_from_request_type(request->version, entry->type);
         lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, entry->type,
                                            entry->id, entry->adv_router);
@@ -528,22 +583,30 @@ static libospf_err_t queue_ls_update_response(
         if (lsa->length > LIBOSPF_MAX_PACKET_LEN - raw_body_len)
             return LIBOSPF_ERR_BUFFER;
         raw_body_len += lsa->length;
+        lsa_count++;
     }
+    if (lsa_count == 0)
+        return LIBOSPF_OK;
 
     raw_body = libospf_malloc(raw_body_len);
     if (raw_body == NULL)
         return LIBOSPF_ERR_NOMEM;
 
     memset(raw_body, 0, raw_body_len);
-    ospf_put_u32(raw_body, (uint32_t)request->body.ls_req.request_count);
+    ospf_put_u32(raw_body, (uint32_t)lsa_count);
     offset = 4u;
     for (i = 0; i < request->body.ls_req.request_count; i++) {
         const libospf_ls_request_entry_t *entry;
         const libospf_lsa_t *lsa;
+        libospf_lsa_t requested;
         libospf_lsa_scope_t scope;
         size_t lsa_len = 0;
 
         entry = &request->body.ls_req.requests[i];
+        init_lsa_header_from_request_type(&requested, request->version,
+                                          entry->type);
+        if (!ospf_area_lsa_allowed(area, &requested))
+            continue;
         scope = lsa_scope_from_request_type(request->version, entry->type);
         lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, entry->type,
                                            entry->id, entry->adv_router);
@@ -609,9 +672,14 @@ static libospf_err_t queue_ls_update_response(
     for (i = 0; i < request->body.ls_req.request_count; i++) {
         const libospf_ls_request_entry_t *entry;
         const libospf_lsa_t *lsa;
+        libospf_lsa_t requested;
         libospf_lsa_scope_t scope;
 
         entry = &request->body.ls_req.requests[i];
+        init_lsa_header_from_request_type(&requested, request->version,
+                                          entry->type);
+        if (!ospf_area_lsa_allowed(area, &requested))
+            continue;
         scope = lsa_scope_from_request_type(request->version, entry->type);
         lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, entry->type,
                                            entry->id, entry->adv_router);
@@ -787,6 +855,7 @@ static libospf_err_t queue_ls_request_for_missing_headers(
     size_t i;
     size_t written = 0;
     libospf_err_t rc;
+    const ospf_area_t *area;
 
     if (has_requests == NULL)
         return LIBOSPF_ERR_INVALID;
@@ -803,6 +872,7 @@ static libospf_err_t queue_ls_request_for_missing_headers(
     if (requests == NULL)
         return LIBOSPF_ERR_NOMEM;
 
+    area = ospf_area_find_const(impl, iface->config.area_id);
     request_count = 0;
     for (i = 0; i < count; i++) {
         const uint8_t *header = db_desc->raw_body + (i * header_len);
@@ -820,12 +890,20 @@ static libospf_err_t queue_ls_request_for_missing_headers(
         memset(&advertised, 0, sizeof(advertised));
         advertised.age = ospf_get_u16(header);
         advertised.options = header[2];
+        advertised.version = db_desc->version;
         advertised.raw_type = (uint16_t)raw_type;
+        advertised.type =
+            lsa_type_from_request_type(db_desc->version, raw_type);
+        advertised.scope =
+            lsa_scope_from_request_type(db_desc->version, raw_type);
         advertised.id = id;
         advertised.adv_router = adv_router;
         advertised.sequence = ospf_get_u32(header + 12);
         advertised.checksum = ospf_get_u16(header + 16);
         advertised.length = ospf_get_u16(header + 18);
+
+        if (!ospf_area_lsa_allowed(area, &advertised))
+            continue;
 
         if (existing != NULL &&
             !ospf_lsa_newer_than_existing(&advertised, existing))

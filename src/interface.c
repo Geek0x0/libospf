@@ -155,13 +155,11 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
             neighbor->state < LIBOSPF_NEIGHBOR_TWO_WAY ||
             neighbor->priority == 0 || neighbor->router_id == dr)
             continue;
-        if (bdr.router_id == 0)
-            election_consider(&bdr, neighbor->priority, neighbor->router_id);
+        election_consider(&bdr, neighbor->priority, neighbor->router_id);
     }
     if (iface->config.priority != 0 && impl->config.router_id != dr) {
-        if (bdr.router_id == 0)
-            election_consider(&bdr, iface->config.priority,
-                              impl->config.router_id);
+        election_consider(&bdr, iface->config.priority,
+                          impl->config.router_id);
     }
 
     iface->designated_router = dr;
@@ -198,7 +196,7 @@ libospf_err_t ospf_interface_on_wait_timer(ospf_engine_impl_t *impl,
 libospf_err_t ospf_interface_on_backup_seen(ospf_engine_impl_t *impl,
                                             ospf_interface_t *iface)
 {
-    if (iface == NULL)
+    if (iface == NULL || iface->state != LIBOSPF_INTERFACE_WAITING)
         return LIBOSPF_OK;
 
     return ospf_interface_recalculate_dr(impl, iface);

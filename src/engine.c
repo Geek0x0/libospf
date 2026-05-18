@@ -1832,9 +1832,23 @@ libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
     }
     if (rc == LIBOSPF_OK) {
         for (i = 0; i < impl->neighbor_count; i++) {
-            rc = ospf_neighbor_on_deadline(impl, &impl->neighbors[i], now_ms);
+            ospf_neighbor_t *neighbor = &impl->neighbors[i];
+            ospf_interface_t *iface = find_interface(impl, neighbor->if_id);
+            libospf_neighbor_state_t old_state = neighbor->state;
+
+            rc = ospf_neighbor_on_deadline(impl, neighbor, now_ms);
             if (rc != LIBOSPF_OK)
                 break;
+            if (iface != NULL &&
+                iface->config.version == LIBOSPF_VERSION_2 &&
+                iface->config.type == LIBOSPF_IF_BROADCAST &&
+                iface->state == LIBOSPF_INTERFACE_DR &&
+                old_state >= LIBOSPF_NEIGHBOR_FULL &&
+                neighbor->state < LIBOSPF_NEIGHBOR_FULL) {
+                rc = ospf_origin_refresh_v2_network_lsa(impl, iface);
+                if (rc != LIBOSPF_OK)
+                    break;
+            }
         }
     }
     if (rc == LIBOSPF_OK) {

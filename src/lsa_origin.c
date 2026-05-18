@@ -9,6 +9,7 @@
 #define OSPF_V2_ROUTER_LSA_BODY_LEN 28u
 #define OSPF_V2_ROUTER_LSA_WIRE_LEN 48u
 #define OSPF_V2_NETWORK_LSA_BASE_BODY_LEN 4u
+#define OSPF_V2_SUMMARY_LSA_BODY_LEN 8u
 #define OSPF_V2_LSA_HEADER_LEN 20u
 #define OSPF_V2_ROUTER_LSA_INITIAL_SEQUENCE 0x80000001u
 #define OSPF_V2_ROUTER_LSA_MAX_SEQUENCE 0x7fffffffu
@@ -436,6 +437,73 @@ libospf_err_t ospf_origin_build_v2_network_lsa(uint32_t router_id,
     if (rc != LIBOSPF_OK)
         libospf_lsa_destroy(lsa);
 
+    return rc;
+}
+
+libospf_err_t ospf_origin_build_v2_summary_lsa(uint32_t router_id,
+                                               uint32_t lsa_id,
+                                               uint32_t network_mask,
+                                               uint32_t metric,
+                                               libospf_lsa_t *lsa)
+{
+    uint8_t *body;
+    libospf_err_t rc;
+
+    if (lsa == NULL || metric > 0x00ffffffu)
+        return LIBOSPF_ERR_INVALID;
+
+    body = libospf_calloc(OSPF_V2_SUMMARY_LSA_BODY_LEN, sizeof(*body));
+    if (body == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    ospf_put_u32(body, network_mask);
+    body[4] = 0;
+    body[5] = (uint8_t)(metric >> 16);
+    body[6] = (uint8_t)(metric >> 8);
+    body[7] = (uint8_t)metric;
+
+    libospf_lsa_destroy(lsa);
+    lsa->version = LIBOSPF_VERSION_2;
+    lsa->type = LIBOSPF_LSA_SUMMARY;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa->age = 0;
+    lsa->options = 0x02;
+    lsa->id = lsa_id;
+    lsa->adv_router = router_id;
+    lsa->sequence = OSPF_V2_ROUTER_LSA_INITIAL_SEQUENCE;
+    lsa->length = OSPF_V2_LSA_HEADER_LEN + OSPF_V2_SUMMARY_LSA_BODY_LEN;
+    lsa->body = body;
+    lsa->body_len = OSPF_V2_SUMMARY_LSA_BODY_LEN;
+    lsa->raw_type = LIBOSPF_LSA_SUMMARY;
+
+    rc = libospf_lsa_checksum(lsa, &lsa->checksum);
+    if (rc != LIBOSPF_OK)
+        libospf_lsa_destroy(lsa);
+
+    return rc;
+}
+
+libospf_err_t ospf_origin_refresh_v2_summary_lsa(
+    ospf_engine_impl_t *impl, const ospf_interface_t *target_iface,
+    uint32_t lsa_id, uint32_t network_mask, uint32_t metric)
+{
+    libospf_lsa_t lsa;
+    libospf_err_t rc;
+
+    if (impl == NULL || target_iface == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    if (target_iface->config.version != LIBOSPF_VERSION_2)
+        return LIBOSPF_OK;
+
+    libospf_lsa_init(&lsa);
+    rc = ospf_origin_build_v2_summary_lsa(impl->config.router_id, lsa_id,
+                                          network_mask, metric, &lsa);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    rc = install_event_and_flood(impl, target_iface, &lsa);
+    libospf_lsa_destroy(&lsa);
     return rc;
 }
 

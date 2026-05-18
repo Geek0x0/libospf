@@ -325,6 +325,14 @@ libospf_err_t ospf_origin_build_v2_network_lsa(uint32_t router_id,
                                                const uint32_t *routers,
                                                size_t router_count,
                                                libospf_lsa_t *lsa);
+libospf_err_t ospf_origin_build_v2_summary_lsa(uint32_t router_id,
+                                               uint32_t lsa_id,
+                                               uint32_t network_mask,
+                                               uint32_t metric,
+                                               libospf_lsa_t *lsa);
+libospf_err_t ospf_origin_refresh_v2_summary_lsa(
+    ospf_engine_impl_t *impl, const ospf_interface_t *target_iface,
+    uint32_t lsa_id, uint32_t network_mask, uint32_t metric);
 libospf_err_t ospf_origin_refresh_v2_router_lsa(ospf_engine_impl_t *impl);
 libospf_err_t ospf_origin_refresh_v2_network_lsa(ospf_engine_impl_t *impl,
                                                  const ospf_interface_t *iface);

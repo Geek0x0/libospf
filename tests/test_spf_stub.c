@@ -228,6 +228,34 @@ static void make_network_lsa(libospf_lsa_t *lsa, uint32_t link_state_id,
         put_u32(body + 4u + (i * 4u), attached_routers[i]);
 }
 
+static void make_summary_lsa(libospf_lsa_t *lsa, uint32_t link_state_id,
+                             uint32_t adv_router, uint32_t mask,
+                             uint32_t metric, uint8_t *body,
+                             size_t body_len)
+{
+    TEST_ASSERT(body_len >= 8u);
+
+    libospf_lsa_init(lsa);
+    memset(body, 0, body_len);
+
+    lsa->version = LIBOSPF_VERSION_2;
+    lsa->type = LIBOSPF_LSA_SUMMARY;
+    lsa->raw_type = LIBOSPF_LSA_SUMMARY;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa->id = link_state_id;
+    lsa->adv_router = adv_router;
+    lsa->sequence = 0x80000001u;
+    lsa->length = 28u;
+    lsa->body = body;
+    lsa->body_len = 8u;
+
+    put_u32(body, mask);
+    body[4] = 0u;
+    body[5] = (uint8_t)(metric >> 16);
+    body[6] = (uint8_t)(metric >> 8);
+    body[7] = (uint8_t)metric;
+}
+
 static void build_two_router_p2p_lsdb(libospf_lsdb_t *db,
                                       uint32_t remote_router_id,
                                       uint32_t root_router_id,
@@ -707,6 +735,140 @@ static void test_spf_v2_remote_stub_route_has_neighbor_next_hop(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_spf_v2_installs_summary_after_intra_area_routes(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t router_lsa;
+    libospf_lsa_t summary_lsa;
+    uint8_t router_body[16];
+    uint8_t summary_body[8];
+    const libospf_lsa_t *items[2];
+    libospf_lsdb_snapshot_t snapshot;
+    libospf_route_t route;
+
+    make_router_lsa_with_stub(&router_lsa, valid_cfg.router_id, 0xc0a80100u,
+                              0xffffff00u, 10u, router_body,
+                              sizeof(router_body));
+    make_summary_lsa(&summary_lsa, 0xac100001u, 0x02020202u, 0xffff0000u,
+                     0x00010203u, summary_body, sizeof(summary_body));
+    items[0] = &summary_lsa;
+    items[1] = &router_lsa;
+    snapshot.items = items;
+    snapshot.count = 2u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_init(&spf, &valid_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_spf_load_lsdb_snapshot(&spf, &snapshot));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_run(&spf));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_pop_route(&spf, &route));
+    TEST_ASSERT_EQ_INT(192, route.prefix.bytes.ipv4[0]);
+    TEST_ASSERT_EQ_INT(168, route.prefix.bytes.ipv4[1]);
+    TEST_ASSERT_EQ_INT(1, route.prefix.bytes.ipv4[2]);
+    TEST_ASSERT_EQ_INT(0, route.prefix.bytes.ipv4[3]);
+    TEST_ASSERT_EQ_INT(24, route.prefix_len);
+    TEST_ASSERT_EQ_INT(10, route.metric);
+    TEST_ASSERT_EQ_INT(valid_cfg.router_id, route.adv_router);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_pop_route(&spf, &route));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ADDR_FAMILY_IPV4, route.prefix.family);
+    TEST_ASSERT_EQ_INT(172, route.prefix.bytes.ipv4[0]);
+    TEST_ASSERT_EQ_INT(16, route.prefix.bytes.ipv4[1]);
+    TEST_ASSERT_EQ_INT(0, route.prefix.bytes.ipv4[2]);
+    TEST_ASSERT_EQ_INT(0, route.prefix.bytes.ipv4[3]);
+    TEST_ASSERT_EQ_INT(16, route.prefix_len);
+    TEST_ASSERT_EQ_INT(0x00010203u, route.metric);
+    TEST_ASSERT_EQ_INT(0x02020202u, route.adv_router);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ADDR_FAMILY_IPV4, route.next_hop.family);
+    TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[0]);
+    TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[1]);
+    TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[2]);
+    TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[3]);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_spf_pop_route(&spf, &route));
+
+    libospf_spf_destroy(&spf);
+}
+
+static void test_spf_v2_intra_area_route_wins_over_summary(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t router_lsa;
+    libospf_lsa_t summary_lsa;
+    uint8_t router_body[16];
+    uint8_t summary_body[8];
+    const libospf_lsa_t *items[2];
+    libospf_lsdb_snapshot_t snapshot;
+    libospf_route_t route;
+
+    make_router_lsa_with_stub(&router_lsa, valid_cfg.router_id, 0xac100000u,
+                              0xffff0000u, 100u, router_body,
+                              sizeof(router_body));
+    make_summary_lsa(&summary_lsa, 0xac100001u, 0x02020202u, 0xffff0000u,
+                     1u, summary_body, sizeof(summary_body));
+    items[0] = &summary_lsa;
+    items[1] = &router_lsa;
+    snapshot.items = items;
+    snapshot.count = 2u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_init(&spf, &valid_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_spf_load_lsdb_snapshot(&spf, &snapshot));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_run(&spf));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_pop_route(&spf, &route));
+    TEST_ASSERT_EQ_INT(172, route.prefix.bytes.ipv4[0]);
+    TEST_ASSERT_EQ_INT(16, route.prefix.bytes.ipv4[1]);
+    TEST_ASSERT_EQ_INT(0, route.prefix.bytes.ipv4[2]);
+    TEST_ASSERT_EQ_INT(0, route.prefix.bytes.ipv4[3]);
+    TEST_ASSERT_EQ_INT(16, route.prefix_len);
+    TEST_ASSERT_EQ_INT(100, route.metric);
+    TEST_ASSERT_EQ_INT(valid_cfg.router_id, route.adv_router);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_spf_pop_route(&spf, &route));
+
+    libospf_spf_destroy(&spf);
+}
+
+static void test_spf_v2_rejects_malformed_summary_lsa_body(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t router_lsa;
+    libospf_lsa_t summary_lsa;
+    uint8_t router_body[16];
+    uint8_t summary_body[4];
+    const libospf_lsa_t *items[2];
+    libospf_lsdb_snapshot_t snapshot;
+
+    make_router_lsa_with_stub(&router_lsa, valid_cfg.router_id, 0xc0a80100u,
+                              0xffffff00u, 10u, router_body,
+                              sizeof(router_body));
+    libospf_lsa_init(&summary_lsa);
+    memset(summary_body, 0, sizeof(summary_body));
+    summary_lsa.version = LIBOSPF_VERSION_2;
+    summary_lsa.type = LIBOSPF_LSA_SUMMARY;
+    summary_lsa.raw_type = LIBOSPF_LSA_SUMMARY;
+    summary_lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    summary_lsa.id = 0xac100000u;
+    summary_lsa.adv_router = 0x02020202u;
+    summary_lsa.sequence = 0x80000001u;
+    summary_lsa.length = 24u;
+    summary_lsa.body = summary_body;
+    summary_lsa.body_len = sizeof(summary_body);
+
+    items[0] = &router_lsa;
+    items[1] = &summary_lsa;
+    snapshot.items = items;
+    snapshot.count = 2u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_init(&spf, &valid_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_spf_load_lsdb_snapshot(&spf, &snapshot));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN, libospf_spf_run(&spf));
+
+    libospf_spf_destroy(&spf);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -741,6 +903,12 @@ int main(void)
          test_spf_v2_reaches_remote_router_through_network_vertex},
         {"spf v2 remote stub route has neighbor next hop",
          test_spf_v2_remote_stub_route_has_neighbor_next_hop},
+        {"spf v2 installs summary after intra area routes",
+         test_spf_v2_installs_summary_after_intra_area_routes},
+        {"spf v2 intra area route wins over summary",
+         test_spf_v2_intra_area_route_wins_over_summary},
+        {"spf v2 rejects malformed summary lsa body",
+         test_spf_v2_rejects_malformed_summary_lsa_body},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

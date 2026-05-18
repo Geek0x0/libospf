@@ -191,11 +191,22 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
     if (iface->config.version == LIBOSPF_VERSION_2 &&
         iface->config.type == LIBOSPF_IF_BROADCAST) {
         if (old_state == LIBOSPF_INTERFACE_DR &&
-            iface->state != LIBOSPF_INTERFACE_DR)
-            (void)ospf_origin_flush_v2_network_lsa(impl, iface);
-        else if (old_state != LIBOSPF_INTERFACE_DR &&
-                 iface->state == LIBOSPF_INTERFACE_DR)
-            (void)ospf_origin_refresh_v2_network_lsa(impl, iface);
+            iface->state != LIBOSPF_INTERFACE_DR) {
+            rc = ospf_origin_flush_v2_network_lsa(impl, iface);
+            if (rc != LIBOSPF_OK) {
+                iface->pending_v2_network_lsa_flush = 1;
+                return rc;
+            }
+            iface->pending_v2_network_lsa_flush = 0;
+        } else if (old_state != LIBOSPF_INTERFACE_DR &&
+                   iface->state == LIBOSPF_INTERFACE_DR) {
+            rc = ospf_origin_refresh_v2_network_lsa(impl, iface);
+            if (rc != LIBOSPF_OK) {
+                iface->pending_v2_network_lsa_refresh = 1;
+                return rc;
+            }
+            iface->pending_v2_network_lsa_refresh = 0;
+        }
     }
 
     return LIBOSPF_OK;

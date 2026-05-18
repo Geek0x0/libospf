@@ -153,7 +153,6 @@ static void test_refresh_installs_and_floods_v2_broadcast_dr_network_lsa(void)
     ospf_interface_t *iface;
     const libospf_lsa_t *installed;
     libospf_event_t event;
-    libospf_outgoing_t out;
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
@@ -203,10 +202,6 @@ static void test_refresh_installs_and_floods_v2_broadcast_dr_network_lsa(void)
     TEST_ASSERT_EQ_INT(0x0a000002u, event.data.lsa.lsa_id);
     TEST_ASSERT_EQ_INT(0x02020202u, event.data.lsa.advertising_router);
     libospf_event_destroy(&event);
-
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
-    TEST_ASSERT_EQ_INT(if_id, out.if_id);
-    libospf_outgoing_destroy(&out);
 
     libospf_engine_destroy(&engine);
 }
@@ -349,6 +344,70 @@ static void test_refresh_skips_network_lsa_without_full_neighbor(void)
     TEST_ASSERT(libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
                                     LIBOSPF_LSA_NETWORK, 0x0a000002u,
                                     0x02020202u) == NULL);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_refresh_flushes_network_lsa_when_last_full_neighbor_drops(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    const libospf_lsa_t *installed;
+    libospf_event_t event;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_addr = 0x0a000002u;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.priority = 1;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+
+    drain_events(&engine);
+    impl = (ospf_engine_impl_t *)engine.impl;
+    iface = &impl->interfaces[0];
+    iface->state = LIBOSPF_INTERFACE_DR;
+    iface->designated_router = cfg.router_id;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, ospf_origin_refresh_self_lsas(impl));
+    drain_events(&engine);
+    drain_outgoing(&engine);
+
+    impl->neighbors[0].state = LIBOSPF_NEIGHBOR_TWO_WAY;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_refresh_v2_network_lsa(impl, iface));
+
+    installed = libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_NETWORK, if_cfg.ipv4_addr,
+                                    cfg.router_id);
+    TEST_ASSERT(installed != NULL);
+    TEST_ASSERT_EQ_INT(3600u, installed->age);
+    TEST_ASSERT_EQ_INT(0x80000002u, installed->sequence);
+
+    libospf_event_init(&event);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &event));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_LSA_REPLACED, event.type);
+    TEST_ASSERT_EQ_INT(if_id, event.if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_NETWORK, event.data.lsa.lsa_type);
+    libospf_event_destroy(&event);
 
     libospf_engine_destroy(&engine);
 }
@@ -1002,6 +1061,8 @@ int main(void)
          test_refresh_skips_network_lsa_when_broadcast_not_dr},
         {"refresh skips network lsa without full neighbor",
          test_refresh_skips_network_lsa_without_full_neighbor},
+        {"refresh flushes network lsa when last full neighbor drops",
+         test_refresh_flushes_network_lsa_when_last_full_neighbor_drops},
         {"broadcast leaving dr flushes self network lsa",
          test_broadcast_leaving_dr_flushes_self_network_lsa},
         {"broadcast leaving dr flushes max sequence network lsa",

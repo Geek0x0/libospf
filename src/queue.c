@@ -86,8 +86,10 @@ void ospf_queue_commit_reserved_push(ospf_queue_t *queue,
         return;
 
     reserved = *node;
-    if (reserved->committed)
+    if (reserved->committed) {
+        *node = NULL;
         return;
+    }
 
     reserved->committed = 1;
     if (queue->tail != NULL)

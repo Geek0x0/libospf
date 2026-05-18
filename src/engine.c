@@ -1803,6 +1803,7 @@ libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
     impl = engine->impl;
     ospf_lock_lock(&impl->lock);
     impl->now_ms = now_ms;
+    rc = ospf_origin_retry_pending_v2_network_lsas(impl);
     if (rc == LIBOSPF_OK) {
         for (i = 0; i < impl->interface_count; i++) {
             ospf_interface_t *iface = &impl->interfaces[i];

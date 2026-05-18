@@ -163,8 +163,12 @@ static void queue_reserved_push_commit_is_single_use(void)
                        ospf_queue_reserve_push(queue, &item, &node));
     TEST_ASSERT(node != NULL);
 
+    ospf_queue_node_t *copied = node;
     ospf_queue_commit_reserved_push(queue, &node);
     TEST_ASSERT(node == NULL);
+    TEST_ASSERT(copied != NULL);
+    ospf_queue_commit_reserved_push(queue, &copied);
+    TEST_ASSERT(copied == NULL);
     ospf_queue_commit_reserved_push(queue, &node);
     ospf_queue_abort_reserved_push(&node);
 

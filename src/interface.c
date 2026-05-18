@@ -161,7 +161,8 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
                 continue;
             election_consider(&bdr, neighbor->priority, neighbor->router_id);
         }
-        if (iface->config.priority != 0 && impl->config.router_id != dr) {
+        if (iface->config.priority != 0 && impl->config.router_id != dr &&
+            iface->designated_router != impl->config.router_id) {
             election_consider(&bdr, iface->config.priority,
                               impl->config.router_id);
         }

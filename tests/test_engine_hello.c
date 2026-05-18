@@ -1525,6 +1525,80 @@ static void test_broadcast_self_declared_dr_is_not_bdr_candidate(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_broadcast_local_self_declared_dr_is_not_bdr_candidate(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    uint8_t high_dr_hello[64];
+    uint8_t bdr_candidate_hello[64];
+    size_t high_dr_hello_len = 0;
+    size_t bdr_candidate_hello_len = 0;
+    size_t i;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x01010101u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_addr = 0xc6336401u;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.priority = 90;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_WAITING);
+
+    build_hello_from_router(LIBOSPF_VERSION_2, fixture_ospfv2_hello_noauth,
+                            sizeof(fixture_ospfv2_hello_noauth), 0x05050505u,
+                            cfg.router_id, 100, 0x05050505u, 0,
+                            high_dr_hello, sizeof(high_dr_hello),
+                            &high_dr_hello_len);
+    build_hello_from_router(LIBOSPF_VERSION_2, fixture_ospfv2_hello_noauth,
+                            sizeof(fixture_ospfv2_hello_noauth), 0x03030303u,
+                            cfg.router_id, 10, 0, 0, bdr_candidate_hello,
+                            sizeof(bdr_candidate_hello),
+                            &bdr_candidate_hello_len);
+
+    init_test_meta(&meta);
+    meta.src.bytes.ipv4[3] = 5;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   high_dr_hello,
+                                                   high_dr_hello_len));
+    meta.src.bytes.ipv4[3] = 3;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(
+                           &engine, if_id, &meta, bdr_candidate_hello,
+                           bdr_candidate_hello_len));
+
+    impl = (ospf_engine_impl_t *)engine.impl;
+    iface = &impl->interfaces[0];
+    iface->state = LIBOSPF_INTERFACE_WAITING;
+    iface->designated_router = cfg.router_id;
+    iface->backup_designated_router = 0;
+    for (i = 0; i < impl->neighbor_count; i++)
+        impl->neighbors[i].state = LIBOSPF_NEIGHBOR_TWO_WAY;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, ospf_interface_recalculate_dr(impl, iface));
+    TEST_ASSERT_EQ_INT(0x05050505u, iface->designated_router);
+    TEST_ASSERT_EQ_INT(0x03030303u, iface->backup_designated_router);
+    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_DROTHER, iface->state);
+
+    libospf_engine_destroy(&engine);
+}
+
 static void test_broadcast_bdr_fallback_chooses_later_better_candidate(void)
 {
     libospf_engine_t engine;
@@ -2706,6 +2780,8 @@ int main(void)
          test_broadcast_declared_bdr_sticks_over_higher_priority},
         {"broadcast self-declared DR is not BDR candidate",
          test_broadcast_self_declared_dr_is_not_bdr_candidate},
+        {"broadcast local self-declared DR is not BDR candidate",
+         test_broadcast_local_self_declared_dr_is_not_bdr_candidate},
         {"broadcast BDR fallback chooses later better candidate",
          test_broadcast_bdr_fallback_chooses_later_better_candidate},
         {"broadcast local DR starts adjacency",

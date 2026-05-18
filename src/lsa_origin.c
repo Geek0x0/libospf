@@ -15,6 +15,7 @@
 #define OSPF_V2_ROUTER_LSA_MAX_SEQUENCE 0x7fffffffu
 #define OSPF_V2_LSA_MAX_AGE 3600u
 #define OSPF_V2_P2P_DEFAULT_COST 10u
+#define OSPF_V2_OPTION_NP 0x08u
 
 static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
 {
@@ -31,6 +32,60 @@ static int origin_next_sequence(uint32_t existing, uint32_t *next)
 
     *next = existing + 1u;
     return 1;
+}
+
+libospf_err_t ospf_origin_translate_v2_nssa_lsa(
+    uint32_t local_router_id, const uint32_t *translator_router_ids,
+    size_t translator_count, const libospf_lsa_t *nssa_lsa,
+    libospf_lsa_t *translated_lsa, int *did_translate)
+{
+    uint32_t elected = 0;
+    size_t i;
+    libospf_err_t rc;
+
+    if (translator_router_ids == NULL || translator_count == 0 ||
+        nssa_lsa == NULL || translated_lsa == NULL || did_translate == NULL)
+        return LIBOSPF_ERR_INVALID;
+    if (nssa_lsa->version != LIBOSPF_VERSION_2 ||
+        nssa_lsa->type != LIBOSPF_LSA_NSSA ||
+        nssa_lsa->scope != LIBOSPF_LSA_SCOPE_AREA)
+        return LIBOSPF_ERR_INVALID;
+
+    *did_translate = 0;
+    if ((nssa_lsa->options & OSPF_V2_OPTION_NP) == 0)
+        return LIBOSPF_OK;
+
+    for (i = 0; i < translator_count; i++) {
+        if (translator_router_ids[i] > elected)
+            elected = translator_router_ids[i];
+    }
+    if (local_router_id != elected)
+        return LIBOSPF_OK;
+
+    libospf_lsa_destroy(translated_lsa);
+    libospf_lsa_init(translated_lsa);
+    *translated_lsa = *nssa_lsa;
+    translated_lsa->type = LIBOSPF_LSA_AS_EXTERNAL;
+    translated_lsa->raw_type = LIBOSPF_LSA_AS_EXTERNAL;
+    translated_lsa->scope = LIBOSPF_LSA_SCOPE_AS;
+    translated_lsa->adv_router = local_router_id;
+    translated_lsa->body = NULL;
+    translated_lsa->body_len = 0;
+    rc = ospf_memdup(&translated_lsa->body, &translated_lsa->body_len,
+                     nssa_lsa->body, nssa_lsa->body_len);
+    if (rc != LIBOSPF_OK) {
+        libospf_lsa_destroy(translated_lsa);
+        return rc;
+    }
+    translated_lsa->length = (uint16_t)(20u + translated_lsa->body_len);
+    rc = libospf_lsa_checksum(translated_lsa, &translated_lsa->checksum);
+    if (rc != LIBOSPF_OK) {
+        libospf_lsa_destroy(translated_lsa);
+        return rc;
+    }
+
+    *did_translate = 1;
+    return LIBOSPF_OK;
 }
 
 static libospf_err_t reserve_lsa_event(ospf_engine_impl_t *impl,

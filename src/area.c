@@ -35,6 +35,18 @@ const ospf_area_t *ospf_area_find_const(const ospf_engine_impl_t *impl,
     return NULL;
 }
 
+int ospf_area_lsa_allowed(const ospf_area_t *area, const libospf_lsa_t *lsa)
+{
+    if (lsa == NULL)
+        return 0;
+    if (area == NULL)
+        return 1;
+
+    return !(area->type == LIBOSPF_AREA_NSSA &&
+             lsa->version == LIBOSPF_VERSION_2 &&
+             lsa->type == LIBOSPF_LSA_AS_EXTERNAL);
+}
+
 static libospf_err_t ensure_area_capacity_for(ospf_engine_impl_t *impl,
                                               size_t min_count)
 {

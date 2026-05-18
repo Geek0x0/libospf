@@ -1160,9 +1160,20 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
     ack_direct = pkt->body.ls_update.lsa_count == 0;
     for (i = 0; i < pkt->body.ls_update.lsa_count; i++) {
         const libospf_lsa_t *lsa = &pkt->body.ls_update.lsas[i];
+        const ospf_area_t *area;
         const libospf_lsa_t *existing;
         ospf_flood_decision_t decision;
         int neighbor_was_loading;
+
+        area = ospf_area_find_const(impl, iface->config.area_id);
+        if (!ospf_area_lsa_allowed(area, lsa)) {
+            rc = enqueue_lsa_event(impl, LIBOSPF_EVENT_LSA_IGNORED,
+                                   iface->id, lsa);
+            if (rc != LIBOSPF_OK)
+                return rc;
+            ack_direct = 1;
+            continue;
+        }
 
         existing = NULL;
         if (lsa->adv_router == impl->config.router_id) {

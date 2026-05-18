@@ -239,6 +239,7 @@ int ospf_area_type_valid(libospf_area_type_t type);
 ospf_area_t *ospf_area_find(ospf_engine_impl_t *impl, uint32_t area_id);
 const ospf_area_t *ospf_area_find_const(const ospf_engine_impl_t *impl,
                                         uint32_t area_id);
+int ospf_area_lsa_allowed(const ospf_area_t *area, const libospf_lsa_t *lsa);
 
 libospf_err_t ospf_interface_enter_initial_state(ospf_engine_impl_t *impl,
                                                  ospf_interface_t *iface);
@@ -330,6 +331,10 @@ libospf_err_t ospf_origin_build_v2_summary_lsa(uint32_t router_id,
                                                uint32_t network_mask,
                                                uint32_t metric,
                                                libospf_lsa_t *lsa);
+libospf_err_t ospf_origin_translate_v2_nssa_lsa(
+    uint32_t local_router_id, const uint32_t *translator_router_ids,
+    size_t translator_count, const libospf_lsa_t *nssa_lsa,
+    libospf_lsa_t *translated_lsa, int *did_translate);
 libospf_err_t ospf_origin_refresh_v2_summary_lsa(
     ospf_engine_impl_t *impl, const ospf_interface_t *target_iface,
     uint32_t lsa_id, uint32_t network_mask, uint32_t metric);

@@ -113,8 +113,10 @@ static int spf_lsa_is_v2_area_asbr_summary_lsa(const libospf_lsa_t *lsa)
 static int spf_lsa_is_v2_as_external_lsa(const libospf_lsa_t *lsa)
 {
     return lsa != NULL && lsa->version == LIBOSPF_VERSION_2 &&
-           lsa->type == LIBOSPF_LSA_AS_EXTERNAL &&
-           lsa->scope == LIBOSPF_LSA_SCOPE_AS;
+           ((lsa->type == LIBOSPF_LSA_AS_EXTERNAL &&
+             lsa->scope == LIBOSPF_LSA_SCOPE_AS) ||
+            (lsa->type == LIBOSPF_LSA_NSSA &&
+             lsa->scope == LIBOSPF_LSA_SCOPE_AREA));
 }
 
 static libospf_err_t spf_router_lsa_next_link(const libospf_lsa_t *lsa,
@@ -668,7 +670,8 @@ static libospf_err_t
 spf_external_lsa_route_fields(const libospf_lsa_t *lsa, uint32_t *prefix,
                               uint32_t *mask, uint8_t *prefix_len,
                               uint32_t *metric,
-                              libospf_route_path_type_t *path_type)
+                              libospf_route_path_type_t *path_type,
+                              int *type2_metric)
 {
     if (lsa->body == NULL ||
         lsa->body_len < OSPF_V2_EXTERNAL_LSA_MIN_BODY_LEN ||
@@ -682,9 +685,13 @@ spf_external_lsa_route_fields(const libospf_lsa_t *lsa, uint32_t *prefix,
     *prefix = lsa->id & *mask;
     *metric = ((uint32_t)lsa->body[5] << 16) |
               ((uint32_t)lsa->body[6] << 8) | (uint32_t)lsa->body[7];
-    *path_type = (lsa->body[4] & OSPF_V2_EXTERNAL_TYPE2_FLAG) != 0u
-                     ? LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2
-                     : LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1;
+    *type2_metric = (lsa->body[4] & OSPF_V2_EXTERNAL_TYPE2_FLAG) != 0u;
+    if (lsa->type == LIBOSPF_LSA_NSSA) {
+        *path_type = LIBOSPF_ROUTE_PATH_NSSA_EXTERNAL;
+    } else {
+        *path_type = *type2_metric ? LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2
+                                   : LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1;
+    }
     return LIBOSPF_OK;
 }
 
@@ -807,10 +814,12 @@ spf_append_external_route(ospf_spf_impl_t *impl, const libospf_lsa_t *lsa,
     libospf_route_t *route;
     size_t route_index;
     int reachable;
+    int type2_metric;
     libospf_err_t err;
 
     err = spf_external_lsa_route_fields(lsa, &prefix, &mask, &prefix_len,
-                                        &external_metric, &path_type);
+                                        &external_metric, &path_type,
+                                        &type2_metric);
     if (err == LIBOSPF_ERR_NOT_FOUND)
         return LIBOSPF_OK;
     if (err != LIBOSPF_OK)
@@ -825,7 +834,7 @@ spf_append_external_route(ospf_spf_impl_t *impl, const libospf_lsa_t *lsa,
     if (!reachable)
         return LIBOSPF_OK;
 
-    if (path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1) {
+    if (!type2_metric) {
         if (UINT32_MAX - asbr_cost < external_metric)
             return LIBOSPF_OK;
         route_metric = asbr_cost + external_metric;
@@ -1182,9 +1191,11 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
         uint32_t metric;
         uint8_t prefix_len;
         libospf_route_path_type_t path_type;
+        int type2_metric;
 
         err = spf_external_lsa_route_fields(externals[i], &prefix, &mask,
-                                            &prefix_len, &metric, &path_type);
+                                            &prefix_len, &metric, &path_type,
+                                            &type2_metric);
         if (err == LIBOSPF_ERR_NOT_FOUND)
             continue;
         if (err != LIBOSPF_OK) {

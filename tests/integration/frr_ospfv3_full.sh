@@ -69,11 +69,19 @@ show_neighbor_has_full_with_peer() {
 }
 
 show_database_has_with_peer() {
-    pattern="$1"
+    lsa_type="$1"
+    shift
 
     libospf_int_pid_alive "$PEER_PID" || return 1
+    for lsa_cmd in "$@"; do
+        if ip netns exec "$NS" vtysh -c "show ipv6 ospf6 database $lsa_cmd" 2>/dev/null |
+            grep -q "2[.]2[.]2[.]2"; then
+            return 0
+        fi
+    done
+
     ip netns exec "$NS" vtysh -c "show ipv6 ospf6 database" |
-        grep -q "$pattern"
+        grep "$lsa_type" | grep -q "2[.]2[.]2[.]2"
 }
 
 ip netns add "$NS"
@@ -125,25 +133,19 @@ libospf_int_wait_for "$NAME" 12 show_neighbor_has_full_with_peer || {
     exit 1
 }
 
-libospf_int_wait_for "$NAME" 8 show_database_has_with_peer "Router-LSA" || {
+libospf_int_wait_for "$NAME" 8 show_database_has_with_peer "Router-LSA" router || {
     stop_peer "$PEER_PID"
     cat "$TMPDIR_INT/peer.log"
     ip netns exec "$NS" vtysh -c "show ipv6 ospf6 database" || true
     exit 1
 }
-libospf_int_wait_for "$NAME" 8 show_database_has_with_peer "Link-LSA" || {
+libospf_int_wait_for "$NAME" 8 show_database_has_with_peer "Link-LSA" link || {
     stop_peer "$PEER_PID"
     cat "$TMPDIR_INT/peer.log"
     ip netns exec "$NS" vtysh -c "show ipv6 ospf6 database" || true
     exit 1
 }
-libospf_int_wait_for "$NAME" 8 show_database_has_with_peer "Intra-Area-Prefix-LSA" || {
-    stop_peer "$PEER_PID"
-    cat "$TMPDIR_INT/peer.log"
-    ip netns exec "$NS" vtysh -c "show ipv6 ospf6 database" || true
-    exit 1
-}
-libospf_int_wait_for "$NAME" 8 show_database_has_with_peer "2.2.2.2" || {
+libospf_int_wait_for "$NAME" 8 show_database_has_with_peer "Intra-Area-Prefix-LSA" intra-prefix intra-area-prefix || {
     stop_peer "$PEER_PID"
     cat "$TMPDIR_INT/peer.log"
     ip netns exec "$NS" vtysh -c "show ipv6 ospf6 database" || true

@@ -100,6 +100,29 @@ static void make_external_lsa(libospf_lsa_t *lsa, libospf_lsa_type_t type,
     lsa->body_len = 16u;
 }
 
+static void make_asbr_summary_lsa(libospf_lsa_t *lsa, uint32_t asbr,
+                                  uint32_t abr, uint32_t metric,
+                                  uint8_t *body, size_t body_len)
+{
+    TEST_ASSERT(body_len >= 8u);
+
+    libospf_lsa_init(lsa);
+    memset(body, 0, body_len);
+    lsa->version = LIBOSPF_VERSION_2;
+    lsa->type = LIBOSPF_LSA_ASBR_SUMMARY;
+    lsa->raw_type = LIBOSPF_LSA_ASBR_SUMMARY;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa->id = asbr;
+    lsa->adv_router = abr;
+    lsa->sequence = 0x80000001u;
+    lsa->length = 28u;
+    lsa->body = body;
+    lsa->body_len = 8u;
+
+    put_u32(body, 0u);
+    put_u24(body + 5, metric);
+}
+
 static void finish_lsa_checksum(libospf_lsa_t *lsa)
 {
     uint16_t checksum = 0;
@@ -334,6 +357,41 @@ static void test_spf_v2_nssa_type7_adds_nssa_external_route(void)
     libospf_spf_destroy(&spf);
 }
 
+static void test_spf_v2_nssa_type7_requires_area_reachable_asbr(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t abr_lsa;
+    libospf_lsa_t asbr_summary_lsa;
+    libospf_lsa_t nssa_lsa;
+    uint8_t root_body[16];
+    uint8_t abr_body[16];
+    uint8_t asbr_summary_body[8];
+    uint8_t nssa_body[16];
+    const libospf_lsa_t *items[4];
+    libospf_route_t route;
+
+    make_router_lsa_p2p(&root_lsa, valid_spf_cfg.router_id, 0x03030303u,
+                        0x0a000001u, 7u, root_body, sizeof(root_body));
+    make_router_lsa_p2p(&abr_lsa, 0x03030303u, valid_spf_cfg.router_id,
+                        0x0a000003u, 7u, abr_body, sizeof(abr_body));
+    make_asbr_summary_lsa(&asbr_summary_lsa, 0x02020202u, 0x03030303u, 9u,
+                          asbr_summary_body, sizeof(asbr_summary_body));
+    make_external_lsa(&nssa_lsa, LIBOSPF_LSA_NSSA, 0xcb007900u,
+                      0x02020202u, 0xffffff00u, 20u, 0, nssa_body,
+                      sizeof(nssa_body));
+    items[0] = &root_lsa;
+    items[1] = &abr_lsa;
+    items[2] = &asbr_summary_lsa;
+    items[3] = &nssa_lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, run_snapshot(items, 4u, &spf));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       pop_route_for_prefix(&spf, 0xcb007900u, &route));
+
+    libospf_spf_destroy(&spf);
+}
+
 static void test_spf_v2_nssa_type7_type1_beats_type2(void)
 {
     libospf_spf_context_t spf = {0};
@@ -492,6 +550,8 @@ int main(void)
          test_nssa_ls_update_ignores_type5_on_interface_area},
         {"spf v2 nssa type7 adds nssa external route",
          test_spf_v2_nssa_type7_adds_nssa_external_route},
+        {"spf v2 nssa type7 requires area reachable asbr",
+         test_spf_v2_nssa_type7_requires_area_reachable_asbr},
         {"spf v2 nssa type7 type1 beats type2",
          test_spf_v2_nssa_type7_type1_beats_type2},
         {"nssa translation elects highest router id",

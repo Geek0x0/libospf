@@ -703,7 +703,8 @@ spf_resolve_asbr(const libospf_lsa_t **routers, size_t router_count,
                  const libospf_lsa_t **asbr_summaries,
                  size_t asbr_summary_count, const uint32_t *router_distances,
                  const uint32_t *router_first_hop, uint32_t asbr,
-                 uint32_t *cost, uint32_t *first_hop, int *reachable)
+                 int allow_asbr_summary, uint32_t *cost,
+                 uint32_t *first_hop, int *reachable)
 {
     size_t router_index;
     size_t i;
@@ -720,6 +721,9 @@ spf_resolve_asbr(const libospf_lsa_t **routers, size_t router_count,
         *reachable = 1;
         return LIBOSPF_OK;
     }
+
+    if (!allow_asbr_summary)
+        return LIBOSPF_OK;
 
     for (i = 0; i < asbr_summary_count; i++) {
         uint32_t summary_metric;
@@ -829,7 +833,8 @@ spf_append_external_route(ospf_spf_impl_t *impl, const libospf_lsa_t *lsa,
 
     err = spf_resolve_asbr(routers, router_count, asbr_summaries,
                            asbr_summary_count, router_distances,
-                           router_first_hop, lsa->adv_router, &asbr_cost,
+                           router_first_hop, lsa->adv_router,
+                           lsa->type != LIBOSPF_LSA_NSSA, &asbr_cost,
                            &first_hop, &reachable);
     if (err != LIBOSPF_OK)
         return err;
@@ -855,6 +860,8 @@ spf_append_external_route(ospf_spf_impl_t *impl, const libospf_lsa_t *lsa,
             err = spf_resolve_asbr(routers, router_count, asbr_summaries,
                                    asbr_summary_count, router_distances,
                                    router_first_hop, route->adv_router,
+                                   route->path_type !=
+                                       LIBOSPF_ROUTE_PATH_NSSA_EXTERNAL,
                                    &current_asbr_cost, &current_first_hop,
                                    &reachable);
             if (err != LIBOSPF_OK)

@@ -43,7 +43,9 @@ libospf_opaque_unregister(libospf_opaque_registry_t *registry,
 /*
  * Returns a registry-owned pointer. The pointer is invalid after any
  * subsequent mutating registry operation: init, register, unregister, or
- * destroy.
+ * destroy. In THREADSAFE=1 builds, the lookup lock is released before this
+ * pointer is returned; callers must synchronize the lookup, use, and any
+ * concurrent registry mutation that could invalidate it.
  */
 LIBOSPF_API const libospf_opaque_registration_t *
 libospf_opaque_lookup(const libospf_opaque_registry_t *registry,

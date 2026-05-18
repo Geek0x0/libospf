@@ -10,6 +10,7 @@ and destroy it when finished:
 - `libospf_auth_keyring_init()` / `libospf_auth_keyring_destroy()`
 - `libospf_event_init()` / `libospf_event_destroy()`
 - `libospf_lsdb_init()` / `libospf_lsdb_destroy()`
+- `libospf_opaque_registry_init()` / `libospf_opaque_registry_destroy()`
 - `libospf_engine_init()` / `libospf_engine_destroy()`
 - `libospf_out_handler_init()` / `libospf_out_handler_destroy()`
 - `libospf_spf_init()` / `libospf_spf_destroy()`
@@ -61,6 +62,23 @@ route subset from that immutable snapshot.
 engine's internal database. The caller releases it with
 `libospf_lsdb_snapshot_destroy()`.
 
+## Opaque registry registrations and callbacks
+
+`libospf_opaque_register()` stores a registry-owned copy of the supplied
+registration. The caller still owns any objects referenced by callback function
+pointers and `callbacks.ctx`; libospf does not allocate, retain, or destroy the
+callback context.
+
+`libospf_opaque_lookup()` returns a registry-owned borrowed registration
+pointer. That pointer is valid until the next mutating registry operation or
+`libospf_opaque_registry_destroy()`. Mutating operations include init,
+register, unregister, and destroy.
+
+Opaque originate, refresh, and flush helpers invoke registered callbacks with
+the stored `callbacks.ctx`. The caller must keep the callback context valid
+until the registration is unregistered or the registry is destroyed, and until
+any in-flight callback using that context has returned.
+
 ## Engine Protocol Boundary
 
 The engine handles core datagram validation, Hello admission, basic Neighbor
@@ -100,4 +118,9 @@ Default builds require caller-side synchronization for stateful handles.
 `THREADSAFE=1` builds protect stateful handles internally where implemented, but
 borrowed pointers remain borrowed. A pointer returned by an LSDB lookup is not
 safe across concurrent mutation; callers must synchronize the lookup, use, and
-any mutating operation that could invalidate it.
+any mutating operation that could invalidate it. The same rule applies to
+registry-owned pointers returned by `libospf_opaque_lookup()`: synchronize the
+lookup, use, and concurrent registry mutations such as register, unregister, or
+destroy. Callback contexts passed through opaque registrations are caller-owned;
+callers must also synchronize context mutation or destruction against callback
+invocation.

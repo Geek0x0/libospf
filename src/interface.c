@@ -148,18 +148,20 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
     if (declared_bdr.router_id != 0 && declared_bdr.router_id != dr)
         bdr = declared_bdr;
 
-    for (i = 0; i < impl->neighbor_count; i++) {
-        const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+    if (bdr.router_id == 0) {
+        for (i = 0; i < impl->neighbor_count; i++) {
+            const ospf_neighbor_t *neighbor = &impl->neighbors[i];
 
-        if (neighbor->if_id != iface->id ||
-            neighbor->state < LIBOSPF_NEIGHBOR_TWO_WAY ||
-            neighbor->priority == 0 || neighbor->router_id == dr)
-            continue;
-        election_consider(&bdr, neighbor->priority, neighbor->router_id);
-    }
-    if (iface->config.priority != 0 && impl->config.router_id != dr) {
-        election_consider(&bdr, iface->config.priority,
-                          impl->config.router_id);
+            if (neighbor->if_id != iface->id ||
+                neighbor->state < LIBOSPF_NEIGHBOR_TWO_WAY ||
+                neighbor->priority == 0 || neighbor->router_id == dr)
+                continue;
+            election_consider(&bdr, neighbor->priority, neighbor->router_id);
+        }
+        if (iface->config.priority != 0 && impl->config.router_id != dr) {
+            election_consider(&bdr, iface->config.priority,
+                              impl->config.router_id);
+        }
     }
 
     iface->designated_router = dr;

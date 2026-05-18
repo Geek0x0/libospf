@@ -65,6 +65,7 @@ static inline void ospf_lock_unlock(ospf_lock_t *lock)
 
 typedef void (*ospf_queue_free_fn)(void *item);
 typedef struct ospf_queue ospf_queue_t;
+typedef struct ospf_queue_node ospf_queue_node_t;
 
 static inline uint16_t ospf_get_u16(const uint8_t *buf)
 {
@@ -214,6 +215,11 @@ uint16_t ospf_fletcher16(const uint8_t *buf, size_t len,
 ospf_queue_t *ospf_queue_new(ospf_queue_free_fn free_fn);
 void ospf_queue_free(ospf_queue_t *queue);
 libospf_err_t ospf_queue_push(ospf_queue_t *queue, void *item);
+libospf_err_t ospf_queue_reserve_push(ospf_queue_t *queue, void *item,
+                                      ospf_queue_node_t **node_out);
+void ospf_queue_commit_reserved_push(ospf_queue_t *queue,
+                                     ospf_queue_node_t *node);
+void ospf_queue_abort_reserved_push(ospf_queue_node_t *node);
 void *ospf_queue_pop(ospf_queue_t *queue);
 size_t ospf_queue_count(const ospf_queue_t *queue);
 
@@ -302,6 +308,8 @@ libospf_err_t ospf_origin_build_v2_network_lsa(uint32_t router_id,
                                                const uint32_t *routers,
                                                size_t router_count,
                                                libospf_lsa_t *lsa);
+libospf_err_t ospf_origin_refresh_v2_network_lsa(ospf_engine_impl_t *impl,
+                                                 const ospf_interface_t *iface);
 libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl);
 libospf_err_t ospf_origin_flush_v2_network_lsa(ospf_engine_impl_t *impl,
                                                const ospf_interface_t *iface);

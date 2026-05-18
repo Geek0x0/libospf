@@ -913,6 +913,20 @@ static int interface_refreshes_v2_self_lsas_on_full(
              iface->state == LIBOSPF_INTERFACE_DR));
 }
 
+static libospf_err_t refresh_v2_self_lsas_on_full(ospf_engine_impl_t *impl,
+                                                  const ospf_interface_t *iface)
+{
+    if (iface->config.version != LIBOSPF_VERSION_2)
+        return LIBOSPF_OK;
+    if (iface->config.type == LIBOSPF_IF_POINT_TO_POINT)
+        return ospf_origin_refresh_self_lsas(impl);
+    if (iface->config.type == LIBOSPF_IF_BROADCAST &&
+        iface->state == LIBOSPF_INTERFACE_DR)
+        return ospf_origin_refresh_v2_network_lsa(impl, iface);
+
+    return LIBOSPF_OK;
+}
+
 static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
                                     const ospf_interface_t *iface,
                                     const libospf_rx_meta_t *meta,
@@ -990,7 +1004,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
         if (rc != LIBOSPF_OK)
             return rc;
         if (!has_requests && interface_refreshes_v2_self_lsas_on_full(iface)) {
-            rc = ospf_origin_refresh_self_lsas(impl);
+            rc = refresh_v2_self_lsas_on_full(impl, iface);
             if (rc != LIBOSPF_OK)
                 return rc;
         }
@@ -1192,7 +1206,7 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
             interface_refreshes_v2_self_lsas_on_full(iface) &&
             neighbor_state_at_least(impl, iface->id, pkt->header.router_id,
                                     LIBOSPF_NEIGHBOR_FULL)) {
-            rc = ospf_origin_refresh_self_lsas(impl);
+            rc = refresh_v2_self_lsas_on_full(impl, iface);
             if (rc != LIBOSPF_OK)
                 return rc;
         }

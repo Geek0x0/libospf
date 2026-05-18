@@ -32,13 +32,18 @@ static int origin_next_sequence(uint32_t existing, uint32_t *next)
     return 1;
 }
 
-static libospf_err_t enqueue_lsa_event(ospf_engine_impl_t *impl,
+static libospf_err_t reserve_lsa_event(ospf_engine_impl_t *impl,
                                        libospf_event_type_t type,
                                        libospf_if_id_t if_id,
-                                       const libospf_lsa_t *lsa)
+                                       const libospf_lsa_t *lsa,
+                                       libospf_event_t **event_out,
+                                       ospf_queue_node_t **node_out)
 {
     libospf_event_t *event;
     libospf_err_t rc;
+
+    if (event_out == NULL || node_out == NULL)
+        return LIBOSPF_ERR_INVALID;
 
     event = libospf_malloc(sizeof(*event));
     if (event == NULL)
@@ -52,12 +57,23 @@ static libospf_err_t enqueue_lsa_event(ospf_engine_impl_t *impl,
     event->data.lsa.lsa_id = lsa->id;
     event->data.lsa.advertising_router = lsa->adv_router;
 
-    rc = ospf_queue_push(impl->events, event);
+    rc = ospf_queue_reserve_push(impl->events, event, node_out);
     if (rc != LIBOSPF_OK) {
         libospf_event_destroy(event);
         libospf_free(event);
+        return rc;
     }
-    return rc;
+
+    *event_out = event;
+    return LIBOSPF_OK;
+}
+
+static void abort_reserved_lsa_event(libospf_event_t *event,
+                                     ospf_queue_node_t *node)
+{
+    ospf_queue_abort_reserved_push(node);
+    libospf_event_destroy(event);
+    libospf_free(event);
 }
 
 static libospf_err_t enqueue_outgoing(ospf_engine_impl_t *impl,
@@ -244,6 +260,8 @@ static libospf_err_t install_event_and_flood(ospf_engine_impl_t *impl,
                                              libospf_lsa_t *lsa)
 {
     const libospf_lsa_t *existing;
+    libospf_event_t *event = NULL;
+    ospf_queue_node_t *event_node = NULL;
     libospf_event_type_t event_type;
     libospf_err_t rc;
 
@@ -251,8 +269,9 @@ static libospf_err_t install_event_and_flood(ospf_engine_impl_t *impl,
                                    lsa->id, lsa->adv_router);
     if (existing != NULL &&
         !origin_next_sequence(existing->sequence, &lsa->sequence)) {
-        /* Proper MaxSequenceNumber handling needs a MaxAge flush before wrap. */
-        return LIBOSPF_OK;
+        if (lsa->age != OSPF_V2_LSA_MAX_AGE)
+            return LIBOSPF_OK;
+        lsa->sequence = existing->sequence;
     }
 
     event_type = existing == NULL ? LIBOSPF_EVENT_LSA_INSTALLED
@@ -264,14 +283,25 @@ static libospf_err_t install_event_and_flood(ospf_engine_impl_t *impl,
             return rc;
     }
 
-    rc = enqueue_lsa_event(impl, event_type, origin_iface->id, lsa);
+    rc = reserve_lsa_event(impl, event_type, origin_iface->id, lsa, &event,
+                           &event_node);
     if (rc != LIBOSPF_OK)
         return rc;
 
     rc = libospf_lsdb_install(&impl->lsdb, lsa);
-    if (rc != LIBOSPF_OK)
+    if (rc != LIBOSPF_OK) {
+        abort_reserved_lsa_event(event, event_node);
         return rc;
+    }
 
+    ospf_queue_commit_reserved_push(impl->events, event_node);
+
+    /*
+     * LSDB installation and the matching event are committed before flooding.
+     * If flooding later runs out of memory, keeping the self-originated LSA in
+     * the LSDB is less harmful than advertising an event for an uninstalled
+     * LSA or silently discarding the new local state.
+     */
     for (size_t i = 0; i < impl->interface_count; i++) {
         const ospf_interface_t *iface = &impl->interfaces[i];
 
@@ -435,36 +465,48 @@ static libospf_err_t refresh_v2_router_lsa(ospf_engine_impl_t *impl)
     return rc;
 }
 
+libospf_err_t ospf_origin_refresh_v2_network_lsa(ospf_engine_impl_t *impl,
+                                                 const ospf_interface_t *iface)
+{
+    uint32_t *routers = NULL;
+    size_t router_count = 0;
+    libospf_lsa_t lsa;
+    libospf_err_t rc;
+
+    if (impl == NULL || iface == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    if (iface->config.version != LIBOSPF_VERSION_2 ||
+        iface->config.type != LIBOSPF_IF_BROADCAST ||
+        iface->state != LIBOSPF_INTERFACE_DR ||
+        count_full_neighbors_on_interface(impl, iface->id) == 0)
+        return LIBOSPF_OK;
+
+    rc = collect_attached_routers(impl, iface, &routers, &router_count);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    libospf_lsa_init(&lsa);
+    rc = ospf_origin_build_v2_network_lsa(
+        impl->config.router_id, iface->config.ipv4_addr,
+        iface->config.ipv4_mask, routers, router_count, &lsa);
+    libospf_free(routers);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    rc = install_event_and_flood(impl, iface, &lsa);
+    libospf_lsa_destroy(&lsa);
+    return rc;
+}
+
 static libospf_err_t refresh_v2_network_lsas(ospf_engine_impl_t *impl)
 {
     libospf_err_t rc;
 
     for (size_t i = 0; i < impl->interface_count; i++) {
         const ospf_interface_t *iface = &impl->interfaces[i];
-        uint32_t *routers = NULL;
-        size_t router_count = 0;
-        libospf_lsa_t lsa;
 
-        if (iface->config.version != LIBOSPF_VERSION_2 ||
-            iface->config.type != LIBOSPF_IF_BROADCAST ||
-            iface->state != LIBOSPF_INTERFACE_DR ||
-            count_full_neighbors_on_interface(impl, iface->id) == 0)
-            continue;
-
-        rc = collect_attached_routers(impl, iface, &routers, &router_count);
-        if (rc != LIBOSPF_OK)
-            return rc;
-
-        libospf_lsa_init(&lsa);
-        rc = ospf_origin_build_v2_network_lsa(
-            impl->config.router_id, iface->config.ipv4_addr,
-            iface->config.ipv4_mask, routers, router_count, &lsa);
-        libospf_free(routers);
-        if (rc != LIBOSPF_OK)
-            return rc;
-
-        rc = install_event_and_flood(impl, iface, &lsa);
-        libospf_lsa_destroy(&lsa);
+        rc = ospf_origin_refresh_v2_network_lsa(impl, iface);
         if (rc != LIBOSPF_OK)
             return rc;
     }

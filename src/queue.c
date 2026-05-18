@@ -1,9 +1,9 @@
 #include "internal.h"
 
-typedef struct ospf_queue_node {
+struct ospf_queue_node {
     void *item;
     struct ospf_queue_node *next;
-} ospf_queue_node_t;
+};
 
 struct ospf_queue {
     ospf_queue_node_t *head;
@@ -47,8 +47,22 @@ void ospf_queue_free(ospf_queue_t *queue)
 libospf_err_t ospf_queue_push(ospf_queue_t *queue, void *item)
 {
     ospf_queue_node_t *node;
+    libospf_err_t rc;
 
-    if (queue == NULL || item == NULL)
+    rc = ospf_queue_reserve_push(queue, item, &node);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    ospf_queue_commit_reserved_push(queue, node);
+    return LIBOSPF_OK;
+}
+
+libospf_err_t ospf_queue_reserve_push(ospf_queue_t *queue, void *item,
+                                      ospf_queue_node_t **node_out)
+{
+    ospf_queue_node_t *node;
+
+    if (queue == NULL || item == NULL || node_out == NULL)
         return LIBOSPF_ERR_INVALID;
 
     node = libospf_malloc(sizeof(*node));
@@ -57,6 +71,15 @@ libospf_err_t ospf_queue_push(ospf_queue_t *queue, void *item)
 
     node->item = item;
     node->next = NULL;
+    *node_out = node;
+    return LIBOSPF_OK;
+}
+
+void ospf_queue_commit_reserved_push(ospf_queue_t *queue,
+                                     ospf_queue_node_t *node)
+{
+    if (queue == NULL || node == NULL)
+        return;
 
     if (queue->tail != NULL)
         queue->tail->next = node;
@@ -64,8 +87,11 @@ libospf_err_t ospf_queue_push(ospf_queue_t *queue, void *item)
         queue->head = node;
     queue->tail = node;
     queue->count++;
+}
 
-    return LIBOSPF_OK;
+void ospf_queue_abort_reserved_push(ospf_queue_node_t *node)
+{
+    libospf_free(node);
 }
 
 void *ospf_queue_pop(ospf_queue_t *queue)

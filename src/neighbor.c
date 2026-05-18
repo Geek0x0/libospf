@@ -329,8 +329,16 @@ static int neighbor_should_be_adjacent(const ospf_engine_impl_t *impl,
         iface->config.type == LIBOSPF_IF_VIRTUAL_LINK)
         return 1;
 
+    if (iface->config.type == LIBOSPF_IF_BROADCAST) {
+        if (iface->state == LIBOSPF_INTERFACE_DR ||
+            iface->state == LIBOSPF_INTERFACE_BACKUP)
+            return 1;
+        if (neighbor->router_id == iface->designated_router ||
+            neighbor->router_id == iface->backup_designated_router)
+            return 1;
+    }
+
     (void)impl;
-    (void)neighbor;
     return 0;
 }
 

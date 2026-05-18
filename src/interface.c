@@ -47,6 +47,11 @@ libospf_err_t ospf_interface_enter_initial_state(ospf_engine_impl_t *impl,
     return emit_interface_state_event(impl, iface, old_state);
 }
 
+typedef struct election_choice {
+    uint8_t priority;
+    uint32_t router_id;
+} election_choice_t;
+
 static int election_better(uint8_t priority, uint32_t router_id,
                            uint8_t best_priority, uint32_t best_router_id)
 {
@@ -55,29 +60,41 @@ static int election_better(uint8_t priority, uint32_t router_id,
     return router_id > best_router_id;
 }
 
-static void election_consider(uint8_t priority, uint32_t router_id,
-                              uint8_t *best_priority, uint32_t *best_router_id)
+static void election_consider(election_choice_t *best, uint8_t priority,
+                              uint32_t router_id)
 {
-    if (priority == 0)
+    if (best == NULL || priority == 0)
         return;
-    if (*best_router_id == 0 ||
-        election_better(priority, router_id, *best_priority, *best_router_id)) {
-        *best_priority = priority;
-        *best_router_id = router_id;
+    if (best->router_id == 0 ||
+        election_better(priority, router_id, best->priority,
+                        best->router_id)) {
+        best->priority = priority;
+        best->router_id = router_id;
     }
+}
+
+static int neighbor_declares_self_dr(const ospf_neighbor_t *neighbor)
+{
+    return neighbor->designated_router == neighbor->router_id ||
+           (neighbor->ipv4_addr != 0u &&
+            neighbor->designated_router == neighbor->ipv4_addr);
+}
+
+static int neighbor_declares_self_bdr(const ospf_neighbor_t *neighbor)
+{
+    return neighbor->backup_designated_router == neighbor->router_id ||
+           (neighbor->ipv4_addr != 0u &&
+            neighbor->backup_designated_router == neighbor->ipv4_addr);
 }
 
 libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
                                             ospf_interface_t *iface)
 {
-    uint8_t dr_priority = 0;
-    uint8_t bdr_priority = 0;
-    uint8_t declared_dr_priority = 0;
-    uint8_t declared_bdr_priority = 0;
+    election_choice_t best_eligible = {0, 0};
+    election_choice_t declared_dr = {0, 0};
+    election_choice_t declared_bdr = {0, 0};
+    election_choice_t bdr = {0, 0};
     uint32_t dr = 0;
-    uint32_t bdr = 0;
-    uint32_t declared_dr = 0;
-    uint32_t declared_bdr = 0;
     uint32_t old_dr;
     uint32_t old_bdr;
     uint64_t old_waiting_deadline;
@@ -93,14 +110,15 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
     old_dr = iface->designated_router;
     old_bdr = iface->backup_designated_router;
     old_waiting_deadline = iface->waiting_deadline_ms;
-    election_consider(iface->config.priority, impl->config.router_id,
-                      &dr_priority, &dr);
+
     if (iface->designated_router == impl->config.router_id)
-        election_consider(iface->config.priority, impl->config.router_id,
-                          &declared_dr_priority, &declared_dr);
+        election_consider(&declared_dr, iface->config.priority,
+                          impl->config.router_id);
     if (iface->backup_designated_router == impl->config.router_id)
-        election_consider(iface->config.priority, impl->config.router_id,
-                          &declared_bdr_priority, &declared_bdr);
+        election_consider(&declared_bdr, iface->config.priority,
+                          impl->config.router_id);
+    election_consider(&best_eligible, iface->config.priority,
+                      impl->config.router_id);
 
     for (i = 0; i < impl->neighbor_count; i++) {
         const ospf_neighbor_t *neighbor = &impl->neighbors[i];
@@ -110,23 +128,25 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
             neighbor->priority == 0)
             continue;
 
-        election_consider(neighbor->priority, neighbor->router_id,
-                          &dr_priority, &dr);
-        if (neighbor->designated_router == neighbor->router_id)
-            election_consider(neighbor->priority, neighbor->router_id,
-                              &declared_dr_priority, &declared_dr);
-        if (neighbor->backup_designated_router == neighbor->router_id)
-            election_consider(neighbor->priority, neighbor->router_id,
-                              &declared_bdr_priority, &declared_bdr);
+        election_consider(&best_eligible, neighbor->priority,
+                          neighbor->router_id);
+        if (neighbor_declares_self_dr(neighbor))
+            election_consider(&declared_dr, neighbor->priority,
+                              neighbor->router_id);
+        if (neighbor_declares_self_bdr(neighbor))
+            election_consider(&declared_bdr, neighbor->priority,
+                              neighbor->router_id);
     }
 
-    if (declared_dr != 0) {
-        dr = declared_dr;
-        dr_priority = declared_dr_priority;
-    } else if (declared_bdr != 0) {
-        dr = declared_bdr;
-        dr_priority = declared_bdr_priority;
-    }
+    if (declared_dr.router_id != 0)
+        dr = declared_dr.router_id;
+    else if (declared_bdr.router_id != 0)
+        dr = declared_bdr.router_id;
+    else
+        dr = best_eligible.router_id;
+
+    if (declared_bdr.router_id != 0 && declared_bdr.router_id != dr)
+        bdr = declared_bdr;
 
     for (i = 0; i < impl->neighbor_count; i++) {
         const ospf_neighbor_t *neighbor = &impl->neighbors[i];
@@ -135,20 +155,20 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
             neighbor->state < LIBOSPF_NEIGHBOR_TWO_WAY ||
             neighbor->priority == 0 || neighbor->router_id == dr)
             continue;
-        election_consider(neighbor->priority, neighbor->router_id,
-                          &bdr_priority, &bdr);
+        if (bdr.router_id == 0)
+            election_consider(&bdr, neighbor->priority, neighbor->router_id);
     }
-    if (iface->config.priority != 0 && impl->config.router_id != dr)
-        election_consider(iface->config.priority, impl->config.router_id,
-                          &bdr_priority, &bdr);
-    if (declared_bdr != 0 && declared_bdr != dr)
-        bdr = declared_bdr;
+    if (iface->config.priority != 0 && impl->config.router_id != dr) {
+        if (bdr.router_id == 0)
+            election_consider(&bdr, iface->config.priority,
+                              impl->config.router_id);
+    }
 
     iface->designated_router = dr;
-    iface->backup_designated_router = bdr;
+    iface->backup_designated_router = bdr.router_id;
     if (dr == impl->config.router_id)
         iface->state = LIBOSPF_INTERFACE_DR;
-    else if (bdr == impl->config.router_id)
+    else if (bdr.router_id == impl->config.router_id)
         iface->state = LIBOSPF_INTERFACE_BACKUP;
     else
         iface->state = LIBOSPF_INTERFACE_DROTHER;
@@ -156,8 +176,6 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
         iface->state != LIBOSPF_INTERFACE_WAITING)
         iface->waiting_deadline_ms = 0;
 
-    (void)dr_priority;
-    (void)bdr_priority;
     rc = emit_interface_state_event(impl, iface, old_state);
     if (rc != LIBOSPF_OK) {
         iface->designated_router = old_dr;
@@ -180,7 +198,7 @@ libospf_err_t ospf_interface_on_wait_timer(ospf_engine_impl_t *impl,
 libospf_err_t ospf_interface_on_backup_seen(ospf_engine_impl_t *impl,
                                             ospf_interface_t *iface)
 {
-    if (iface == NULL || iface->state != LIBOSPF_INTERFACE_WAITING)
+    if (iface == NULL)
         return LIBOSPF_OK;
 
     return ospf_interface_recalculate_dr(impl, iface);

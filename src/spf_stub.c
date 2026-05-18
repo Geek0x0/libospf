@@ -1085,30 +1085,33 @@ static libospf_err_t spf_v3_link_lsa_validate_prefixes(
     return offset == lsa->body_len ? LIBOSPF_OK : LIBOSPF_ERR_BAD_LEN;
 }
 
-static libospf_err_t spf_v3_set_next_hop(
-    libospf_route_t *route, const libospf_lsa_t **links, size_t link_count,
-    uint32_t first_hop_router, uint32_t first_hop_interface)
+static libospf_err_t spf_v3_resolve_next_hop(
+    libospf_addr_t *next_hop, const libospf_lsa_t **links, size_t link_count,
+    uint32_t first_hop_router, uint32_t first_hop_interface, int *resolved)
 {
     size_t link_index;
     const libospf_lsa_t *link_lsa;
     libospf_err_t err;
 
-    spf_ipv6_zero(&route->next_hop);
+    spf_ipv6_zero(next_hop);
+    *resolved = 1;
     if (first_hop_router == 0u || first_hop_interface == 0u)
         return LIBOSPF_OK;
 
     link_index = spf_v3_find_link_lsa_index(links, link_count,
                                             first_hop_interface,
                                             first_hop_router);
-    if (link_index == link_count)
+    if (link_index == link_count) {
+        *resolved = 0;
         return LIBOSPF_OK;
+    }
 
     link_lsa = links[link_index];
     err = spf_v3_link_lsa_validate_prefixes(link_lsa);
     if (err != LIBOSPF_OK)
         return err;
 
-    memcpy(route->next_hop.bytes.ipv6, link_lsa->body + 4, 16u);
+    memcpy(next_hop->bytes.ipv6, link_lsa->body + 4, 16u);
     return LIBOSPF_OK;
 }
 
@@ -1519,7 +1522,9 @@ static libospf_err_t spf_v3_append_intra_prefix_routes(
         size_t prefix_bytes;
         uint8_t prefix[16];
         uint32_t prefix_metric;
+        libospf_addr_t next_hop;
         libospf_route_t *route;
+        int next_hop_resolved = 0;
         libospf_err_t err =
             spf_v3_prefix_entry_next(lsa->body, lsa->body_len, &offset,
                                      &entry);
@@ -1539,6 +1544,14 @@ static libospf_err_t spf_v3_append_intra_prefix_routes(
         if (UINT32_MAX - base_cost < prefix_metric)
             continue;
 
+        err = spf_v3_resolve_next_hop(&next_hop, links, link_count,
+                                      first_hop_router, first_hop_interface,
+                                      &next_hop_resolved);
+        if (err != LIBOSPF_OK)
+            return err;
+        if (!next_hop_resolved)
+            continue;
+
         route = &impl->routes[impl->route_count++];
         memset(route, 0, sizeof(*route));
         spf_ipv6_prefix_set(&route->prefix, prefix, entry[0]);
@@ -1547,11 +1560,7 @@ static libospf_err_t spf_v3_append_intra_prefix_routes(
         route->metric = base_cost + prefix_metric;
         route->adv_router = lsa->adv_router;
         route->path_type = LIBOSPF_ROUTE_PATH_INTRA_AREA;
-
-        err = spf_v3_set_next_hop(route, links, link_count, first_hop_router,
-                                  first_hop_interface);
-        if (err != LIBOSPF_OK)
-            return err;
+        route->next_hop = next_hop;
     }
 
     return offset == lsa->body_len ? LIBOSPF_OK : LIBOSPF_ERR_BAD_LEN;
@@ -1677,6 +1686,10 @@ static libospf_err_t spf_run_v3(ospf_spf_impl_t *impl)
         err = spf_v3_count_intra_prefix_routes(prefixes[i], &lsa_route_count);
         if (err != LIBOSPF_OK)
             goto cleanup;
+        if (SIZE_MAX - route_capacity < lsa_route_count) {
+            err = LIBOSPF_ERR_NOMEM;
+            goto cleanup;
+        }
         route_capacity += lsa_route_count;
     }
 

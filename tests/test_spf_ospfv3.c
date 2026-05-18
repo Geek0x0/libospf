@@ -245,6 +245,50 @@ static void test_spf_v3_router_lsa_graph_installs_remote_prefix(void)
     libospf_spf_destroy(&spf);
 }
 
+static void test_spf_v3_missing_link_lsa_does_not_emit_remote_prefix(void)
+{
+    const uint32_t remote_router = 0x02020202u;
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t remote_lsa;
+    libospf_lsa_t prefix_lsa;
+    uint8_t root_links[16];
+    uint8_t remote_links[16];
+    uint8_t root_body[20];
+    uint8_t remote_body[20];
+    uint8_t route_prefix[16] = {0};
+    uint8_t route_prefix_entry[12];
+    uint8_t prefix_body[24];
+    const libospf_lsa_t *items[3];
+    libospf_route_t route;
+
+    set_v6(route_prefix, 0x2001u, 0x0db8u, 0x10u, 0u, 0u, 0u, 0u, 0u);
+    put_prefix_entry(route_prefix_entry, 64u, 7u, route_prefix);
+
+    put_router_link(root_links, OSPF_V3_ROUTER_LINK_P2P, 100u, 200u,
+                    remote_router, 10u);
+    put_router_link(remote_links, OSPF_V3_ROUTER_LINK_P2P, 200u, 100u,
+                    v3_cfg.router_id, 10u);
+    make_router_lsa(&root_lsa, v3_cfg.router_id, root_links,
+                    sizeof(root_links), root_body, sizeof(root_body));
+    make_router_lsa(&remote_lsa, remote_router, remote_links,
+                    sizeof(remote_links), remote_body, sizeof(remote_body));
+    make_intra_area_prefix_lsa(
+        &prefix_lsa, 10u, remote_router, OSPF_V3_ROUTER_LSA_RAW_TYPE, 0u,
+        remote_router, route_prefix_entry, sizeof(route_prefix_entry), 1u,
+        prefix_body, sizeof(prefix_body));
+
+    items[0] = &root_lsa;
+    items[1] = &remote_lsa;
+    items[2] = &prefix_lsa;
+    run_snapshot(items, sizeof(items) / sizeof(items[0]), &spf);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       pop_route_for_v6(&spf, route_prefix, &route));
+
+    libospf_spf_destroy(&spf);
+}
+
 static void test_spf_v3_network_lsa_graph_reaches_remote_router(void)
 {
     const uint32_t remote_router = 0x02020202u;
@@ -421,6 +465,8 @@ int main(void)
     const test_case_t tests[] = {
         {"spf v3 Router-LSA graph installs remote prefix",
          test_spf_v3_router_lsa_graph_installs_remote_prefix},
+        {"spf v3 missing Link-LSA does not emit remote prefix",
+         test_spf_v3_missing_link_lsa_does_not_emit_remote_prefix},
         {"spf v3 Network-LSA graph reaches remote router",
          test_spf_v3_network_lsa_graph_reaches_remote_router},
         {"spf v3 Link-LSA prefix data accepts multiple lengths",

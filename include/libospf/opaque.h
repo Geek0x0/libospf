@@ -40,7 +40,11 @@ libospf_opaque_register(libospf_opaque_registry_t *registry,
 LIBOSPF_API libospf_err_t
 libospf_opaque_unregister(libospf_opaque_registry_t *registry,
                           libospf_lsa_scope_t scope, uint8_t opaque_type);
-/* Returns a registry-owned pointer invalidated by unregister or destroy. */
+/*
+ * Returns a registry-owned pointer. The pointer is invalid after any
+ * subsequent mutating registry operation: init, register, unregister, or
+ * destroy.
+ */
 LIBOSPF_API const libospf_opaque_registration_t *
 libospf_opaque_lookup(const libospf_opaque_registry_t *registry,
                       libospf_lsa_scope_t scope, uint8_t opaque_type);

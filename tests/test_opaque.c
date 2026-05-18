@@ -246,6 +246,27 @@ static libospf_err_t flush_cb(void *arg, libospf_lsa_t *lsa)
     return LIBOSPF_OK;
 }
 
+static void make_sentinel_lsa(libospf_lsa_t *lsa)
+{
+    libospf_lsa_init(lsa);
+    lsa->version = LIBOSPF_VERSION_3;
+    lsa->type = LIBOSPF_LSA_ROUTER;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AS;
+    lsa->age = 123;
+    lsa->options = 0x5au;
+    lsa->id = 0x01020304u;
+    lsa->adv_router = 0x05060708u;
+    lsa->sequence = 0x80000042u;
+    lsa->checksum = 0x9abcu;
+    lsa->length = 24;
+    lsa->body = NULL;
+    lsa->body_len = 0;
+    lsa->raw_type = 0x2001u;
+}
+
+#define TEST_ASSERT_LSA_UNCHANGED(expected, actual)                            \
+    TEST_ASSERT_MEM_EQ((expected), (actual), sizeof(*(expected)))
+
 static void test_register_and_lookup_by_scope_and_type(void)
 {
     libospf_opaque_registry_t registry;
@@ -374,6 +395,7 @@ static void test_callback_invocation_rejects_missing_callbacks(void)
     libospf_opaque_registry_t registry;
     libospf_opaque_registration_t registration = {0};
     libospf_lsa_t lsa;
+    libospf_lsa_t expected;
 
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_opaque_registry_init(&registry));
     registration.scope = LIBOSPF_LSA_SCOPE_AREA;
@@ -381,10 +403,20 @@ static void test_callback_invocation_rejects_missing_callbacks(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_opaque_register(&registry, &registration));
 
-    libospf_lsa_init(&lsa);
+    make_sentinel_lsa(&lsa);
+    expected = lsa;
     TEST_ASSERT_EQ_INT(
         LIBOSPF_ERR_UNSUPPORTED,
         libospf_opaque_originate(&registry, LIBOSPF_LSA_SCOPE_AREA, 4, &lsa));
+    TEST_ASSERT_LSA_UNCHANGED(&expected, &lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_UNSUPPORTED,
+        libospf_opaque_refresh(&registry, LIBOSPF_LSA_SCOPE_AREA, 4, &lsa));
+    TEST_ASSERT_LSA_UNCHANGED(&expected, &lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_UNSUPPORTED,
+        libospf_opaque_flush(&registry, LIBOSPF_LSA_SCOPE_AREA, 4, &lsa));
+    TEST_ASSERT_LSA_UNCHANGED(&expected, &lsa);
     TEST_ASSERT_EQ_INT(
         LIBOSPF_ERR_NOT_FOUND,
         libospf_opaque_refresh(&registry, LIBOSPF_LSA_SCOPE_AREA, 5, &lsa));

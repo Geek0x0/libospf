@@ -127,13 +127,14 @@ opaque_invoke_registration(const libospf_opaque_registration_t *registration,
 
     if (registration == NULL)
         return LIBOSPF_ERR_INVALID;
+    if (lsa == NULL)
+        return LIBOSPF_ERR_INVALID;
+    if (callback == NULL)
+        return LIBOSPF_ERR_UNSUPPORTED;
 
     rc = opaque_prepare_lsa(registration->scope, lsa);
     if (rc != LIBOSPF_OK)
         return rc;
-
-    if (callback == NULL)
-        return LIBOSPF_ERR_UNSUPPORTED;
 
     return callback(registration->callbacks.ctx, lsa);
 }

@@ -2,6 +2,7 @@
 #define LIBOSPF_INTERNAL_H
 
 #include <libospf/alloc.h>
+#include <libospf/area.h>
 #include <libospf/engine.h>
 #include <libospf/lsa.h>
 #include <libospf/lsdb.h>
@@ -143,6 +144,11 @@ typedef struct ospf_interface {
     int pending_v2_network_lsa_flush;
 } ospf_interface_t;
 
+typedef struct ospf_area {
+    uint32_t id;
+    libospf_area_type_t type;
+} ospf_area_t;
+
 typedef struct ospf_lsa_key {
     uint32_t raw_type;
     uint32_t id;
@@ -196,6 +202,10 @@ typedef struct ospf_engine_impl {
     ospf_interface_t *interfaces;
     size_t interface_count;
     size_t interface_capacity;
+    ospf_area_t *areas;
+    size_t area_count;
+    size_t area_capacity;
+    int area_registry_active;
     ospf_neighbor_t *neighbors;
     size_t neighbor_count;
     size_t neighbor_capacity;
@@ -224,6 +234,11 @@ void ospf_queue_commit_reserved_push(ospf_queue_t *queue,
 void ospf_queue_abort_reserved_push(ospf_queue_node_t **node);
 void *ospf_queue_pop(ospf_queue_t *queue);
 size_t ospf_queue_count(const ospf_queue_t *queue);
+
+int ospf_area_type_valid(libospf_area_type_t type);
+ospf_area_t *ospf_area_find(ospf_engine_impl_t *impl, uint32_t area_id);
+const ospf_area_t *ospf_area_find_const(const ospf_engine_impl_t *impl,
+                                        uint32_t area_id);
 
 libospf_err_t ospf_interface_enter_initial_state(ospf_engine_impl_t *impl,
                                                  ospf_interface_t *iface);

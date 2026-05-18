@@ -21,14 +21,14 @@ SHARED_LIB := $(BUILD_DIR)/$(LIB_NAME).so
 ALIAS_STATIC_LIB := $(BUILD_ROOT)/$(LIB_NAME).a
 ALIAS_SHARED_LIB := $(BUILD_ROOT)/$(LIB_NAME).so
 
-SRC := src/errcode.c src/alloc.c src/log.c src/checksum.c src/packet.c src/packet_v2.c src/packet_v3.c src/lsa.c src/lsa_v2.c src/lsa_v3.c src/lsa_origin.c src/auth.c src/event.c src/queue.c src/lsdb.c src/spf_stub.c src/flood.c src/engine.c src/interface.c src/neighbor.c src/out_handler.c src/io_adapter_posix.c src/timer_adapter_posix.c
+SRC := src/errcode.c src/alloc.c src/log.c src/checksum.c src/packet.c src/packet_v2.c src/packet_v3.c src/lsa.c src/lsa_v2.c src/lsa_v3.c src/lsa_origin.c src/auth.c src/event.c src/queue.c src/lsdb.c src/spf_stub.c src/flood.c src/area.c src/engine.c src/interface.c src/neighbor.c src/out_handler.c src/io_adapter_posix.c src/timer_adapter_posix.c
 OBJ := $(SRC:src/%.c=$(OBJ_DIR)/%.o)
 TEST_OBJ := $(SRC:src/%.c=$(TEST_OBJ_DIR)/%.o)
 DEP := $(OBJ:.o=.d)
 TEST_DEP := $(TEST_OBJ:.o=.d)
 
 TEST_SUPPORT := tests/test_main.c tests/fixtures/alloc_tracker.c
-TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c tests/test_packet_v2.c tests/test_packet_v3.c tests/test_lsa_v2.c tests/test_lsa_v3.c tests/test_lsa_origin.c tests/test_auth.c tests/test_event_queue.c tests/test_lsdb.c tests/test_spf_stub.c tests/test_flood.c tests/test_engine_hello.c tests/test_neighbor_fsm.c tests/test_engine_sync.c tests/test_timers.c tests/test_out_handler.c
+TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c tests/test_packet_v2.c tests/test_packet_v3.c tests/test_lsa_v2.c tests/test_lsa_v3.c tests/test_lsa_origin.c tests/test_auth.c tests/test_event_queue.c tests/test_lsdb.c tests/test_spf_stub.c tests/test_flood.c tests/test_engine_hello.c tests/test_neighbor_fsm.c tests/test_engine_sync.c tests/test_timers.c tests/test_out_handler.c tests/test_area.c
 TEST_HDR := tests/test_main.h tests/fixtures/alloc_tracker.h tests/fixtures/ospf_packets.h
 TEST_BIN := $(TEST_SRC:tests/%.c=$(TEST_DIR)/%)
 
@@ -111,6 +111,7 @@ headers:
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/auth.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/event.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/lsdb.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/area.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/spf.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/engine.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/out_handler.h

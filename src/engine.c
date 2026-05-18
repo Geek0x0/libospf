@@ -1513,6 +1513,7 @@ void libospf_engine_destroy(libospf_engine_t *engine)
         libospf_free(impl->neighbors[i].retransmissions);
     }
     libospf_free(impl->neighbors);
+    libospf_free(impl->areas);
     libospf_free(impl->interfaces);
     libospf_free(impl);
     engine->impl = NULL;
@@ -1536,6 +1537,12 @@ libospf_engine_add_interface(libospf_engine_t *engine,
         return LIBOSPF_ERR_INVALID;
 
     ospf_lock_lock(&impl->lock);
+    if (impl->area_registry_active &&
+        ospf_area_find_const(impl, cfg->area_id) == NULL) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_NOT_FOUND;
+    }
+
     rc = ensure_interface_capacity(impl);
     if (rc != LIBOSPF_OK) {
         ospf_lock_unlock(&impl->lock);

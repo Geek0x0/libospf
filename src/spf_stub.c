@@ -1137,6 +1137,25 @@ spf_v3_router_lsa_finish_links(const libospf_lsa_t *lsa, size_t offset)
     return offset == lsa->body_len ? LIBOSPF_OK : LIBOSPF_ERR_BAD_LEN;
 }
 
+static libospf_err_t spf_v3_router_lsa_validate(const libospf_lsa_t *lsa)
+{
+    size_t offset = OSPF_V3_ROUTER_LSA_BASE_LEN;
+
+    if (lsa->body == NULL || lsa->body_len < OSPF_V3_ROUTER_LSA_BASE_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    while (offset < lsa->body_len) {
+        const uint8_t *link;
+        libospf_err_t err =
+            spf_v3_router_lsa_next_link(lsa, &offset, &link);
+
+        if (err != LIBOSPF_OK)
+            return err;
+    }
+
+    return spf_v3_router_lsa_finish_links(lsa, offset);
+}
+
 static libospf_err_t spf_v3_router_lsa_find_p2p_link(
     const libospf_lsa_t *lsa, uint32_t peer_router_id,
     uint32_t peer_interface_id, int *has_link, uint32_t *interface_id)
@@ -1211,6 +1230,17 @@ spf_v3_network_lsa_has_attached_router(const libospf_lsa_t *lsa,
             break;
         }
     }
+
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t spf_v3_network_lsa_validate(const libospf_lsa_t *lsa)
+{
+    if (lsa->body == NULL || lsa->body_len < OSPF_V3_NETWORK_LSA_BASE_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+
+    if (((lsa->body_len - OSPF_V3_NETWORK_LSA_BASE_LEN) % 4u) != 0u)
+        return LIBOSPF_ERR_BAD_LEN;
 
     return LIBOSPF_OK;
 }
@@ -1566,6 +1596,47 @@ static libospf_err_t spf_v3_append_intra_prefix_routes(
     return offset == lsa->body_len ? LIBOSPF_OK : LIBOSPF_ERR_BAD_LEN;
 }
 
+static libospf_err_t spf_v3_validate_lsas(
+    const libospf_lsa_t **routers, size_t router_count,
+    const libospf_lsa_t **networks, size_t network_count,
+    const libospf_lsa_t **links, size_t link_count,
+    const libospf_lsa_t **prefixes, size_t prefix_count)
+{
+    size_t i;
+
+    for (i = 0; i < router_count; i++) {
+        libospf_err_t err = spf_v3_router_lsa_validate(routers[i]);
+
+        if (err != LIBOSPF_OK)
+            return err;
+    }
+
+    for (i = 0; i < network_count; i++) {
+        libospf_err_t err = spf_v3_network_lsa_validate(networks[i]);
+
+        if (err != LIBOSPF_OK)
+            return err;
+    }
+
+    for (i = 0; i < link_count; i++) {
+        libospf_err_t err = spf_v3_link_lsa_validate_prefixes(links[i]);
+
+        if (err != LIBOSPF_OK)
+            return err;
+    }
+
+    for (i = 0; i < prefix_count; i++) {
+        size_t lsa_route_count = 0;
+        libospf_err_t err =
+            spf_v3_count_intra_prefix_routes(prefixes[i], &lsa_route_count);
+
+        if (err != LIBOSPF_OK)
+            return err;
+    }
+
+    return LIBOSPF_OK;
+}
+
 static libospf_err_t spf_run_v3(ospf_spf_impl_t *impl)
 {
     const libospf_lsa_t **routers = NULL;
@@ -1656,6 +1727,11 @@ static libospf_err_t spf_run_v3(ospf_spf_impl_t *impl)
         else if (spf_lsa_is_v3_area_intra_prefix_lsa(lsa))
             prefixes[prefix_count++] = lsa;
     }
+
+    err = spf_v3_validate_lsas(routers, router_count, networks, network_count,
+                               links, link_count, prefixes, prefix_count);
+    if (err != LIBOSPF_OK)
+        goto cleanup;
 
     err = spf_v3_compute_distances(
         routers, router_count, networks, network_count, impl->cfg.router_id,

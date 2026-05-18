@@ -8,6 +8,7 @@ typedef struct ospf_spf_impl {
     const libospf_lsa_t **snapshot_items;
     size_t snapshot_count;
     libospf_route_t *routes;
+    int *route_external_type2;
     size_t route_count;
     size_t route_next;
 } ospf_spf_impl_t;
@@ -77,7 +78,9 @@ static void spf_clear_snapshot(ospf_spf_impl_t *impl)
 static void spf_clear_routes(ospf_spf_impl_t *impl)
 {
     libospf_free(impl->routes);
+    libospf_free(impl->route_external_type2);
     impl->routes = NULL;
+    impl->route_external_type2 = NULL;
     impl->route_count = 0;
     impl->route_next = 0;
 }
@@ -765,24 +768,23 @@ spf_resolve_asbr(const libospf_lsa_t **routers, size_t router_count,
 static int
 spf_external_route_is_better(const libospf_route_t *current,
                              libospf_route_path_type_t path_type,
-                             uint32_t metric, uint32_t asbr_cost,
-                             uint32_t adv_router, uint32_t first_hop,
+                             int type2_metric, uint32_t metric,
+                             uint32_t asbr_cost, uint32_t adv_router,
+                             uint32_t first_hop, int current_type2_metric,
                              uint32_t current_asbr_cost,
                              uint32_t current_first_hop)
 {
-    if (current->path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2 &&
-        path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1)
+    if (current_type2_metric && !type2_metric)
         return 1;
-    if (current->path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1 &&
-        path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2)
+    if (!current_type2_metric && type2_metric)
         return 0;
 
-    if (current->path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2 &&
-        path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2 &&
-        metric == current->metric && asbr_cost != current_asbr_cost)
+    if (current_type2_metric && type2_metric && metric == current->metric &&
+        asbr_cost != current_asbr_cost)
         return asbr_cost < current_asbr_cost;
 
-    if (path_type == current->path_type && metric == current->metric) {
+    if (path_type == current->path_type &&
+        type2_metric == current_type2_metric && metric == current->metric) {
         if (asbr_cost != current_asbr_cost)
             return asbr_cost < current_asbr_cost;
         if (adv_router != current->adv_router)
@@ -849,8 +851,7 @@ spf_append_external_route(ospf_spf_impl_t *impl, const libospf_lsa_t *lsa,
             return LIBOSPF_OK;
         current_asbr_cost = UINT32_MAX;
         current_first_hop = 0u;
-        if (route->path_type == path_type &&
-            route_metric == route->metric) {
+        if (route_metric == route->metric) {
             err = spf_resolve_asbr(routers, router_count, asbr_summaries,
                                    asbr_summary_count, router_distances,
                                    router_first_hop, route->adv_router,
@@ -861,10 +862,11 @@ spf_append_external_route(ospf_spf_impl_t *impl, const libospf_lsa_t *lsa,
             if (!reachable)
                 return LIBOSPF_OK;
         }
-        if (!spf_external_route_is_better(route, path_type, route_metric,
-                                          asbr_cost, lsa->adv_router,
-                                          first_hop, current_asbr_cost,
-                                          current_first_hop))
+        if (!spf_external_route_is_better(
+                route, path_type, type2_metric, route_metric, asbr_cost,
+                lsa->adv_router, first_hop,
+                impl->route_external_type2[route_index], current_asbr_cost,
+                current_first_hop))
             return LIBOSPF_OK;
     } else {
         route = &impl->routes[impl->route_count++];
@@ -878,6 +880,7 @@ spf_append_external_route(ospf_spf_impl_t *impl, const libospf_lsa_t *lsa,
     route->metric = route_metric;
     route->adv_router = lsa->adv_router;
     route->path_type = path_type;
+    impl->route_external_type2[route_index] = type2_metric;
 
     return LIBOSPF_OK;
 }
@@ -1232,7 +1235,10 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
     }
 
     impl->routes = libospf_calloc(route_capacity, sizeof(*impl->routes));
-    if (impl->routes == NULL) {
+    impl->route_external_type2 =
+        libospf_calloc(route_capacity, sizeof(*impl->route_external_type2));
+    if (impl->routes == NULL || impl->route_external_type2 == NULL) {
+        spf_clear_routes(impl);
         libospf_free(routers);
         libospf_free(networks);
         libospf_free(summaries);

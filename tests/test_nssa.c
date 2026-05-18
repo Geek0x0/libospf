@@ -334,6 +334,59 @@ static void test_spf_v2_nssa_type7_adds_nssa_external_route(void)
     libospf_spf_destroy(&spf);
 }
 
+static void test_spf_v2_nssa_type7_type1_beats_type2(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t e1_asbr_lsa;
+    libospf_lsa_t e2_asbr_lsa;
+    libospf_lsa_t e1_nssa_lsa;
+    libospf_lsa_t e2_nssa_lsa;
+    uint8_t root_body[28];
+    uint8_t e1_asbr_body[16];
+    uint8_t e2_asbr_body[16];
+    uint8_t e1_nssa_body[16];
+    uint8_t e2_nssa_body[16];
+    const libospf_lsa_t *items[5];
+    libospf_route_t route;
+
+    make_router_lsa_p2p(&root_lsa, valid_spf_cfg.router_id, 0x02020202u,
+                        0x0a000001u, 7u, root_body, sizeof(root_body));
+    root_lsa.body_len = 28u;
+    root_lsa.length = 48u;
+    put_u16(root_body + 2, 2u);
+    put_u32(root_body + 16, 0x03030303u);
+    put_u32(root_body + 20, 0x0a000003u);
+    root_body[24] = 1u;
+    put_u16(root_body + 26, 7u);
+    make_router_lsa_p2p(&e1_asbr_lsa, 0x02020202u,
+                        valid_spf_cfg.router_id, 0x0a000002u, 7u,
+                        e1_asbr_body, sizeof(e1_asbr_body));
+    make_router_lsa_p2p(&e2_asbr_lsa, 0x03030303u,
+                        valid_spf_cfg.router_id, 0x0a000004u, 7u,
+                        e2_asbr_body, sizeof(e2_asbr_body));
+    make_external_lsa(&e1_nssa_lsa, LIBOSPF_LSA_NSSA, 0xcb007600u,
+                      0x02020202u, 0xffffff00u, 100u, 0, e1_nssa_body,
+                      sizeof(e1_nssa_body));
+    make_external_lsa(&e2_nssa_lsa, LIBOSPF_LSA_NSSA, 0xcb007600u,
+                      0x03030303u, 0xffffff00u, 20u, 1, e2_nssa_body,
+                      sizeof(e2_nssa_body));
+    items[0] = &root_lsa;
+    items[1] = &e1_asbr_lsa;
+    items[2] = &e2_asbr_lsa;
+    items[3] = &e1_nssa_lsa;
+    items[4] = &e2_nssa_lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, run_snapshot(items, 5u, &spf));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_prefix(&spf, 0xcb007600u, &route));
+    TEST_ASSERT_EQ_INT(107, route.metric);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ROUTE_PATH_NSSA_EXTERNAL, route.path_type);
+    TEST_ASSERT_EQ_INT(0x02020202u, route.adv_router);
+
+    libospf_spf_destroy(&spf);
+}
+
 static void test_nssa_translation_elects_highest_router_id(void)
 {
     const uint32_t candidates[] = {0x01010101u, 0x04040404u, 0x03030303u};
@@ -385,6 +438,8 @@ int main(void)
          test_nssa_ls_update_ignores_type5_on_interface_area},
         {"spf v2 nssa type7 adds nssa external route",
          test_spf_v2_nssa_type7_adds_nssa_external_route},
+        {"spf v2 nssa type7 type1 beats type2",
+         test_spf_v2_nssa_type7_type1_beats_type2},
         {"nssa translation elects highest router id",
          test_nssa_translation_elects_highest_router_id},
     };

@@ -78,7 +78,11 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
     uint32_t bdr = 0;
     uint32_t declared_dr = 0;
     uint32_t declared_bdr = 0;
+    uint32_t old_dr;
+    uint32_t old_bdr;
+    uint64_t old_waiting_deadline;
     libospf_interface_state_t old_state;
+    libospf_err_t rc;
     size_t i;
 
     if (iface->config.type != LIBOSPF_IF_BROADCAST &&
@@ -86,6 +90,9 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
         return LIBOSPF_OK;
 
     old_state = iface->state;
+    old_dr = iface->designated_router;
+    old_bdr = iface->backup_designated_router;
+    old_waiting_deadline = iface->waiting_deadline_ms;
     election_consider(iface->config.priority, impl->config.router_id,
                       &dr_priority, &dr);
     if (iface->designated_router == impl->config.router_id)
@@ -145,10 +152,20 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
         iface->state = LIBOSPF_INTERFACE_BACKUP;
     else
         iface->state = LIBOSPF_INTERFACE_DROTHER;
+    if (old_state == LIBOSPF_INTERFACE_WAITING &&
+        iface->state != LIBOSPF_INTERFACE_WAITING)
+        iface->waiting_deadline_ms = 0;
 
     (void)dr_priority;
     (void)bdr_priority;
-    return emit_interface_state_event(impl, iface, old_state);
+    rc = emit_interface_state_event(impl, iface, old_state);
+    if (rc != LIBOSPF_OK) {
+        iface->designated_router = old_dr;
+        iface->backup_designated_router = old_bdr;
+        iface->waiting_deadline_ms = old_waiting_deadline;
+        iface->state = old_state;
+    }
+    return rc;
 }
 
 libospf_err_t ospf_interface_on_wait_timer(ospf_engine_impl_t *impl,

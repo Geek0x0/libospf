@@ -1698,8 +1698,10 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
             libospf_packet_destroy(&pkt);
             return rc;
         }
-        if (pkt.body.hello.designated_router != 0u ||
-            pkt.body.hello.backup_designated_router != 0u) {
+        if (current_iface->config.version == LIBOSPF_VERSION_2 &&
+            current_iface->config.type == LIBOSPF_IF_BROADCAST &&
+            (pkt.body.hello.designated_router != 0u ||
+             pkt.body.hello.backup_designated_router != 0u)) {
             rc = ospf_interface_on_backup_seen(impl, current_iface);
             if (rc != LIBOSPF_OK) {
                 ospf_lock_unlock(&impl->lock);
@@ -1780,13 +1782,6 @@ libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
     ospf_lock_lock(&impl->lock);
     impl->now_ms = now_ms;
     if (rc == LIBOSPF_OK) {
-        for (i = 0; i < impl->neighbor_count; i++) {
-            rc = ospf_neighbor_on_deadline(impl, &impl->neighbors[i], now_ms);
-            if (rc != LIBOSPF_OK)
-                break;
-        }
-    }
-    if (rc == LIBOSPF_OK) {
         for (i = 0; i < impl->interface_count; i++) {
             ospf_interface_t *iface = &impl->interfaces[i];
 
@@ -1810,6 +1805,13 @@ libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
                 advance_deadline_past(&iface->hello_deadline_ms,
                                       iface->config.hello_interval_ms, now_ms);
             }
+        }
+    }
+    if (rc == LIBOSPF_OK) {
+        for (i = 0; i < impl->neighbor_count; i++) {
+            rc = ospf_neighbor_on_deadline(impl, &impl->neighbors[i], now_ms);
+            if (rc != LIBOSPF_OK)
+                break;
         }
     }
     if (rc == LIBOSPF_OK) {

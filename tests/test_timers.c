@@ -325,6 +325,7 @@ static void test_tick_neighbor_dead_deadline_transitions_down(void)
     libospf_if_id_t if_id = 0;
     libospf_rx_meta_t meta;
     libospf_event_t event;
+    int saw_neighbor_down = 0;
     uint8_t hello[sizeof(fixture_ospfv2_hello_noauth)];
     size_t hello_len = 0;
 
@@ -341,17 +342,18 @@ static void test_tick_neighbor_dead_deadline_transitions_down(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 40000));
 
     libospf_event_init(&event);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
-                       libospf_engine_pop_event(&engine, &event));
-    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_NEIGHBOR_STATE, event.type);
-    TEST_ASSERT_EQ_INT(if_id, event.if_id);
-    TEST_ASSERT_EQ_INT(0x01010101u, event.data.neighbor_state.router_id);
-    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_INIT,
-                       event.data.neighbor_state.old_state);
-    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_DOWN,
-                       event.data.neighbor_state.new_state);
+    while (libospf_engine_pop_event(&engine, &event) == LIBOSPF_OK) {
+        if (event.type == LIBOSPF_EVENT_NEIGHBOR_STATE &&
+            event.if_id == if_id &&
+            event.data.neighbor_state.router_id == 0x01010101u &&
+            event.data.neighbor_state.old_state == LIBOSPF_NEIGHBOR_INIT &&
+            event.data.neighbor_state.new_state == LIBOSPF_NEIGHBOR_DOWN)
+            saw_neighbor_down = 1;
 
-    libospf_event_destroy(&event);
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    TEST_ASSERT(saw_neighbor_down);
     libospf_engine_destroy(&engine);
 }
 

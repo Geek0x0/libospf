@@ -65,6 +65,37 @@ static void interfaces_remain_backward_compatible_before_area_api_use(void)
     libospf_engine_destroy(&engine);
 }
 
+static void first_area_add_imports_existing_interface_areas(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = valid_engine_config();
+    libospf_interface_config_t ifcfg = interface_config_for_area(2u);
+    libospf_if_id_t if_id = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 1u,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_EXISTS,
+                       libospf_engine_add_area(&engine, 2u,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_set_area_type(&engine, 2u,
+                                                    LIBOSPF_AREA_STUB));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+
+    ifcfg = interface_config_for_area(3u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+
+    libospf_engine_destroy(&engine);
+}
+
 static void duplicate_area_add_returns_exists(void)
 {
     libospf_engine_t engine = {0};
@@ -150,6 +181,8 @@ int main(void)
          add_area_enables_interface_area_validation},
         {"interfaces remain backward compatible before area API use",
          interfaces_remain_backward_compatible_before_area_api_use},
+        {"first area add imports existing interface areas",
+         first_area_add_imports_existing_interface_areas},
         {"duplicate area add returns exists", duplicate_area_add_returns_exists},
         {"set area type requires existing area",
          set_area_type_requires_existing_area},

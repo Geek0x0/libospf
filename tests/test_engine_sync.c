@@ -2925,6 +2925,135 @@ static void test_ospfv2_p2p_loading_to_full_originates_router_lsa(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_ospfv2_broadcast_dr_loading_to_full_originates_network_lsa(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_lsa_t lsa;
+    uint8_t db_desc[LIBOSPF_OSPFV2_HEADER_LEN + 8u + 20u];
+    uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u + 24u];
+    size_t db_desc_len = 0;
+    size_t update_len = 0;
+    libospf_event_t event;
+    libospf_outgoing_t out;
+    libospf_packet_t packet;
+    size_t consumed = 0;
+    int saw_full = 0;
+    int saw_network_lsa = 0;
+    int saw_network_update = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_addr = 0x0a000002u;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.priority = 1;
+    if_cfg.mtu = 1500;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 40000));
+    while (libospf_engine_pop_event(&engine, &event) == LIBOSPF_OK)
+        libospf_event_destroy(&event);
+    while (libospf_engine_pop_outgoing(&engine, &out) == LIBOSPF_OK)
+        libospf_outgoing_destroy(&out);
+
+    advance_test_neighbor(&engine, if_id, 0x03030303u,
+                          LIBOSPF_NEIGHBOR_EXSTART);
+    init_meta(&meta);
+
+    build_db_desc(db_desc, sizeof(db_desc), &db_desc_len, 0x03030303u, 1500,
+                  0x07u, 0x12345678u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   db_desc, db_desc_len));
+    libospf_event_init(&event);
+    while (libospf_engine_pop_event(&engine, &event) == LIBOSPF_OK) {
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_outgoing_destroy(&out);
+
+    build_router_lsa(&lsa);
+    build_db_desc_with_lsa_header(db_desc, sizeof(db_desc), &db_desc_len,
+                                  0x03030303u, 1500, 0x00u, 0x12345679u,
+                                  &lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   db_desc, db_desc_len));
+    libospf_event_init(&event);
+    while (libospf_engine_pop_event(&engine, &event) == LIBOSPF_OK) {
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_outgoing_destroy(&out);
+
+    build_ls_update_from_router(update, sizeof(update), &update_len, &lsa,
+                                0x03030303u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+
+    libospf_event_init(&event);
+    while (libospf_engine_pop_event(&engine, &event) == LIBOSPF_OK) {
+        if (event.type == LIBOSPF_EVENT_NEIGHBOR_STATE &&
+            event.if_id == if_id &&
+            event.data.neighbor_state.router_id == 0x03030303u &&
+            event.data.neighbor_state.old_state == LIBOSPF_NEIGHBOR_LOADING &&
+            event.data.neighbor_state.new_state == LIBOSPF_NEIGHBOR_FULL)
+            saw_full = 1;
+        if (event.type == LIBOSPF_EVENT_LSA_INSTALLED &&
+            event.if_id == if_id &&
+            event.data.lsa.lsa_type == LIBOSPF_LSA_NETWORK &&
+            event.data.lsa.lsa_id == 0x0a000002u &&
+            event.data.lsa.advertising_router == 0x02020202u)
+            saw_network_lsa = 1;
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    TEST_ASSERT(saw_full);
+    TEST_ASSERT(saw_network_lsa);
+
+    while (libospf_engine_pop_outgoing(&engine, &out) == LIBOSPF_OK) {
+        libospf_packet_init(&packet);
+        consumed = 0;
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                           libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                                out.data, out.len,
+                                                &consumed));
+        if (packet.type == LIBOSPF_PACKET_LS_UPDATE &&
+            packet.body.ls_update.lsa_count == 1 &&
+            packet.body.ls_update.lsas[0].type == LIBOSPF_LSA_NETWORK &&
+            packet.body.ls_update.lsas[0].id == 0x0a000002u &&
+            packet.body.ls_update.lsas[0].adv_router == 0x02020202u)
+            saw_network_update = 1;
+        libospf_packet_destroy(&packet);
+        libospf_outgoing_destroy(&out);
+    }
+    TEST_ASSERT(saw_network_update);
+
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+    libospf_engine_destroy(&engine);
+}
+
 static void test_ospfv2_loading_waits_for_all_requested_lsas(void)
 {
     libospf_engine_t engine;
@@ -3618,6 +3747,8 @@ int main(void)
          test_ospfv2_requested_ls_update_completes_loading},
         {"OSPFv2 P2P Loading to Full originates Router-LSA",
          test_ospfv2_p2p_loading_to_full_originates_router_lsa},
+        {"OSPFv2 broadcast DR Loading to Full originates Network-LSA",
+         test_ospfv2_broadcast_dr_loading_to_full_originates_network_lsa},
         {"OSPFv2 Loading waits for all requested LSAs",
          test_ospfv2_loading_waits_for_all_requested_lsas},
         {"OSPFv2 LSRequest returns requested LSA",

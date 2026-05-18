@@ -1,5 +1,6 @@
 #include "test_main.h"
 #include "internal.h"
+#include "fixtures/alloc_tracker.h"
 
 #include <string.h>
 
@@ -206,6 +207,64 @@ static void test_refresh_installs_and_floods_v2_broadcast_dr_network_lsa(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
     TEST_ASSERT_EQ_INT(if_id, out.if_id);
     libospf_outgoing_destroy(&out);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_refresh_event_allocation_failure_leaves_lsdb_unchanged(void)
+{
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_addr = 0x0a000002u;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.priority = 1;
+    if_cfg.mtu = 1500;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+
+    drain_events(&engine);
+    impl = (ospf_engine_impl_t *)engine.impl;
+    iface = &impl->interfaces[0];
+    iface->state = LIBOSPF_INTERFACE_DR;
+    iface->designated_router = cfg.router_id;
+
+    alloc_tracker_reset(&tracker);
+    tracker.fail_after = 5;
+    allocator.malloc_fn = alloc_tracker_malloc;
+    allocator.calloc_fn = alloc_tracker_calloc;
+    allocator.realloc_fn = alloc_tracker_realloc;
+    allocator.free_fn = alloc_tracker_free;
+    allocator.ctx = &tracker;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM, ospf_origin_refresh_self_lsas(impl));
+    libospf_allocator_reset();
+
+    TEST_ASSERT(libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_NETWORK, 0x0a000002u,
+                                    0x02020202u) == NULL);
 
     libospf_engine_destroy(&engine);
 }
@@ -681,6 +740,8 @@ int main(void)
          test_refresh_installs_and_floods_v2_p2p_self_router_lsa},
         {"refresh installs and floods v2 broadcast dr network lsa",
          test_refresh_installs_and_floods_v2_broadcast_dr_network_lsa},
+        {"refresh event allocation failure leaves lsdb unchanged",
+         test_refresh_event_allocation_failure_leaves_lsdb_unchanged},
         {"refresh skips network lsa when broadcast not dr",
          test_refresh_skips_network_lsa_when_broadcast_not_dr},
         {"refresh skips network lsa without full neighbor",

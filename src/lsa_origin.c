@@ -264,11 +264,11 @@ static libospf_err_t install_event_and_flood(ospf_engine_impl_t *impl,
             return rc;
     }
 
-    rc = libospf_lsdb_install(&impl->lsdb, lsa);
+    rc = enqueue_lsa_event(impl, event_type, origin_iface->id, lsa);
     if (rc != LIBOSPF_OK)
         return rc;
 
-    rc = enqueue_lsa_event(impl, event_type, origin_iface->id, lsa);
+    rc = libospf_lsdb_install(&impl->lsdb, lsa);
     if (rc != LIBOSPF_OK)
         return rc;
 

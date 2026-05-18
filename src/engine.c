@@ -904,6 +904,15 @@ static libospf_err_t queue_ls_request_for_missing_headers(
     return rc;
 }
 
+static int interface_refreshes_v2_self_lsas_on_full(
+    const ospf_interface_t *iface)
+{
+    return iface->config.version == LIBOSPF_VERSION_2 &&
+           (iface->config.type == LIBOSPF_IF_POINT_TO_POINT ||
+            (iface->config.type == LIBOSPF_IF_BROADCAST &&
+             iface->state == LIBOSPF_INTERFACE_DR));
+}
+
 static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
                                     const ospf_interface_t *iface,
                                     const libospf_rx_meta_t *meta,
@@ -980,8 +989,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
                                             has_requests);
         if (rc != LIBOSPF_OK)
             return rc;
-        if (!has_requests && iface->config.version == LIBOSPF_VERSION_2 &&
-            iface->config.type == LIBOSPF_IF_POINT_TO_POINT) {
+        if (!has_requests && interface_refreshes_v2_self_lsas_on_full(iface)) {
             rc = ospf_origin_refresh_self_lsas(impl);
             if (rc != LIBOSPF_OK)
                 return rc;
@@ -1180,8 +1188,8 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
                                            pkt->header.router_id, lsa);
         if (rc != LIBOSPF_OK)
             return rc;
-        if (neighbor_was_loading && iface->config.version == LIBOSPF_VERSION_2 &&
-            iface->config.type == LIBOSPF_IF_POINT_TO_POINT &&
+        if (neighbor_was_loading &&
+            interface_refreshes_v2_self_lsas_on_full(iface) &&
             neighbor_state_at_least(impl, iface->id, pkt->header.router_id,
                                     LIBOSPF_NEIGHBOR_FULL)) {
             rc = ospf_origin_refresh_self_lsas(impl);

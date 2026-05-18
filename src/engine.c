@@ -1851,6 +1851,23 @@ libospf_err_t libospf_engine_next_deadline(const libospf_engine_t *engine,
     return LIBOSPF_OK;
 }
 
+libospf_err_t
+libospf_engine_lsdb_snapshot(const libospf_engine_t *engine,
+                             libospf_lsdb_snapshot_t *snapshot)
+{
+    ospf_engine_impl_t *impl;
+    libospf_err_t rc;
+
+    if (engine == NULL || engine->impl == NULL || snapshot == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    impl = engine->impl;
+    ospf_lock_lock(&impl->lock);
+    rc = libospf_lsdb_snapshot(&impl->lsdb, snapshot);
+    ospf_lock_unlock(&impl->lock);
+    return rc;
+}
+
 libospf_err_t libospf_engine_pop_event(libospf_engine_t *engine,
                                        libospf_event_t *event)
 {

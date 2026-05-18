@@ -2,6 +2,7 @@
 #define LIBOSPF_ENGINE_H
 
 #include <libospf/event.h>
+#include <libospf/lsdb.h>
 #include <libospf/types.h>
 
 #include <stddef.h>
@@ -79,6 +80,9 @@ LIBOSPF_API libospf_err_t libospf_engine_tick(libospf_engine_t *engine,
 LIBOSPF_API libospf_err_t
 libospf_engine_next_deadline(const libospf_engine_t *engine,
                              uint64_t *deadline_ms);
+LIBOSPF_API libospf_err_t
+libospf_engine_lsdb_snapshot(const libospf_engine_t *engine,
+                             libospf_lsdb_snapshot_t *snapshot);
 LIBOSPF_API libospf_err_t libospf_engine_pop_event(libospf_engine_t *engine,
                                                    libospf_event_t *event);
 LIBOSPF_API libospf_err_t

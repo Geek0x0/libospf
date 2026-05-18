@@ -205,6 +205,32 @@ static int send_outgoing(int fd, libospf_engine_t *engine)
     return 0;
 }
 
+static void print_lsdb_snapshot(libospf_engine_t *engine)
+{
+    libospf_lsdb_snapshot_t snapshot = {0};
+    libospf_err_t rc;
+    size_t i;
+
+    rc = libospf_engine_lsdb_snapshot(engine, &snapshot);
+    if (rc != LIBOSPF_OK) {
+        fprintf(stderr, "libospf_engine_lsdb_snapshot: %s\n",
+                libospf_strerror(rc));
+        return;
+    }
+
+    for (i = 0; i < snapshot.count; i++) {
+        const libospf_lsa_t *lsa = snapshot.items[i];
+
+        if (lsa == NULL)
+            continue;
+        printf("LSA type=%u id=%08x adv=%08x seq=%08x age=%u\n",
+               lsa->raw_type ? lsa->raw_type : (uint16_t)lsa->type, lsa->id,
+               lsa->adv_router, lsa->sequence, lsa->age);
+    }
+
+    libospf_lsdb_snapshot_destroy(&snapshot);
+}
+
 int main(int argc, char **argv)
 {
     libospf_engine_t engine = {0};
@@ -291,6 +317,7 @@ int main(int argc, char **argv)
     }
 
 out:
+    print_lsdb_snapshot(&engine);
     libospf_engine_destroy(&engine);
     close(fd);
     return rc;

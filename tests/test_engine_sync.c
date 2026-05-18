@@ -561,6 +561,23 @@ static void drain_events(libospf_engine_t *engine)
     libospf_event_destroy(&event);
 }
 
+static void test_engine_exports_lsdb_snapshot(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_2,
+                                   .router_id = 0x02020202u};
+    libospf_lsdb_snapshot_t snapshot = {0};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_lsdb_snapshot(&engine, &snapshot));
+    TEST_ASSERT_EQ_SIZE(0, snapshot.count);
+
+    libospf_lsdb_snapshot_destroy(&snapshot);
+    libospf_engine_destroy(&engine);
+}
+
 static libospf_neighbor_state_t drain_neighbor_state(
     libospf_engine_t *engine, libospf_if_id_t if_id, uint32_t router_id,
     libospf_neighbor_state_t fallback)
@@ -3544,6 +3561,7 @@ static void test_ospfv2_ls_update_rejects_without_synchronized_neighbor(void)
 int main(void)
 {
     const test_case_t tests[] = {
+        {"Engine exports LSDB snapshot", test_engine_exports_lsdb_snapshot},
         {"P2P two-way queues initial DBDesc",
          test_p2p_two_way_queues_initial_db_desc},
         {"P2P repeated two-way Hello queues initial DBDesc once",

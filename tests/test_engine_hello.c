@@ -107,6 +107,33 @@ static void assert_initial_interface_state_event(
     libospf_event_destroy(&event);
 }
 
+static void assert_interface_state_event(
+    libospf_engine_t *engine, libospf_if_id_t if_id,
+    libospf_interface_state_t old_state, libospf_interface_state_t new_state)
+{
+    libospf_event_t event;
+
+    libospf_event_init(&event);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(engine, &event));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_INTERFACE_STATE, event.type);
+    TEST_ASSERT_EQ_INT(if_id, event.if_id);
+    TEST_ASSERT_EQ_INT(old_state, event.data.interface_state.old_state);
+    TEST_ASSERT_EQ_INT(new_state, event.data.interface_state.new_state);
+    libospf_event_destroy(&event);
+}
+
+static void assert_no_interface_state_event(libospf_engine_t *engine)
+{
+    libospf_event_t event;
+
+    libospf_event_init(&event);
+    while (libospf_engine_pop_event(engine, &event) == LIBOSPF_OK) {
+        TEST_ASSERT(event.type != LIBOSPF_EVENT_INTERFACE_STATE);
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+}
+
 static void test_p2p_interface_starts_point_to_point(void)
 {
     libospf_engine_t engine = {0};
@@ -147,6 +174,37 @@ static void test_broadcast_interface_starts_waiting(void)
                                          LIBOSPF_INTERFACE_WAITING);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_engine_pop_event(&engine, &event));
+    libospf_engine_destroy(&engine);
+}
+
+static void test_broadcast_waiting_timer_fires_at_dead_interval(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_2,
+                                   .router_id = 0x02020202u};
+    libospf_interface_config_t ifcfg = {.version = LIBOSPF_VERSION_2,
+                                        .type = LIBOSPF_IF_BROADCAST,
+                                        .priority = 1,
+                                        .hello_interval_ms = 10000,
+                                        .dead_interval_ms = 40000};
+    libospf_if_id_t if_id = 0;
+    libospf_event_t event;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_WAITING);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 39999));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_event(&engine, &event));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 40000));
+    assert_interface_state_event(&engine, if_id, LIBOSPF_INTERFACE_WAITING,
+                                 LIBOSPF_INTERFACE_DR);
+
     libospf_engine_destroy(&engine);
 }
 
@@ -659,6 +717,45 @@ static void assert_drained_events_include_neighbor_transition_and_accept(
     TEST_ASSERT(saw_accept);
 }
 
+static void assert_drained_events_include_neighbor_interface_and_accept(
+    libospf_engine_t *engine, libospf_if_id_t if_id, uint32_t router_id,
+    libospf_neighbor_state_t old_neighbor_state,
+    libospf_neighbor_state_t new_neighbor_state,
+    libospf_interface_state_t old_interface_state,
+    libospf_interface_state_t new_interface_state)
+{
+    libospf_event_t ev;
+    int saw_neighbor = 0;
+    int saw_interface = 0;
+    int saw_accept = 0;
+
+    libospf_event_init(&ev);
+    while (libospf_engine_pop_event(engine, &ev) == LIBOSPF_OK) {
+        if (ev.type == LIBOSPF_EVENT_NEIGHBOR_STATE &&
+            ev.if_id == if_id &&
+            ev.data.neighbor_state.router_id == router_id &&
+            ev.data.neighbor_state.old_state == old_neighbor_state &&
+            ev.data.neighbor_state.new_state == new_neighbor_state)
+            saw_neighbor = 1;
+
+        if (ev.type == LIBOSPF_EVENT_INTERFACE_STATE &&
+            ev.if_id == if_id &&
+            ev.data.interface_state.old_state == old_interface_state &&
+            ev.data.interface_state.new_state == new_interface_state)
+            saw_interface = 1;
+
+        if (ev.type == LIBOSPF_EVENT_PACKET_ACCEPTED && ev.if_id == if_id)
+            saw_accept = 1;
+
+        libospf_event_destroy(&ev);
+        libospf_event_init(&ev);
+    }
+
+    TEST_ASSERT(saw_neighbor);
+    TEST_ASSERT(saw_interface);
+    TEST_ASSERT(saw_accept);
+}
+
 static void test_feed_ospfv2_hello_creates_init_neighbor_event(void)
 {
     libospf_engine_t engine;
@@ -980,7 +1077,7 @@ static void test_broadcast_hello_advertises_elected_dr(void)
                        libospf_engine_feed_datagram(&engine, if_id, &meta,
                                                    hello, hello_len));
 
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 10000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 40000));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_pop_outgoing(&engine, &out));
 
@@ -988,8 +1085,8 @@ static void test_broadcast_hello_advertises_elected_dr(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, out.data,
                                             out.len, &consumed));
-    TEST_ASSERT_EQ_INT(0xc0000201u, pkt.body.hello.designated_router);
-    TEST_ASSERT_EQ_INT(0xc6336401u, pkt.body.hello.backup_designated_router);
+    TEST_ASSERT_EQ_INT(0xc6336401u, pkt.body.hello.designated_router);
+    TEST_ASSERT_EQ_INT(0, pkt.body.hello.backup_designated_router);
 
     libospf_packet_destroy(&pkt);
     libospf_outgoing_destroy(&out);
@@ -1049,6 +1146,95 @@ static void test_broadcast_dr_election_promotes_declared_bdr(void)
 
     libospf_packet_destroy(&pkt);
     libospf_outgoing_destroy(&out);
+    libospf_engine_destroy(&engine);
+}
+
+static void test_broadcast_hello_without_dr_or_bdr_keeps_waiting(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    uint8_t hello[64];
+    size_t hello_len = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x03030303u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_addr = 0xc6336403u;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.priority = 1;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_WAITING);
+    build_hello_from_router(LIBOSPF_VERSION_2, fixture_ospfv2_hello_noauth,
+                            sizeof(fixture_ospfv2_hello_noauth), 0x02020202u,
+                            cfg.router_id, 1, 0, 0, hello, sizeof(hello),
+                            &hello_len);
+
+    init_test_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello, hello_len));
+    assert_no_interface_state_event(&engine);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_broadcast_backup_seen_leaves_waiting(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    uint8_t hello[64];
+    size_t hello_len = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x03030303u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_addr = 0xc6336403u;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.priority = 1;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_WAITING);
+    build_hello_from_router(LIBOSPF_VERSION_2, fixture_ospfv2_hello_noauth,
+                            sizeof(fixture_ospfv2_hello_noauth), 0x02020202u,
+                            cfg.router_id, 1, 0, 0x02020202u, hello,
+                            sizeof(hello), &hello_len);
+
+    init_test_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello, hello_len));
+    assert_drained_events_include_neighbor_interface_and_accept(
+        &engine, if_id, 0x02020202u, LIBOSPF_NEIGHBOR_DOWN,
+        LIBOSPF_NEIGHBOR_INIT, LIBOSPF_INTERFACE_WAITING,
+        LIBOSPF_INTERFACE_BACKUP);
+
     libospf_engine_destroy(&engine);
 }
 
@@ -1376,6 +1562,8 @@ int main(void)
          test_p2p_interface_starts_point_to_point},
         {"broadcast interface starts waiting",
          test_broadcast_interface_starts_waiting},
+        {"broadcast WaitingTimer fires at dead interval",
+         test_broadcast_waiting_timer_fires_at_dead_interval},
         {"interface event enqueue failure preserves next ID",
          test_interface_event_enqueue_failure_preserves_next_id},
         {"empty pop returns not found", test_empty_pop_returns_not_found},
@@ -1407,6 +1595,10 @@ int main(void)
          test_broadcast_hello_advertises_elected_dr},
         {"broadcast DR election promotes declared BDR",
          test_broadcast_dr_election_promotes_declared_bdr},
+        {"broadcast hello without DR or BDR keeps Waiting",
+         test_broadcast_hello_without_dr_or_bdr_keeps_waiting},
+        {"broadcast BackupSeen leaves Waiting",
+         test_broadcast_backup_seen_leaves_waiting},
         {"feed hello rejects wrong area", test_feed_hello_rejects_wrong_area},
         {"feed hello rejects self router ID",
          test_feed_hello_rejects_self_router_id},

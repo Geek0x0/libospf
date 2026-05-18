@@ -150,3 +150,21 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
     (void)bdr_priority;
     return emit_interface_state_event(impl, iface, old_state);
 }
+
+libospf_err_t ospf_interface_on_wait_timer(ospf_engine_impl_t *impl,
+                                           ospf_interface_t *iface)
+{
+    if (iface == NULL || iface->state != LIBOSPF_INTERFACE_WAITING)
+        return LIBOSPF_OK;
+
+    return ospf_interface_recalculate_dr(impl, iface);
+}
+
+libospf_err_t ospf_interface_on_backup_seen(ospf_engine_impl_t *impl,
+                                            ospf_interface_t *iface)
+{
+    if (iface == NULL || iface->state != LIBOSPF_INTERFACE_WAITING)
+        return LIBOSPF_OK;
+
+    return ospf_interface_recalculate_dr(impl, iface);
+}

@@ -137,6 +137,7 @@ typedef struct ospf_interface {
     uint32_t designated_router;
     uint32_t backup_designated_router;
     uint64_t hello_deadline_ms;
+    uint64_t waiting_deadline_ms;
 } ospf_interface_t;
 
 typedef struct ospf_lsa_key {
@@ -219,6 +220,10 @@ size_t ospf_queue_count(const ospf_queue_t *queue);
 libospf_err_t ospf_interface_enter_initial_state(ospf_engine_impl_t *impl,
                                                  ospf_interface_t *iface);
 libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
+                                            ospf_interface_t *iface);
+libospf_err_t ospf_interface_on_wait_timer(ospf_engine_impl_t *impl,
+                                           ospf_interface_t *iface);
+libospf_err_t ospf_interface_on_backup_seen(ospf_engine_impl_t *impl,
                                             ospf_interface_t *iface);
 
 libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,

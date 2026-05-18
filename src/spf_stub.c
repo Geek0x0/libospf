@@ -683,6 +683,8 @@ spf_resolve_asbr(const libospf_lsa_t **routers, size_t router_count,
 {
     size_t router_index;
     size_t i;
+    uint32_t best_cost = UINT32_MAX;
+    uint32_t best_first_hop = 0;
 
     *reachable = 0;
     router_index = spf_find_router_index(routers, router_count, asbr);
@@ -720,10 +722,16 @@ spf_resolve_asbr(const libospf_lsa_t **routers, size_t router_count,
         if (UINT32_MAX - router_distances[abr_index] < summary_metric)
             continue;
 
-        *cost = router_distances[abr_index] + summary_metric;
-        *first_hop = router_first_hop[abr_index];
+        if (router_distances[abr_index] + summary_metric < best_cost) {
+            best_cost = router_distances[abr_index] + summary_metric;
+            best_first_hop = router_first_hop[abr_index];
+        }
+    }
+
+    if (best_cost != UINT32_MAX) {
+        *cost = best_cost;
+        *first_hop = best_first_hop;
         *reachable = 1;
-        return LIBOSPF_OK;
     }
 
     return LIBOSPF_OK;

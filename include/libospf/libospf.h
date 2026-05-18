@@ -10,6 +10,7 @@
 #include <libospf/event.h>
 #include <libospf/lsdb.h>
 #include <libospf/area.h>
+#include <libospf/route.h>
 #include <libospf/spf.h>
 #include <libospf/engine.h>
 #include <libospf/out_handler.h>

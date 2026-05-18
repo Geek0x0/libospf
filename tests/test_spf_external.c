@@ -1,0 +1,378 @@
+#include <libospf/alloc.h>
+#include <libospf/route.h>
+#include <libospf/spf.h>
+
+#include "test_main.h"
+
+static void put_u16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static void put_u24(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 16);
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)v;
+}
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static const libospf_spf_config_t valid_cfg = {
+    .version = LIBOSPF_VERSION_2,
+    .router_id = 0x01010101u,
+};
+
+static void make_router_lsa_p2p(libospf_lsa_t *lsa, uint32_t router_id,
+                                uint32_t peer_router_id, uint32_t link_data,
+                                uint16_t metric, uint8_t *body,
+                                size_t body_len)
+{
+    TEST_ASSERT(body_len >= 16u);
+
+    libospf_lsa_init(lsa);
+    memset(body, 0, body_len);
+
+    lsa->version = LIBOSPF_VERSION_2;
+    lsa->type = LIBOSPF_LSA_ROUTER;
+    lsa->raw_type = LIBOSPF_LSA_ROUTER;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa->id = router_id;
+    lsa->adv_router = router_id;
+    lsa->sequence = 0x80000001u;
+    lsa->length = 36u;
+    lsa->body = body;
+    lsa->body_len = 16u;
+
+    put_u16(body + 2, 1u);
+    put_u32(body + 4, peer_router_id);
+    put_u32(body + 8, link_data);
+    body[12] = 1u;
+    put_u16(body + 14, metric);
+}
+
+static void make_external_lsa(libospf_lsa_t *lsa, uint32_t prefix,
+                              uint32_t adv_router, uint32_t mask,
+                              uint32_t metric, int type2, uint8_t *body,
+                              size_t body_len)
+{
+    TEST_ASSERT(body_len >= 16u);
+
+    libospf_lsa_init(lsa);
+    memset(body, 0, body_len);
+
+    lsa->version = LIBOSPF_VERSION_2;
+    lsa->type = LIBOSPF_LSA_AS_EXTERNAL;
+    lsa->raw_type = LIBOSPF_LSA_AS_EXTERNAL;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AS;
+    lsa->id = prefix;
+    lsa->adv_router = adv_router;
+    lsa->sequence = 0x80000001u;
+    lsa->length = 36u;
+    lsa->body = body;
+    lsa->body_len = 16u;
+
+    put_u32(body, mask);
+    body[4] = type2 ? 0x80u : 0u;
+    put_u24(body + 5, metric);
+}
+
+static void make_asbr_summary_lsa(libospf_lsa_t *lsa, uint32_t asbr,
+                                  uint32_t abr, uint32_t metric,
+                                  uint8_t *body, size_t body_len)
+{
+    TEST_ASSERT(body_len >= 8u);
+
+    libospf_lsa_init(lsa);
+    memset(body, 0, body_len);
+
+    lsa->version = LIBOSPF_VERSION_2;
+    lsa->type = LIBOSPF_LSA_ASBR_SUMMARY;
+    lsa->raw_type = LIBOSPF_LSA_ASBR_SUMMARY;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa->id = asbr;
+    lsa->adv_router = abr;
+    lsa->sequence = 0x80000001u;
+    lsa->length = 28u;
+    lsa->body = body;
+    lsa->body_len = 8u;
+
+    put_u32(body, 0u);
+    put_u24(body + 5, metric);
+}
+
+static libospf_err_t run_snapshot(const libospf_lsa_t **items, size_t count,
+                                  libospf_spf_context_t *spf)
+{
+    libospf_lsdb_snapshot_t snapshot;
+    libospf_err_t err;
+
+    snapshot.items = items;
+    snapshot.count = count;
+
+    err = libospf_spf_init(spf, &valid_cfg);
+    if (err != LIBOSPF_OK)
+        return err;
+    err = libospf_spf_load_lsdb_snapshot(spf, &snapshot);
+    if (err != LIBOSPF_OK)
+        return err;
+    return libospf_spf_run(spf);
+}
+
+static libospf_err_t pop_route_for_prefix(libospf_spf_context_t *spf,
+                                          uint32_t prefix,
+                                          libospf_route_t *route)
+{
+    libospf_err_t err;
+
+    while ((err = libospf_spf_pop_route(spf, route)) == LIBOSPF_OK) {
+        if (route->prefix.family == LIBOSPF_ADDR_FAMILY_IPV4 &&
+            route->prefix.bytes.ipv4[0] == (uint8_t)(prefix >> 24) &&
+            route->prefix.bytes.ipv4[1] == (uint8_t)(prefix >> 16) &&
+            route->prefix.bytes.ipv4[2] == (uint8_t)(prefix >> 8) &&
+            route->prefix.bytes.ipv4[3] == (uint8_t)prefix)
+            return LIBOSPF_OK;
+    }
+
+    return err;
+}
+
+static void build_reachable_asbr(libospf_lsa_t *root_lsa,
+                                 libospf_lsa_t *asbr_lsa,
+                                 uint8_t *root_body,
+                                 uint8_t *asbr_body)
+{
+    make_router_lsa_p2p(root_lsa, valid_cfg.router_id, 0x02020202u,
+                        0x0a000001u, 7u, root_body, 16u);
+    make_router_lsa_p2p(asbr_lsa, 0x02020202u, valid_cfg.router_id,
+                        0x0a000002u, 7u, asbr_body, 16u);
+}
+
+static void test_spf_v2_external_type1_adds_cost_to_asbr(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t asbr_lsa;
+    libospf_lsa_t external_lsa;
+    uint8_t root_body[16];
+    uint8_t asbr_body[16];
+    uint8_t external_body[16];
+    const libospf_lsa_t *items[3];
+    libospf_route_t route;
+
+    build_reachable_asbr(&root_lsa, &asbr_lsa, root_body, asbr_body);
+    make_external_lsa(&external_lsa, 0xcb007100u, 0x02020202u, 0xffffff00u,
+                      20u, 0, external_body, sizeof(external_body));
+    items[0] = &root_lsa;
+    items[1] = &asbr_lsa;
+    items[2] = &external_lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, run_snapshot(items, 3u, &spf));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_prefix(&spf, 0xcb007100u, &route));
+    TEST_ASSERT_EQ_INT(27, route.metric);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1, route.path_type);
+    TEST_ASSERT_EQ_INT(0x02020202u, route.adv_router);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ADDR_FAMILY_IPV4, route.next_hop.family);
+    TEST_ASSERT_EQ_INT(10, route.next_hop.bytes.ipv4[0]);
+    TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[1]);
+    TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[2]);
+    TEST_ASSERT_EQ_INT(2, route.next_hop.bytes.ipv4[3]);
+
+    libospf_spf_destroy(&spf);
+}
+
+static void test_spf_v2_external_type2_uses_external_metric(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t asbr_lsa;
+    libospf_lsa_t external_lsa;
+    uint8_t root_body[16];
+    uint8_t asbr_body[16];
+    uint8_t external_body[16];
+    const libospf_lsa_t *items[3];
+    libospf_route_t route;
+
+    build_reachable_asbr(&root_lsa, &asbr_lsa, root_body, asbr_body);
+    make_external_lsa(&external_lsa, 0xcb007200u, 0x02020202u, 0xffffff00u,
+                      30u, 1, external_body, sizeof(external_body));
+    items[0] = &root_lsa;
+    items[1] = &asbr_lsa;
+    items[2] = &external_lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, run_snapshot(items, 3u, &spf));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_prefix(&spf, 0xcb007200u, &route));
+    TEST_ASSERT_EQ_INT(30, route.metric);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, route.path_type);
+
+    libospf_spf_destroy(&spf);
+}
+
+static void test_spf_v2_external_type2_selects_lower_metric(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t asbr_lsa;
+    libospf_lsa_t worse_external_lsa;
+    libospf_lsa_t better_external_lsa;
+    uint8_t root_body[16];
+    uint8_t asbr_body[16];
+    uint8_t worse_external_body[16];
+    uint8_t better_external_body[16];
+    const libospf_lsa_t *items[4];
+    libospf_route_t route;
+
+    build_reachable_asbr(&root_lsa, &asbr_lsa, root_body, asbr_body);
+    make_external_lsa(&worse_external_lsa, 0xcb007300u, 0x02020202u,
+                      0xffffff00u, 50u, 1, worse_external_body,
+                      sizeof(worse_external_body));
+    make_external_lsa(&better_external_lsa, 0xcb007300u, 0x02020202u,
+                      0xffffff00u, 40u, 1, better_external_body,
+                      sizeof(better_external_body));
+    items[0] = &root_lsa;
+    items[1] = &asbr_lsa;
+    items[2] = &worse_external_lsa;
+    items[3] = &better_external_lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, run_snapshot(items, 4u, &spf));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_prefix(&spf, 0xcb007300u, &route));
+    TEST_ASSERT_EQ_INT(40, route.metric);
+    TEST_ASSERT_EQ_INT(0x02020202u, route.adv_router);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       pop_route_for_prefix(&spf, 0xcb007300u, &route));
+
+    libospf_spf_destroy(&spf);
+}
+
+static void test_spf_v2_external_resolves_asbr_summary_through_abr(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t abr_lsa;
+    libospf_lsa_t summary_lsa;
+    libospf_lsa_t external_lsa;
+    uint8_t root_body[16];
+    uint8_t abr_body[16];
+    uint8_t summary_body[8];
+    uint8_t external_body[16];
+    const libospf_lsa_t *items[4];
+    libospf_route_t route;
+
+    make_router_lsa_p2p(&root_lsa, valid_cfg.router_id, 0x03030303u,
+                        0x0a000001u, 11u, root_body, sizeof(root_body));
+    make_router_lsa_p2p(&abr_lsa, 0x03030303u, valid_cfg.router_id,
+                        0x0a000002u, 11u, abr_body, sizeof(abr_body));
+    make_asbr_summary_lsa(&summary_lsa, 0x04040404u, 0x03030303u, 9u,
+                          summary_body, sizeof(summary_body));
+    make_external_lsa(&external_lsa, 0xcb007400u, 0x04040404u, 0xffffff00u,
+                      6u, 0, external_body, sizeof(external_body));
+    items[0] = &root_lsa;
+    items[1] = &abr_lsa;
+    items[2] = &summary_lsa;
+    items[3] = &external_lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, run_snapshot(items, 4u, &spf));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_prefix(&spf, 0xcb007400u, &route));
+    TEST_ASSERT_EQ_INT(26, route.metric);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1, route.path_type);
+    TEST_ASSERT_EQ_INT(0x04040404u, route.adv_router);
+    TEST_ASSERT_EQ_INT(10, route.next_hop.bytes.ipv4[0]);
+    TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[1]);
+    TEST_ASSERT_EQ_INT(0, route.next_hop.bytes.ipv4[2]);
+    TEST_ASSERT_EQ_INT(2, route.next_hop.bytes.ipv4[3]);
+
+    libospf_spf_destroy(&spf);
+}
+
+static void test_spf_v2_rejects_malformed_external_lsa_body(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t external_lsa;
+    uint8_t root_body[16];
+    uint8_t external_body[12];
+    const libospf_lsa_t *items[2];
+
+    make_router_lsa_p2p(&root_lsa, valid_cfg.router_id, 0x02020202u,
+                        0x0a000001u, 7u, root_body, sizeof(root_body));
+    libospf_lsa_init(&external_lsa);
+    memset(external_body, 0, sizeof(external_body));
+    external_lsa.version = LIBOSPF_VERSION_2;
+    external_lsa.type = LIBOSPF_LSA_AS_EXTERNAL;
+    external_lsa.raw_type = LIBOSPF_LSA_AS_EXTERNAL;
+    external_lsa.scope = LIBOSPF_LSA_SCOPE_AS;
+    external_lsa.id = 0xcb007500u;
+    external_lsa.adv_router = 0x02020202u;
+    external_lsa.sequence = 0x80000001u;
+    external_lsa.length = 32u;
+    external_lsa.body = external_body;
+    external_lsa.body_len = sizeof(external_body);
+    items[0] = &root_lsa;
+    items[1] = &external_lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN, run_snapshot(items, 2u, &spf));
+
+    libospf_spf_destroy(&spf);
+}
+
+static void test_spf_v2_rejects_malformed_asbr_summary_lsa_body(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t summary_lsa;
+    uint8_t root_body[16];
+    uint8_t summary_body[4];
+    const libospf_lsa_t *items[2];
+
+    make_router_lsa_p2p(&root_lsa, valid_cfg.router_id, 0x03030303u,
+                        0x0a000001u, 7u, root_body, sizeof(root_body));
+    libospf_lsa_init(&summary_lsa);
+    memset(summary_body, 0, sizeof(summary_body));
+    summary_lsa.version = LIBOSPF_VERSION_2;
+    summary_lsa.type = LIBOSPF_LSA_ASBR_SUMMARY;
+    summary_lsa.raw_type = LIBOSPF_LSA_ASBR_SUMMARY;
+    summary_lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    summary_lsa.id = 0x04040404u;
+    summary_lsa.adv_router = 0x03030303u;
+    summary_lsa.sequence = 0x80000001u;
+    summary_lsa.length = 24u;
+    summary_lsa.body = summary_body;
+    summary_lsa.body_len = sizeof(summary_body);
+    items[0] = &root_lsa;
+    items[1] = &summary_lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN, run_snapshot(items, 2u, &spf));
+
+    libospf_spf_destroy(&spf);
+}
+
+int main(void)
+{
+    const test_case_t tests[] = {
+        {"spf v2 external type1 adds cost to asbr",
+         test_spf_v2_external_type1_adds_cost_to_asbr},
+        {"spf v2 external type2 uses external metric",
+         test_spf_v2_external_type2_uses_external_metric},
+        {"spf v2 external type2 selects lower metric",
+         test_spf_v2_external_type2_selects_lower_metric},
+        {"spf v2 external resolves asbr summary through abr",
+         test_spf_v2_external_resolves_asbr_summary_through_abr},
+        {"spf v2 rejects malformed external lsa body",
+         test_spf_v2_rejects_malformed_external_lsa_body},
+        {"spf v2 rejects malformed asbr summary lsa body",
+         test_spf_v2_rejects_malformed_asbr_summary_lsa_body},
+    };
+
+    return run_tests(tests, sizeof(tests) / sizeof(tests[0]));
+}

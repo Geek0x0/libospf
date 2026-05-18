@@ -30,6 +30,15 @@ static void init_meta_v3(libospf_rx_meta_t *meta)
     meta->dst.bytes.ipv6[15] = 5;
 }
 
+static void set_link_local_tx_src(libospf_addr_t *addr, uint8_t suffix)
+{
+    memset(addr, 0, sizeof(*addr));
+    addr->family = LIBOSPF_ADDR_FAMILY_IPV6;
+    addr->bytes.ipv6[0] = 0xfe;
+    addr->bytes.ipv6[1] = 0x80;
+    addr->bytes.ipv6[15] = suffix;
+}
+
 static void build_router_lsa_with_id(libospf_lsa_t *lsa, uint32_t id)
 {
     static uint8_t body[] = {0, 0, 0, 0};
@@ -523,6 +532,82 @@ static libospf_rx_meta_t make_v2_meta(uint32_t src, uint32_t dst)
     meta.dst.bytes.ipv4[3] = (uint8_t)dst;
     meta.ttl = 1;
     return meta;
+}
+
+static void test_ospfv3_interface_rejects_unusable_tx_src(void)
+{
+    static const uint8_t multicast[16] = {0xff, 0x02, 0, 0, 0, 0, 0, 0,
+                                          0,    0,    0, 0, 0, 0, 0, 1};
+    static const uint8_t global[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0,
+                                       0,    0,    0,    0,    0, 0, 0, 1};
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_DUAL,
+                                   .router_id = 0x02020202u};
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_3;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    if_cfg.tx_src.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    if_cfg.tx_src.bytes.ipv4[0] = 192;
+    if_cfg.tx_src.bytes.ipv4[1] = 0;
+    if_cfg.tx_src.bytes.ipv4[2] = 2;
+    if_cfg.tx_src.bytes.ipv4[3] = 1;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    memset(&if_cfg.tx_src, 0, sizeof(if_cfg.tx_src));
+    if_cfg.tx_src.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    memcpy(if_cfg.tx_src.bytes.ipv6, multicast, sizeof(multicast));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    memset(&if_cfg.tx_src, 0, sizeof(if_cfg.tx_src));
+    if_cfg.tx_src.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    memcpy(if_cfg.tx_src.bytes.ipv6, global, sizeof(global));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    set_link_local_tx_src(&if_cfg.tx_src, 1);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_ospfv2_interface_allows_non_ipv6_tx_src(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_DUAL,
+                                   .router_id = 0x02020202u};
+    libospf_interface_config_t if_cfg = make_v2_p2p_ifcfg();
+    libospf_if_id_t if_id = 0;
+
+    if_cfg.tx_src.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    if_cfg.tx_src.bytes.ipv4[0] = 192;
+    if_cfg.tx_src.bytes.ipv4[1] = 0;
+    if_cfg.tx_src.bytes.ipv4[2] = 2;
+    if_cfg.tx_src.bytes.ipv4[3] = 1;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    libospf_engine_destroy(&engine);
 }
 
 static void build_v2_hello(uint8_t *buf, size_t buf_len, size_t *written,
@@ -3807,6 +3892,10 @@ int main(void)
 {
     const test_case_t tests[] = {
         {"Engine exports LSDB snapshot", test_engine_exports_lsdb_snapshot},
+        {"OSPFv3 interface rejects unusable tx_src",
+         test_ospfv3_interface_rejects_unusable_tx_src},
+        {"OSPFv2 interface allows non-IPv6 tx_src",
+         test_ospfv2_interface_allows_non_ipv6_tx_src},
         {"P2P two-way queues initial DBDesc",
          test_p2p_two_way_queues_initial_db_desc},
         {"P2P repeated two-way Hello queues initial DBDesc once",

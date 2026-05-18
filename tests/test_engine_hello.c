@@ -604,6 +604,12 @@ static void init_test_meta_v3(libospf_rx_meta_t *meta)
     memcpy(meta->dst.bytes.ipv6, test_v3_dst, sizeof(test_v3_dst));
 }
 
+static void set_test_tx_src_v3(libospf_interface_config_t *if_cfg)
+{
+    if_cfg->tx_src.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    memcpy(if_cfg->tx_src.bytes.ipv6, test_v3_src, sizeof(test_v3_src));
+}
+
 static int add_test_interface(libospf_engine_t *engine,
                               libospf_version_t version,
                               libospf_if_id_t *if_id)
@@ -616,6 +622,8 @@ static int add_test_interface(libospf_engine_t *engine,
     if_cfg.ipv4_mask = 0xffffff00u;
     if_cfg.hello_interval_ms = 10000;
     if_cfg.dead_interval_ms = 40000;
+    if (version == LIBOSPF_VERSION_3)
+        set_test_tx_src_v3(&if_cfg);
     return libospf_engine_add_interface(engine, &if_cfg, if_id);
 }
 
@@ -633,6 +641,8 @@ static int add_test_interface_type(libospf_engine_t *engine,
     if_cfg.mtu = 1500;
     if_cfg.hello_interval_ms = 10000;
     if_cfg.dead_interval_ms = 40000;
+    if (version == LIBOSPF_VERSION_3)
+        set_test_tx_src_v3(&if_cfg);
     return libospf_engine_add_interface(engine, &if_cfg, if_id);
 }
 

@@ -63,13 +63,28 @@ static int valid_interface_type(libospf_interface_type_t type)
            type == LIBOSPF_IF_VIRTUAL_LINK;
 }
 
+static int valid_ospfv3_tx_src(const libospf_addr_t *addr)
+{
+    if (addr == NULL || addr->family != LIBOSPF_ADDR_FAMILY_IPV6)
+        return 0;
+
+    return addr->bytes.ipv6[0] == 0xfe &&
+           (addr->bytes.ipv6[1] & 0xc0u) == 0x80u;
+}
+
 static int interface_config_valid(const libospf_interface_config_t *cfg)
 {
     if (cfg == NULL)
         return 0;
 
-    return valid_interface_version(cfg->version) &&
-           valid_interface_type(cfg->type);
+    if (!valid_interface_version(cfg->version) ||
+        !valid_interface_type(cfg->type))
+        return 0;
+
+    if (cfg->version == LIBOSPF_VERSION_3)
+        return valid_ospfv3_tx_src(&cfg->tx_src);
+
+    return 1;
 }
 
 static ospf_interface_t *find_interface(ospf_engine_impl_t *impl,

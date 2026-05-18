@@ -36,7 +36,8 @@ static uint64_t now_ms(void)
 
 static void usage(const char *argv0)
 {
-    fprintf(stderr, "usage: %s IFNAME ROUTER_ID AREA_ID IPV4 MASK SECONDS\n",
+    fprintf(stderr,
+            "usage: %s IFNAME ROUTER_ID AREA_ID IPV4 MASK SECONDS [point-to-point|broadcast [PRIORITY]]\n",
             argv0);
 }
 
@@ -70,7 +71,55 @@ static int parse_duration_ms(const char *text, uint64_t *out)
     return 1;
 }
 
-static int open_ospf_socket(const char *ifname)
+static int parse_if_type_arg(const char *text, libospf_interface_type_t *out)
+{
+    if (strcmp(text, "point-to-point") == 0 || strcmp(text, "p2p") == 0) {
+        *out = LIBOSPF_IF_POINT_TO_POINT;
+        return 1;
+    }
+    if (strcmp(text, "broadcast") == 0) {
+        *out = LIBOSPF_IF_BROADCAST;
+        return 1;
+    }
+
+    fprintf(stderr, "invalid interface type\n");
+    return 0;
+}
+
+static int parse_priority_arg(const char *text, uint8_t *out)
+{
+    char *end = NULL;
+    unsigned long priority = 0;
+
+    errno = 0;
+    priority = strtoul(text, &end, 10);
+    if (text[0] == '\0' || end == text || *end != '\0' || errno == ERANGE ||
+        priority > UINT8_MAX) {
+        fprintf(stderr, "invalid priority\n");
+        return 0;
+    }
+
+    *out = (uint8_t)priority;
+    return 1;
+}
+
+static int join_ipv4_group(int fd, unsigned int ifindex, const char *group)
+{
+    struct ip_mreqn mreq;
+
+    memset(&mreq, 0, sizeof(mreq));
+    mreq.imr_multiaddr.s_addr = inet_addr(group);
+    mreq.imr_address.s_addr = htonl(INADDR_ANY);
+    mreq.imr_ifindex = (int)ifindex;
+    if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq,
+                   sizeof(mreq)) != 0) {
+        perror("IP_ADD_MEMBERSHIP");
+        return 0;
+    }
+    return 1;
+}
+
+static int open_ospf_socket(const char *ifname, libospf_interface_type_t if_type)
 {
     int fd;
     struct ip_mreqn mreq;
@@ -105,9 +154,12 @@ static int open_ospf_socket(const char *ifname)
         close(fd);
         return -1;
     }
-    if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq,
-                   sizeof(mreq)) != 0) {
-        perror("IP_ADD_MEMBERSHIP");
+    if (!join_ipv4_group(fd, ifindex, "224.0.0.5")) {
+        close(fd);
+        return -1;
+    }
+    if (if_type == LIBOSPF_IF_BROADCAST &&
+        !join_ipv4_group(fd, ifindex, "224.0.0.6")) {
         close(fd);
         return -1;
     }
@@ -281,7 +333,7 @@ int main(int argc, char **argv)
     uint64_t start = 0;
     uint64_t stop = 0;
 
-    if (argc != 7) {
+    if (argc < 7 || argc > 9) {
         usage(argv[0]);
         return 2;
     }
@@ -297,9 +349,22 @@ int main(int argc, char **argv)
         return 2;
     if (!parse_duration_ms(argv[6], &duration_ms))
         return 2;
+
+    ifcfg.version = LIBOSPF_VERSION_2;
+    ifcfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    ifcfg.mtu = 1500;
+    ifcfg.priority = 1;
+    ifcfg.hello_interval_ms = 1000;
+    ifcfg.dead_interval_ms = 4000;
+    ifcfg.rxmt_interval_ms = 1000;
+    if (argc >= 8 && !parse_if_type_arg(argv[7], &ifcfg.type))
+        return 2;
+    if (argc >= 9 && !parse_priority_arg(argv[8], &ifcfg.priority))
+        return 2;
+
     local_ipv4 = htonl(ifcfg.ipv4_addr);
 
-    fd = open_ospf_socket(argv[1]);
+    fd = open_ospf_socket(argv[1], ifcfg.type);
     if (fd < 0)
         return 1;
 
@@ -309,14 +374,6 @@ int main(int argc, char **argv)
         close(fd);
         return 2;
     }
-
-    ifcfg.version = LIBOSPF_VERSION_2;
-    ifcfg.type = LIBOSPF_IF_POINT_TO_POINT;
-    ifcfg.mtu = 1500;
-    ifcfg.priority = 1;
-    ifcfg.hello_interval_ms = 1000;
-    ifcfg.dead_interval_ms = 4000;
-    ifcfg.rxmt_interval_ms = 1000;
 
     if (libospf_engine_init(&engine, &cfg) != LIBOSPF_OK) {
         close(fd);

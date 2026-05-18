@@ -11,10 +11,11 @@ LIBOSPF_RUN_INTEGRATION=1 make integration
 ```
 
 `frr_ospfv2_full.sh` is the active optional Milestone A OSPFv2
-point-to-point FRR `ospfd` harness. It requires `LIBOSPF_RUN_INTEGRATION=1`,
-root or equivalent raw-socket capability, and tools such as `ip`, `ospfd`, and
-`vtysh` in `PATH`. When those prerequisites are unavailable, it may skip with
-exit 77 and a skip message.
+point-to-point FRR `ospfd` harness. `frr_ospfv2_broadcast.sh` adds the
+broadcast DR/BDR harness. These require `LIBOSPF_RUN_INTEGRATION=1`, root or
+equivalent raw-socket capability, and tools such as `ip`, `ospfd`, and `vtysh`
+in `PATH`. When those prerequisites are unavailable, they may skip with exit
+77 and a skip message.
 
 `frr_ospfv3_full.sh` remains a placeholder for future OSPFv3 full-system
 checks.

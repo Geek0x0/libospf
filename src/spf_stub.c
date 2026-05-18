@@ -237,7 +237,9 @@ static libospf_err_t
 spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                       const libospf_lsa_t **networks, size_t network_count,
                       uint32_t root_router_id, uint32_t *router_distances,
-                      uint32_t *network_distances)
+                      uint32_t *network_distances, size_t *router_parent,
+                      size_t *network_parent, uint32_t *router_first_hop,
+                      uint32_t *network_first_hop)
 {
     int *done;
     size_t total = router_count + network_count;
@@ -249,6 +251,14 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
         router_distances[i] = UINT32_MAX;
     for (i = 0; i < network_count; i++)
         network_distances[i] = UINT32_MAX;
+    for (i = 0; i < router_count; i++) {
+        router_parent[i] = total;
+        router_first_hop[i] = 0u;
+    }
+    for (i = 0; i < network_count; i++) {
+        network_parent[i] = total;
+        network_first_hop[i] = 0u;
+    }
 
     if (root == router_count)
         return LIBOSPF_OK;
@@ -324,8 +334,13 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                         continue;
 
                     if (UINT32_MAX - best >= metric &&
-                        best + metric < router_distances[w])
+                        best + metric < router_distances[w]) {
                         router_distances[w] = best + metric;
+                        router_parent[w] = v;
+                        router_first_hop[w] =
+                            v == root ? spf_get_u32(link + 4)
+                                      : router_first_hop[v];
+                    }
                 } else if (link[8] == OSPF_V2_ROUTER_LINK_TYPE_TRANSIT) {
                     size_t w = spf_find_network_index(
                         networks, network_count, spf_get_u32(link));
@@ -344,8 +359,13 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                         continue;
 
                     if (UINT32_MAX - best >= metric &&
-                        best + metric < network_distances[w])
+                        best + metric < network_distances[w]) {
                         network_distances[w] = best + metric;
+                        network_parent[w] = v;
+                        network_first_hop[w] =
+                            v == root ? spf_get_u32(link)
+                                      : router_first_hop[v];
+                    }
                 }
             }
 
@@ -382,8 +402,11 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                     libospf_free(done);
                     return err;
                 }
-                if (reverse && best < router_distances[w])
+                if (reverse && best < router_distances[w]) {
                     router_distances[w] = best;
+                    router_parent[w] = v;
+                    router_first_hop[w] = network_first_hop[n];
+                }
             }
         }
     }
@@ -425,7 +448,8 @@ static libospf_err_t spf_count_router_routes(const libospf_lsa_t *lsa,
 
 static libospf_err_t spf_append_router_routes(ospf_spf_impl_t *impl,
                                               const libospf_lsa_t *lsa,
-                                              uint32_t base_cost)
+                                              uint32_t base_cost,
+                                              uint32_t first_hop)
 {
     uint16_t links = spf_get_u16(lsa->body + 2);
     size_t offset = OSPF_V2_ROUTER_LSA_BASE_LEN;
@@ -455,7 +479,7 @@ static libospf_err_t spf_append_router_routes(ospf_spf_impl_t *impl,
         spf_ipv4_set(&route->prefix, network & mask);
         spf_ipv4_set(&route->mask, mask);
         route->prefix_len = prefix_len;
-        spf_ipv4_set(&route->next_hop, 0u);
+        spf_ipv4_set(&route->next_hop, first_hop);
         route->metric = base_cost + spf_get_u16(link + 10);
         route->adv_router = lsa->adv_router;
     }
@@ -465,7 +489,7 @@ static libospf_err_t spf_append_router_routes(ospf_spf_impl_t *impl,
 
 static libospf_err_t
 spf_append_network_route(ospf_spf_impl_t *impl, const libospf_lsa_t *network_lsa,
-                         uint32_t cost)
+                         uint32_t cost, uint32_t first_hop)
 {
     uint32_t mask;
     uint8_t prefix_len;
@@ -480,7 +504,7 @@ spf_append_network_route(ospf_spf_impl_t *impl, const libospf_lsa_t *network_lsa
     spf_ipv4_set(&route->prefix, network_lsa->id & mask);
     spf_ipv4_set(&route->mask, mask);
     route->prefix_len = prefix_len;
-    spf_ipv4_set(&route->next_hop, 0u);
+    spf_ipv4_set(&route->next_hop, first_hop);
     route->metric = cost;
     route->adv_router = network_lsa->adv_router;
 
@@ -563,6 +587,10 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
     const libospf_lsa_t **networks = NULL;
     uint32_t *router_distances = NULL;
     uint32_t *network_distances = NULL;
+    size_t *router_parent = NULL;
+    size_t *network_parent = NULL;
+    uint32_t *router_first_hop = NULL;
+    uint32_t *network_first_hop = NULL;
     size_t router_count = 0;
     size_t network_count = 0;
     size_t route_capacity = 0;
@@ -592,18 +620,31 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
 
     routers = libospf_calloc(router_count, sizeof(*routers));
     router_distances = libospf_calloc(router_count, sizeof(*router_distances));
+    router_parent = libospf_calloc(router_count, sizeof(*router_parent));
+    router_first_hop =
+        libospf_calloc(router_count, sizeof(*router_first_hop));
     if (network_count != 0u) {
         networks = libospf_calloc(network_count, sizeof(*networks));
         network_distances =
             libospf_calloc(network_count, sizeof(*network_distances));
+        network_parent =
+            libospf_calloc(network_count, sizeof(*network_parent));
+        network_first_hop =
+            libospf_calloc(network_count, sizeof(*network_first_hop));
     }
     if (routers == NULL || router_distances == NULL ||
+        router_parent == NULL || router_first_hop == NULL ||
         (network_count != 0u &&
-         (networks == NULL || network_distances == NULL))) {
+         (networks == NULL || network_distances == NULL ||
+          network_parent == NULL || network_first_hop == NULL))) {
         libospf_free(routers);
         libospf_free(networks);
         libospf_free(router_distances);
         libospf_free(network_distances);
+        libospf_free(router_parent);
+        libospf_free(network_parent);
+        libospf_free(router_first_hop);
+        libospf_free(network_first_hop);
         return LIBOSPF_ERR_NOMEM;
     }
 
@@ -620,12 +661,18 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
 
     err = spf_compute_distances(routers, router_count, networks, network_count,
                                 impl->cfg.router_id, router_distances,
-                                network_distances);
+                                network_distances, router_parent,
+                                network_parent, router_first_hop,
+                                network_first_hop);
     if (err != LIBOSPF_OK) {
         libospf_free(routers);
         libospf_free(networks);
         libospf_free(router_distances);
         libospf_free(network_distances);
+        libospf_free(router_parent);
+        libospf_free(network_parent);
+        libospf_free(router_first_hop);
+        libospf_free(network_first_hop);
         return err;
     }
 
@@ -643,6 +690,10 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
             libospf_free(networks);
             libospf_free(router_distances);
             libospf_free(network_distances);
+            libospf_free(router_parent);
+            libospf_free(network_parent);
+            libospf_free(router_first_hop);
+            libospf_free(network_first_hop);
             return LIBOSPF_ERR_BAD_LEN;
         }
 
@@ -662,6 +713,10 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
             libospf_free(networks);
             libospf_free(router_distances);
             libospf_free(network_distances);
+            libospf_free(router_parent);
+            libospf_free(network_parent);
+            libospf_free(router_first_hop);
+            libospf_free(network_first_hop);
             return err;
         }
 
@@ -673,6 +728,10 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
         libospf_free(networks);
         libospf_free(router_distances);
         libospf_free(network_distances);
+        libospf_free(router_parent);
+        libospf_free(network_parent);
+        libospf_free(router_first_hop);
+        libospf_free(network_first_hop);
         return LIBOSPF_OK;
     }
 
@@ -682,6 +741,10 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
         libospf_free(networks);
         libospf_free(router_distances);
         libospf_free(network_distances);
+        libospf_free(router_parent);
+        libospf_free(network_parent);
+        libospf_free(router_first_hop);
+        libospf_free(network_first_hop);
         return LIBOSPF_ERR_NOMEM;
     }
 
@@ -689,13 +752,22 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
         if (network_distances[i] == UINT32_MAX)
             continue;
 
-        err = spf_append_network_route(impl, networks[i], network_distances[i]);
+        err = spf_append_network_route(
+            impl, networks[i], network_distances[i],
+            network_parent[i] < router_count &&
+                    routers[network_parent[i]]->id == impl->cfg.router_id
+                ? 0u
+                : network_first_hop[i]);
         if (err != LIBOSPF_OK) {
             spf_clear_routes(impl);
             libospf_free(routers);
             libospf_free(networks);
             libospf_free(router_distances);
             libospf_free(network_distances);
+            libospf_free(router_parent);
+            libospf_free(network_parent);
+            libospf_free(router_first_hop);
+            libospf_free(network_first_hop);
             return err;
         }
     }
@@ -704,13 +776,18 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
         if (router_distances[i] == UINT32_MAX)
             continue;
 
-        err = spf_append_router_routes(impl, routers[i], router_distances[i]);
+        err = spf_append_router_routes(impl, routers[i], router_distances[i],
+                                       router_first_hop[i]);
         if (err != LIBOSPF_OK) {
             spf_clear_routes(impl);
             libospf_free(routers);
             libospf_free(networks);
             libospf_free(router_distances);
             libospf_free(network_distances);
+            libospf_free(router_parent);
+            libospf_free(network_parent);
+            libospf_free(router_first_hop);
+            libospf_free(network_first_hop);
             return err;
         }
     }
@@ -719,6 +796,10 @@ libospf_err_t libospf_spf_run(libospf_spf_context_t *spf)
     libospf_free(networks);
     libospf_free(router_distances);
     libospf_free(network_distances);
+    libospf_free(router_parent);
+    libospf_free(network_parent);
+    libospf_free(router_first_hop);
+    libospf_free(network_first_hop);
     return LIBOSPF_OK;
 }
 

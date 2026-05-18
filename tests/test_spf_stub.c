@@ -228,6 +228,51 @@ static void make_network_lsa(libospf_lsa_t *lsa, uint32_t link_state_id,
         put_u32(body + 4u + (i * 4u), attached_routers[i]);
 }
 
+static void build_two_router_p2p_lsdb(libospf_lsdb_t *db,
+                                      uint32_t remote_router_id,
+                                      uint32_t root_router_id,
+                                      uint32_t p2p_network,
+                                      uint32_t p2p_mask,
+                                      uint32_t remote_stub_network,
+                                      uint32_t remote_stub_mask)
+{
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t remote_lsa;
+    uint8_t root_body[28];
+    uint8_t remote_body[28];
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(db));
+
+    make_router_lsa_p2p_to_stub(&root_lsa, root_router_id, remote_router_id,
+                                p2p_network | 1u, 10u, p2p_network,
+                                p2p_mask, 0u, root_body, sizeof(root_body));
+    make_router_lsa_p2p_to_stub(&remote_lsa, remote_router_id,
+                                root_router_id, p2p_network | 2u, 10u,
+                                remote_stub_network, remote_stub_mask, 10u,
+                                remote_body, sizeof(remote_body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(db, &root_lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(db, &remote_lsa));
+}
+
+static libospf_err_t pop_route_for_prefix(libospf_spf_context_t *spf,
+                                          uint32_t prefix,
+                                          libospf_route_t *route)
+{
+    libospf_err_t err;
+
+    while ((err = libospf_spf_pop_route(spf, route)) == LIBOSPF_OK) {
+        if (route->prefix.family == LIBOSPF_ADDR_FAMILY_IPV4 &&
+            route->prefix.bytes.ipv4[0] == (uint8_t)(prefix >> 24) &&
+            route->prefix.bytes.ipv4[1] == (uint8_t)(prefix >> 16) &&
+            route->prefix.bytes.ipv4[2] == (uint8_t)(prefix >> 8) &&
+            route->prefix.bytes.ipv4[3] == (uint8_t)prefix)
+            return LIBOSPF_OK;
+    }
+
+    return err;
+}
+
 static void test_spf_lifecycle_empty_routes_not_found(void)
 {
     libospf_spf_context_t spf = {0};
@@ -618,6 +663,32 @@ static void test_spf_v2_reaches_remote_router_through_network_vertex(void)
     libospf_spf_destroy(&spf);
 }
 
+static void test_spf_v2_remote_stub_route_has_neighbor_next_hop(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsdb_t db = {0};
+    libospf_lsdb_snapshot_t snapshot = {0};
+    libospf_route_t route;
+
+    build_two_router_p2p_lsdb(&db, 0x02020202u, 0x01010101u, 0x0a000000u,
+                              0xfffffffcu, 0xc0a80100u, 0xffffff00u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_snapshot(&db, &snapshot));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_init(&spf, &valid_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_spf_load_lsdb_snapshot(&spf, &snapshot));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_run(&spf));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_prefix(&spf, 0xc0a80100u, &route));
+    TEST_ASSERT_EQ_INT(20, route.metric);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ADDR_FAMILY_IPV4, route.next_hop.family);
+    TEST_ASSERT_EQ_INT(10, route.next_hop.bytes.ipv4[0]);
+
+    libospf_spf_destroy(&spf);
+    libospf_lsdb_snapshot_destroy(&snapshot);
+    libospf_lsdb_destroy(&db);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -650,6 +721,8 @@ int main(void)
          test_spf_v2_installs_remote_router_stub_route},
         {"spf v2 reaches remote router through network vertex",
          test_spf_v2_reaches_remote_router_through_network_vertex},
+        {"spf v2 remote stub route has neighbor next hop",
+         test_spf_v2_remote_stub_route_has_neighbor_next_hop},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

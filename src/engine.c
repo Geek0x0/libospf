@@ -919,7 +919,7 @@ static libospf_err_t refresh_v2_self_lsas_on_full(ospf_engine_impl_t *impl,
     if (iface->config.version != LIBOSPF_VERSION_2)
         return LIBOSPF_OK;
     if (iface->config.type == LIBOSPF_IF_POINT_TO_POINT)
-        return ospf_origin_refresh_self_lsas(impl);
+        return ospf_origin_refresh_v2_router_lsa(impl);
     if (iface->config.type == LIBOSPF_IF_BROADCAST &&
         iface->state == LIBOSPF_INTERFACE_DR)
         return ospf_origin_refresh_v2_network_lsa(impl, iface);

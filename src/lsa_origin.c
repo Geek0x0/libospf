@@ -465,6 +465,14 @@ static libospf_err_t refresh_v2_router_lsa(ospf_engine_impl_t *impl)
     return rc;
 }
 
+libospf_err_t ospf_origin_refresh_v2_router_lsa(ospf_engine_impl_t *impl)
+{
+    if (impl == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    return refresh_v2_router_lsa(impl);
+}
+
 libospf_err_t ospf_origin_refresh_v2_network_lsa(ospf_engine_impl_t *impl,
                                                  const ospf_interface_t *iface)
 {

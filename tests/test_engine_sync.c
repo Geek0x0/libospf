@@ -2811,7 +2811,12 @@ static void test_ospfv2_p2p_loading_to_full_originates_router_lsa(void)
     libospf_engine_t engine;
     libospf_engine_config_t cfg;
     libospf_interface_config_t if_cfg;
+    libospf_interface_config_t bcast_cfg;
     libospf_if_id_t if_id = 0;
+    libospf_if_id_t bcast_if_id = 0;
+    ospf_engine_impl_t *impl;
+    const libospf_lsa_t *network_lsa;
+    uint32_t network_sequence;
     libospf_rx_meta_t meta;
     libospf_lsa_t lsa;
     uint8_t db_desc[LIBOSPF_OSPFV2_HEADER_LEN + 8u + 20u];
@@ -2825,11 +2830,14 @@ static void test_ospfv2_p2p_loading_to_full_originates_router_lsa(void)
     int saw_full = 0;
     int saw_self_lsa = 0;
     int saw_self_update = 0;
+    int saw_network_lsa_replaced = 0;
+    int saw_network_update = 0;
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
     cfg.router_id = 0x02020202u;
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    impl = (ospf_engine_impl_t *)engine.impl;
 
     memset(&if_cfg, 0, sizeof(if_cfg));
     if_cfg.version = LIBOSPF_VERSION_2;
@@ -2844,6 +2852,37 @@ static void test_ospfv2_p2p_loading_to_full_originates_router_lsa(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_add_interface(&engine, &if_cfg,
                                                    &if_id));
+
+    memset(&bcast_cfg, 0, sizeof(bcast_cfg));
+    bcast_cfg.version = LIBOSPF_VERSION_2;
+    bcast_cfg.type = LIBOSPF_IF_BROADCAST;
+    bcast_cfg.area_id = 0;
+    bcast_cfg.ipv4_addr = 0x0a00000au;
+    bcast_cfg.ipv4_mask = 0xffffff00u;
+    bcast_cfg.priority = 1;
+    bcast_cfg.mtu = 1500;
+    bcast_cfg.hello_interval_ms = 10000;
+    bcast_cfg.dead_interval_ms = 40000;
+    bcast_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &bcast_cfg,
+                                                   &bcast_if_id));
+    impl->interfaces[1].state = LIBOSPF_INTERFACE_DR;
+    advance_test_neighbor(&engine, bcast_if_id, 0x04040404u,
+                          LIBOSPF_NEIGHBOR_FULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_refresh_v2_network_lsa(
+                           impl, &impl->interfaces[1]));
+    network_lsa = libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                      LIBOSPF_LSA_NETWORK, 0x0a00000au,
+                                      0x02020202u);
+    TEST_ASSERT(network_lsa != NULL);
+    network_sequence = network_lsa->sequence;
+    while (libospf_engine_pop_event(&engine, &event) == LIBOSPF_OK)
+        libospf_event_destroy(&event);
+    while (libospf_engine_pop_outgoing(&engine, &out) == LIBOSPF_OK)
+        libospf_outgoing_destroy(&out);
+
     advance_test_neighbor(&engine, if_id, 0x03030303u,
                           LIBOSPF_NEIGHBOR_EXSTART);
     init_meta(&meta);
@@ -2897,11 +2936,23 @@ static void test_ospfv2_p2p_loading_to_full_originates_router_lsa(void)
             event.data.lsa.lsa_id == 0x02020202u &&
             event.data.lsa.advertising_router == 0x02020202u)
             saw_self_lsa = 1;
+        if (event.type == LIBOSPF_EVENT_LSA_REPLACED &&
+            event.if_id == bcast_if_id &&
+            event.data.lsa.lsa_type == LIBOSPF_LSA_NETWORK &&
+            event.data.lsa.lsa_id == 0x0a00000au &&
+            event.data.lsa.advertising_router == 0x02020202u)
+            saw_network_lsa_replaced = 1;
         libospf_event_destroy(&event);
         libospf_event_init(&event);
     }
     TEST_ASSERT(saw_full);
     TEST_ASSERT(saw_self_lsa);
+    TEST_ASSERT(!saw_network_lsa_replaced);
+    network_lsa = libospf_lsdb_lookup(&impl->lsdb, LIBOSPF_LSA_SCOPE_AREA,
+                                      LIBOSPF_LSA_NETWORK, 0x0a00000au,
+                                      0x02020202u);
+    TEST_ASSERT(network_lsa != NULL);
+    TEST_ASSERT_EQ_INT(network_sequence, network_lsa->sequence);
 
     while (libospf_engine_pop_outgoing(&engine, &out) == LIBOSPF_OK) {
         libospf_packet_init(&packet);
@@ -2915,10 +2966,17 @@ static void test_ospfv2_p2p_loading_to_full_originates_router_lsa(void)
             packet.body.ls_update.lsas[0].id == 0x02020202u &&
             packet.body.ls_update.lsas[0].adv_router == 0x02020202u)
             saw_self_update = 1;
+        if (packet.type == LIBOSPF_PACKET_LS_UPDATE &&
+            packet.body.ls_update.lsa_count == 1 &&
+            packet.body.ls_update.lsas[0].type == LIBOSPF_LSA_NETWORK &&
+            packet.body.ls_update.lsas[0].id == 0x0a00000au &&
+            packet.body.ls_update.lsas[0].adv_router == 0x02020202u)
+            saw_network_update = 1;
         libospf_packet_destroy(&packet);
         libospf_outgoing_destroy(&out);
     }
     TEST_ASSERT(saw_self_update);
+    TEST_ASSERT(!saw_network_update);
 
     lsa.body = NULL;
     lsa.body_len = 0;

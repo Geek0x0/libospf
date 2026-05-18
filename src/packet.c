@@ -5,8 +5,10 @@
 
 libospf_err_t ospf_packet_parse_v2(libospf_packet_t *pkt, const uint8_t *buf,
                                    size_t len, size_t *consumed);
-libospf_err_t ospf_packet_write_v2(const libospf_packet_t *pkt, uint8_t *buf,
-                                   size_t buf_len, size_t *written);
+libospf_err_t
+ospf_packet_write_v2(const libospf_packet_t *pkt,
+                     const libospf_packet_io_context_t *ctx, uint8_t *buf,
+                     size_t buf_len, size_t *written);
 libospf_err_t ospf_packet_parse_v3(libospf_packet_t *pkt, const uint8_t *buf,
                                    size_t len, size_t *consumed);
 libospf_err_t
@@ -112,7 +114,7 @@ libospf_packet_write_with_context(const libospf_packet_t *pkt,
 
     switch (pkt->version) {
     case LIBOSPF_VERSION_2:
-        return ospf_packet_write_v2(pkt, buf, buf_len, written);
+        return ospf_packet_write_v2(pkt, ctx, buf, buf_len, written);
     case LIBOSPF_VERSION_3:
         return ospf_packet_write_v3_with_context(pkt, ctx, buf, buf_len,
                                                  written);

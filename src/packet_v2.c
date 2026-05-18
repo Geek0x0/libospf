@@ -1,3 +1,4 @@
+#include <libospf/auth.h>
 #include <libospf/packet.h>
 
 #include "internal.h"
@@ -673,8 +674,10 @@ static void write_v2_ls_ack(const libospf_packet_t *pkt, uint8_t *buf)
                                  body + (i * OSPF_V2_LSA_HEADER_LEN));
 }
 
-libospf_err_t ospf_packet_write_v2(const libospf_packet_t *pkt, uint8_t *buf,
-                                   size_t buf_len, size_t *written)
+libospf_err_t
+ospf_packet_write_v2(const libospf_packet_t *pkt,
+                     const libospf_packet_io_context_t *ctx, uint8_t *buf,
+                     size_t buf_len, size_t *written)
 {
     size_t packet_len;
     size_t total_len;
@@ -768,8 +771,25 @@ libospf_err_t ospf_packet_write_v2(const libospf_packet_t *pkt, uint8_t *buf,
     if (pkt->header.auth_type == LIBOSPF_AUTH_CRYPTO) {
         ospf_put_u16(buf + OSPF_V2_CHECKSUM_OFFSET, 0);
         if (pkt->header.crypto_auth_data_len != 0) {
-            memcpy(buf + packet_len, pkt->header.crypto_digest,
-                   pkt->header.crypto_auth_data_len);
+            if (ctx != NULL && ctx->auth_keyring != NULL) {
+                libospf_auth_digest_request_t req;
+
+                memset(&req, 0, sizeof(req));
+                req.version = LIBOSPF_VERSION_2;
+                req.packet = buf;
+                req.packet_len = packet_len;
+                req.key_id = pkt->header.crypto_key_id;
+                req.sequence = pkt->header.crypto_sequence;
+                req.digest = buf + packet_len;
+                req.digest_len = pkt->header.crypto_auth_data_len;
+
+                err = libospf_auth_keyring_sign(ctx->auth_keyring, &req);
+                if (err != LIBOSPF_OK)
+                    return err;
+            } else {
+                memcpy(buf + packet_len, pkt->header.crypto_digest,
+                       pkt->header.crypto_auth_data_len);
+            }
         }
     } else {
         checksum = v2_checksum(buf, packet_len);

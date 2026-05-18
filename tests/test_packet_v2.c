@@ -1,4 +1,5 @@
 #include <libospf/alloc.h>
+#include <libospf/auth.h>
 #include <libospf/packet.h>
 
 #include "fixtures/alloc_tracker.h"
@@ -24,6 +25,34 @@ static void test_put_u32(uint8_t *buf, uint32_t value)
     buf[1] = (uint8_t)(value >> 16);
     buf[2] = (uint8_t)(value >> 8);
     buf[3] = (uint8_t)value;
+}
+
+typedef struct test_digest_ctx {
+    unsigned int calls;
+    uint8_t key_id;
+    uint32_t sequence;
+    size_t packet_len;
+} test_digest_ctx_t;
+
+static libospf_err_t test_digest_signer(void *ctx,
+                                        libospf_auth_digest_request_t *req)
+{
+    test_digest_ctx_t *digest_ctx = (test_digest_ctx_t *)ctx;
+
+    digest_ctx->calls++;
+    digest_ctx->key_id = req->key_id;
+    digest_ctx->sequence = req->sequence;
+    digest_ctx->packet_len = req->packet_len;
+
+    if (req->version != LIBOSPF_VERSION_2 || req->packet == NULL ||
+        req->key == NULL || req->digest == NULL ||
+        test_get_u16(req->packet + 12) != 0 ||
+        req->key->digest_len != req->digest_len)
+        return LIBOSPF_ERR_INVALID;
+
+    for (size_t i = 0; i < req->digest_len; i++)
+        req->digest[i] = (uint8_t)(0xd0u + i);
+    return LIBOSPF_OK;
 }
 
 static uint16_t test_checksum_v2(const uint8_t *buf, size_t len)
@@ -329,6 +358,116 @@ static void test_write_v2_crypto_auth_appends_trailer(void)
                        sizeof(digest));
 }
 
+static void test_write_v2_crypto_auth_uses_digest_callback(void)
+{
+    static const uint8_t secret[] = {'s', 'e', 'c', 'r', 'e', 't'};
+    libospf_auth_keyring_t keyring;
+    libospf_packet_io_context_t ctx;
+    test_digest_ctx_t digest_ctx;
+    libospf_packet_t pkt;
+    uint8_t out[sizeof(fixture_ospfv2_hello_noauth) + 16u];
+    uint8_t expected_digest[16];
+    size_t written;
+
+    memset(&digest_ctx, 0, sizeof(digest_ctx));
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&pkt, 0, sizeof(pkt));
+    for (size_t i = 0; i < sizeof(expected_digest); i++)
+        expected_digest[i] = (uint8_t)(0xd0u + i);
+
+    libospf_auth_keyring_init(&keyring);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_add_key(&keyring, 9, "md5",
+                                                    secret, sizeof(secret),
+                                                    sizeof(expected_digest)));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_set_signer(&keyring,
+                                                       test_digest_signer,
+                                                       &digest_ctx));
+    ctx.auth_keyring = &keyring;
+
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_HELLO;
+    pkt.raw_type = LIBOSPF_PACKET_HELLO;
+    pkt.header.router_id = 0x01010101U;
+    pkt.header.auth_type = LIBOSPF_AUTH_CRYPTO;
+    pkt.header.crypto_key_id = 9;
+    pkt.header.crypto_auth_data_len = sizeof(expected_digest);
+    pkt.header.crypto_sequence = 0x11223344u;
+    pkt.body.hello.network_mask = 0xffffff00U;
+    pkt.body.hello.hello_interval = 10;
+    pkt.body.hello.options = 2;
+    pkt.body.hello.priority = 1;
+    pkt.body.hello.dead_interval = 40;
+
+    written = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write_with_context(&pkt, &ctx, out,
+                                                         sizeof(out),
+                                                         &written));
+    TEST_ASSERT_EQ_SIZE(sizeof(out), written);
+    TEST_ASSERT_EQ_INT(1, digest_ctx.calls);
+    TEST_ASSERT_EQ_INT(9, digest_ctx.key_id);
+    TEST_ASSERT_EQ_INT(0x11223344, digest_ctx.sequence);
+    TEST_ASSERT_EQ_SIZE(sizeof(fixture_ospfv2_hello_noauth),
+                        digest_ctx.packet_len);
+    TEST_ASSERT_MEM_EQ(expected_digest,
+                       out + sizeof(fixture_ospfv2_hello_noauth),
+                       sizeof(expected_digest));
+
+    libospf_auth_keyring_destroy(&keyring);
+}
+
+static void test_write_v2_crypto_auth_rejects_replayed_sequence(void)
+{
+    static const uint8_t secret[] = {'k'};
+    libospf_auth_keyring_t keyring;
+    libospf_packet_io_context_t ctx;
+    test_digest_ctx_t digest_ctx;
+    libospf_packet_t pkt;
+    uint8_t out[sizeof(fixture_ospfv2_hello_noauth) + 16u];
+    size_t written;
+
+    memset(&digest_ctx, 0, sizeof(digest_ctx));
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&pkt, 0, sizeof(pkt));
+
+    libospf_auth_keyring_init(&keyring);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_add_key(&keyring, 1, "md5",
+                                                    secret, sizeof(secret),
+                                                    16));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_set_signer(&keyring,
+                                                       test_digest_signer,
+                                                       &digest_ctx));
+    ctx.auth_keyring = &keyring;
+
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_HELLO;
+    pkt.header.auth_type = LIBOSPF_AUTH_CRYPTO;
+    pkt.header.crypto_key_id = 1;
+    pkt.header.crypto_auth_data_len = 16;
+    pkt.header.crypto_sequence = 22;
+    pkt.body.hello.hello_interval = 10;
+    pkt.body.hello.dead_interval = 40;
+
+    written = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write_with_context(&pkt, &ctx, out,
+                                                         sizeof(out),
+                                                         &written));
+    written = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_AUTH,
+                       libospf_packet_write_with_context(&pkt, &ctx, out,
+                                                         sizeof(out),
+                                                         &written));
+    TEST_ASSERT_EQ_SIZE(0, written);
+    TEST_ASSERT_EQ_INT(1, digest_ctx.calls);
+
+    libospf_auth_keyring_destroy(&keyring);
+}
+
 static void test_reject_v2_crypto_auth_truncated_trailer(void)
 {
     libospf_packet_t pkt;
@@ -572,6 +711,10 @@ int main(void)
          test_reject_v2_crypto_auth_nonzero_reserved},
         {"write v2 crypto auth appends trailer",
          test_write_v2_crypto_auth_appends_trailer},
+        {"write v2 crypto auth uses digest callback",
+         test_write_v2_crypto_auth_uses_digest_callback},
+        {"write v2 crypto auth rejects replayed sequence",
+         test_write_v2_crypto_auth_rejects_replayed_sequence},
         {"reject v2 crypto auth truncated trailer",
          test_reject_v2_crypto_auth_truncated_trailer},
         {"reject v2 unknown auth type", test_reject_v2_unknown_auth_type},

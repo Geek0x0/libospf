@@ -107,6 +107,7 @@ typedef struct libospf_packet {
 typedef struct libospf_packet_io_context {
     libospf_addr_t src;
     libospf_addr_t dst;
+    libospf_auth_keyring_t *auth_keyring;
 } libospf_packet_io_context_t;
 
 LIBOSPF_API void libospf_packet_init(libospf_packet_t *pkt);

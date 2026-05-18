@@ -260,15 +260,23 @@ static int recv_one(int fd, libospf_engine_t *engine, libospf_if_id_t if_id,
     return 1;
 }
 
-static int send_outgoing(int fd, unsigned int ifindex, libospf_engine_t *engine)
+static int send_outgoing(int fd, unsigned int ifindex,
+                         const libospf_addr_t *local_src,
+                         libospf_engine_t *engine)
 {
     libospf_outgoing_t out;
 
     while (libospf_engine_pop_outgoing(engine, &out) == LIBOSPF_OK) {
         struct sockaddr_in6 dst;
+        struct iovec iov;
+        struct msghdr msg;
+        struct cmsghdr *cmsg;
+        struct in6_pktinfo *pktinfo;
+        uint8_t control[CMSG_SPACE(sizeof(*pktinfo))];
         int hops = out.ttl;
 
-        if (out.dst.family != LIBOSPF_ADDR_FAMILY_IPV6) {
+        if (out.dst.family != LIBOSPF_ADDR_FAMILY_IPV6 ||
+            local_src->family != LIBOSPF_ADDR_FAMILY_IPV6) {
             libospf_outgoing_destroy(&out);
             continue;
         }
@@ -290,9 +298,29 @@ static int send_outgoing(int fd, unsigned int ifindex, libospf_engine_t *engine)
         dst.sin6_family = AF_INET6;
         memcpy(&dst.sin6_addr, out.dst.bytes.ipv6, 16);
         dst.sin6_scope_id = ifindex;
-        if (sendto(fd, out.data, out.len, 0, (struct sockaddr *)&dst,
-                   sizeof(dst)) < 0) {
-            perror("sendto");
+
+        memset(&iov, 0, sizeof(iov));
+        memset(&msg, 0, sizeof(msg));
+        memset(control, 0, sizeof(control));
+        iov.iov_base = out.data;
+        iov.iov_len = out.len;
+        msg.msg_name = &dst;
+        msg.msg_namelen = sizeof(dst);
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control;
+        msg.msg_controllen = sizeof(control);
+
+        cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = IPPROTO_IPV6;
+        cmsg->cmsg_type = IPV6_PKTINFO;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(*pktinfo));
+        pktinfo = (struct in6_pktinfo *)CMSG_DATA(cmsg);
+        pktinfo->ipi6_ifindex = ifindex;
+        memcpy(&pktinfo->ipi6_addr, local_src->bytes.ipv6, 16);
+
+        if (sendmsg(fd, &msg, 0) < 0) {
+            perror("sendmsg");
             libospf_outgoing_destroy(&out);
             return -1;
         }
@@ -454,7 +482,7 @@ int main(int argc, char **argv)
         while (libospf_engine_next_deadline(&engine, &deadline) == LIBOSPF_OK &&
                deadline <= loop_now)
             (void)libospf_engine_tick(&engine, loop_now);
-        if (send_outgoing(fd, ifindex, &engine) != 0) {
+        if (send_outgoing(fd, ifindex, &ifcfg.tx_src, &engine) != 0) {
             rc = 1;
             goto out;
         }

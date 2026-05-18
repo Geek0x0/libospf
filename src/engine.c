@@ -426,7 +426,7 @@ static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
     out.dst = meta->src;
     out.ttl = 1;
     if (update->version == LIBOSPF_VERSION_3) {
-        ctx.src = meta->dst;
+        ctx.src = iface->config.tx_src;
         ctx.dst = meta->src;
     }
     out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
@@ -635,7 +635,7 @@ static libospf_err_t queue_ls_update_response(
     out.dst = meta->src;
     out.ttl = 1;
     if (request->version == LIBOSPF_VERSION_3) {
-        ctx.src = meta->dst;
+        ctx.src = iface->config.tx_src;
         ctx.dst = meta->src;
     }
 
@@ -737,7 +737,7 @@ static libospf_err_t queue_db_desc_packet(ospf_engine_impl_t *impl,
     out.dst = meta->src;
     out.ttl = 1;
     if (request->version == LIBOSPF_VERSION_3) {
-        ctx.src = meta->dst;
+        ctx.src = iface->config.tx_src;
         ctx.dst = meta->src;
     }
 
@@ -803,7 +803,7 @@ static libospf_err_t queue_initial_db_desc(ospf_engine_impl_t *impl,
     out.dst = meta->src;
     out.ttl = 1;
     if (iface->config.version == LIBOSPF_VERSION_3) {
-        ctx.src = meta->dst;
+        ctx.src = iface->config.tx_src;
         ctx.dst = meta->src;
     }
 
@@ -946,7 +946,7 @@ static libospf_err_t queue_ls_request_for_missing_headers(
     out.dst = meta->src;
     out.ttl = 1;
     if (db_desc->version == LIBOSPF_VERSION_3) {
-        ctx.src = meta->dst;
+        ctx.src = iface->config.tx_src;
         ctx.dst = meta->src;
     }
 

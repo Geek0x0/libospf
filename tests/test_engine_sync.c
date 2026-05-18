@@ -1718,6 +1718,10 @@ static void test_ospfv3_db_desc_initial_slave_negotiation(void)
     if_cfg.type = LIBOSPF_IF_BROADCAST;
     if_cfg.area_id = 0;
     if_cfg.mtu = 1500;
+    if_cfg.tx_src.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    if_cfg.tx_src.bytes.ipv6[0] = 0xfe;
+    if_cfg.tx_src.bytes.ipv6[1] = 0x80;
+    if_cfg.tx_src.bytes.ipv6[15] = 2;
     if_cfg.hello_interval_ms = 10000;
     if_cfg.dead_interval_ms = 40000;
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
@@ -1754,7 +1758,7 @@ static void test_ospfv3_db_desc_initial_slave_negotiation(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_pop_outgoing(&engine, &out));
     memset(&ctx, 0, sizeof(ctx));
-    ctx.src = meta.dst;
+    ctx.src = if_cfg.tx_src;
     ctx.dst = meta.src;
     libospf_packet_init(&response);
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
@@ -1766,7 +1770,16 @@ static void test_ospfv3_db_desc_initial_slave_negotiation(void)
     TEST_ASSERT_EQ_INT(1500, response.body.db_desc.interface_mtu);
     TEST_ASSERT_EQ_INT(0, response.body.db_desc.flags & 0x05u);
     TEST_ASSERT_EQ_INT(0x12345678u, response.body.db_desc.sequence);
+    libospf_packet_destroy(&response);
 
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.src = meta.dst;
+    ctx.dst = meta.src;
+    consumed = 0;
+    libospf_packet_init(&response);
+    TEST_ASSERT(libospf_packet_parse_with_context(
+                    &response, LIBOSPF_VERSION_3, &ctx, out.data, out.len,
+                    &consumed) != LIBOSPF_OK);
     libospf_packet_destroy(&response);
     libospf_outgoing_destroy(&out);
     libospf_engine_destroy(&engine);
@@ -3671,6 +3684,10 @@ static void test_ospfv3_ls_request_returns_requested_lsa(void)
     if_cfg.version = LIBOSPF_VERSION_3;
     if_cfg.type = LIBOSPF_IF_BROADCAST;
     if_cfg.area_id = 0;
+    if_cfg.tx_src.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    if_cfg.tx_src.bytes.ipv6[0] = 0xfe;
+    if_cfg.tx_src.bytes.ipv6[1] = 0x80;
+    if_cfg.tx_src.bytes.ipv6[15] = 2;
     if_cfg.hello_interval_ms = 10000;
     if_cfg.dead_interval_ms = 40000;
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
@@ -3702,7 +3719,7 @@ static void test_ospfv3_ls_request_returns_requested_lsa(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_pop_outgoing(&engine, &out));
     memset(&ctx, 0, sizeof(ctx));
-    ctx.src = meta.dst;
+    ctx.src = if_cfg.tx_src;
     ctx.dst = meta.src;
     libospf_packet_init(&response);
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
@@ -3716,7 +3733,16 @@ static void test_ospfv3_ls_request_returns_requested_lsa(void)
     TEST_ASSERT_EQ_INT(lsa.adv_router,
                        response.body.ls_update.lsas[0].adv_router);
     TEST_ASSERT_EQ_INT(lsa.sequence, response.body.ls_update.lsas[0].sequence);
+    libospf_packet_destroy(&response);
 
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.src = meta.dst;
+    ctx.dst = meta.src;
+    consumed = 0;
+    libospf_packet_init(&response);
+    TEST_ASSERT(libospf_packet_parse_with_context(
+                    &response, LIBOSPF_VERSION_3, &ctx, out.data, out.len,
+                    &consumed) != LIBOSPF_OK);
     libospf_packet_destroy(&response);
     libospf_outgoing_destroy(&out);
     libospf_lsa_destroy(&lsa);

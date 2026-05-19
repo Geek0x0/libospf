@@ -1,3 +1,4 @@
+#include <libospf/area.h>
 #include <libospf/engine.h>
 #include <libospf/opaque.h>
 #include <libospf/packet.h>
@@ -161,6 +162,67 @@ static void build_opaque_ls_update(uint8_t *buf, size_t buf_len,
     libospf_packet_destroy(&pkt);
 }
 
+static void build_external_lsa(libospf_lsa_t *lsa, uint8_t *body,
+                               size_t body_len)
+{
+    uint16_t checksum = 0;
+
+    TEST_ASSERT(body_len >= 16u);
+    libospf_lsa_init(lsa);
+    memset(body, 0, body_len);
+    body[0] = 0xffu;
+    body[1] = 0xffu;
+    body[2] = 0xffu;
+    body[4] = 0x80u;
+    body[7] = 20u;
+
+    lsa->version = LIBOSPF_VERSION_2;
+    lsa->type = LIBOSPF_LSA_AS_EXTERNAL;
+    lsa->raw_type = LIBOSPF_LSA_AS_EXTERNAL;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AS;
+    lsa->age = 1;
+    lsa->id = 0xcb007100u;
+    lsa->adv_router = 0x01010101u;
+    lsa->sequence = 0x80000001u;
+    lsa->length = 36;
+    lsa->body = body;
+    lsa->body_len = 16u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsa_checksum(lsa, &checksum));
+    lsa->checksum = checksum;
+}
+
+static void build_external_ls_update(uint8_t *buf, size_t buf_len,
+                                     size_t *written,
+                                     const libospf_lsa_t *lsa)
+{
+    libospf_packet_t pkt;
+    uint8_t raw_body[4u + 36u];
+    size_t lsa_len = 0;
+
+    memset(raw_body, 0, sizeof(raw_body));
+    raw_body[3] = 1;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_write(lsa, raw_body + 4,
+                                         sizeof(raw_body) - 4u, &lsa_len));
+    TEST_ASSERT_EQ_SIZE(36, lsa_len);
+
+    libospf_packet_init(&pkt);
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_LS_UPDATE;
+    pkt.raw_type = LIBOSPF_PACKET_LS_UPDATE;
+    pkt.header.router_id = 0x01010101u;
+    pkt.header.area_id = 0;
+    pkt.raw_body = raw_body;
+    pkt.raw_body_len = sizeof(raw_body);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, buf, buf_len, written));
+
+    pkt.raw_body = NULL;
+    pkt.raw_body_len = 0;
+    libospf_packet_destroy(&pkt);
+}
+
 static void drain_opaque_floods(libospf_engine_t *engine,
                                 libospf_if_id_t *flood_if_ids,
                                 size_t *flood_count)
@@ -209,6 +271,31 @@ static void feed_opaque_lsa_and_collect_floods(opaque_flood_fixture_t *fixture,
                            update_len));
     drain_opaque_floods(&fixture->engine, flood_if_ids, flood_count);
 
+    libospf_lsa_destroy(&lsa);
+}
+
+static void feed_external_lsa_and_collect_floods(
+    opaque_flood_fixture_t *fixture, libospf_if_id_t *flood_if_ids,
+    size_t *flood_count)
+{
+    libospf_lsa_t lsa;
+    libospf_rx_meta_t meta;
+    uint8_t body[16];
+    uint8_t update[LIBOSPF_MAX_PACKET_LEN];
+    size_t update_len = 0;
+
+    build_external_lsa(&lsa, body, sizeof(body));
+    build_external_ls_update(update, sizeof(update), &update_len, &lsa);
+    make_v2_meta(&meta, 0x0a0000feu, 0xe0000005u);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(
+                           &fixture->engine, fixture->rx_if, &meta, update,
+                           update_len));
+    drain_opaque_floods(&fixture->engine, flood_if_ids, flood_count);
+
+    lsa.body = NULL;
+    lsa.body_len = 0;
     libospf_lsa_destroy(&lsa);
 }
 
@@ -531,6 +618,49 @@ static void test_opaque_as_scope_floods_same_and_other_area_interfaces(void)
     libospf_engine_destroy(&fixture.engine);
 }
 
+static void test_as_external_flood_skips_nssa_target_area(void)
+{
+    opaque_flood_fixture_t fixture;
+    libospf_interface_config_t ifcfg;
+    libospf_if_id_t nssa_if = 0;
+    libospf_if_id_t flood_if_ids[4];
+    size_t flood_count = 0;
+    int saw_same_area = 0;
+    int saw_other_area = 0;
+    int saw_nssa = 0;
+
+    init_opaque_flood_fixture(&fixture);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&fixture.engine, 2u,
+                                               LIBOSPF_AREA_NSSA));
+    ifcfg = make_v2_p2p_ifcfg(2u, 0x0a000004u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&fixture.engine, &ifcfg,
+                                                   &nssa_if));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &fixture.engine, nssa_if, 0x05050505u,
+                           LIBOSPF_NEIGHBOR_FULL));
+    drain_engine_events(&fixture.engine);
+
+    feed_external_lsa_and_collect_floods(&fixture, flood_if_ids, &flood_count);
+
+    for (size_t i = 0; i < flood_count; i++) {
+        if (flood_if_ids[i] == fixture.same_area_if)
+            saw_same_area = 1;
+        if (flood_if_ids[i] == fixture.other_area_if)
+            saw_other_area = 1;
+        if (flood_if_ids[i] == nssa_if)
+            saw_nssa = 1;
+    }
+    TEST_ASSERT_EQ_SIZE(2, flood_count);
+    TEST_ASSERT_EQ_INT(1, saw_same_area);
+    TEST_ASSERT_EQ_INT(1, saw_other_area);
+    TEST_ASSERT_EQ_INT(0, saw_nssa);
+
+    libospf_engine_destroy(&fixture.engine);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -552,6 +682,8 @@ int main(void)
          test_opaque_area_scope_floods_only_same_area_interfaces},
         {"opaque AS scope floods same and other area interfaces",
          test_opaque_as_scope_floods_same_and_other_area_interfaces},
+        {"AS external flood skips NSSA target area",
+         test_as_external_flood_skips_nssa_target_area},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

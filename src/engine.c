@@ -1126,7 +1126,8 @@ static int interface_has_database_exchange_neighbor(
     return 0;
 }
 
-static int lsa_scope_allows_interface_flood(const ospf_interface_t *rx_iface,
+static int lsa_scope_allows_interface_flood(const ospf_engine_impl_t *impl,
+                                            const ospf_interface_t *rx_iface,
                                             const ospf_interface_t *tx_iface,
                                             const libospf_lsa_t *lsa)
 {
@@ -1140,7 +1141,8 @@ static int lsa_scope_allows_interface_flood(const ospf_interface_t *rx_iface,
     case LIBOSPF_LSA_SCOPE_AREA:
         return tx_iface->config.area_id == rx_iface->config.area_id;
     case LIBOSPF_LSA_SCOPE_AS:
-        return 1;
+        return ospf_area_lsa_allowed(
+            ospf_area_find_const(impl, tx_iface->config.area_id), lsa);
     default:
         return 0;
     }
@@ -1160,7 +1162,7 @@ static libospf_err_t queue_lsa_flood_to_other_interfaces(
         libospf_outgoing_t out;
         size_t written = 0;
 
-        if (!lsa_scope_allows_interface_flood(rx_iface, iface, lsa) ||
+        if (!lsa_scope_allows_interface_flood(impl, rx_iface, iface, lsa) ||
             !interface_has_database_exchange_neighbor(impl, iface->id))
             continue;
 

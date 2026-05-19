@@ -13,3 +13,4 @@
 
 - Task 1: complete. Implementation commit `9f92c21`; spec compliance and code quality reviews approved.
 - Task 2: complete. Implementation commit `64dc005`; spec compliance and code quality reviews approved. Commit boundary was corrected so pre-existing `tests/test_lsdb.c` changes remain uncommitted.
+- Task 3: complete. Implementation commit `9701d1f`; spec compliance and code quality reviews approved after fixing OSPFv3 derived raw-type filtering.

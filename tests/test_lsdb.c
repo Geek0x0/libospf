@@ -547,6 +547,40 @@ static void test_maxage_lsa_is_retained_until_explicit_flush_complete(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_scoped_key_lookup_matches_legacy_lookup(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t lsa;
+    const libospf_lsa_t *legacy;
+    const libospf_lsa_t *scoped;
+    const uint8_t body[] = {0x01, 0x02};
+    libospf_lsdb_key_t key;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&lsa, 0x01010101u, 0x02020202u, 0x80000001u, 0x1111,
+             body, sizeof(body));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &lsa));
+
+    memset(&key, 0, sizeof(key));
+    key.version = LIBOSPF_VERSION_2;
+    key.scope = LIBOSPF_LSA_SCOPE_AREA;
+    key.area_id = 0;
+    key.if_id = 0;
+    key.raw_type = LIBOSPF_LSA_ROUTER;
+    key.id = 0x01010101u;
+    key.adv_router = 0x02020202u;
+
+    legacy = libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                 LIBOSPF_LSA_ROUTER, key.id,
+                                 key.adv_router);
+    scoped = libospf_lsdb_lookup_scoped(&db, &key);
+
+    TEST_ASSERT(legacy != NULL);
+    TEST_ASSERT(scoped == legacy);
+
+    libospf_lsdb_destroy(&db);
+}
+
 static void test_null_inputs_are_handled(void)
 {
     libospf_lsdb_t db;
@@ -610,6 +644,8 @@ int main(void)
          test_age_clamps_to_max_age_and_retains_max_age_entries},
         {"MaxAge LSA is retained until explicit flush complete",
          test_maxage_lsa_is_retained_until_explicit_flush_complete},
+        {"scoped key lookup matches legacy lookup",
+         test_scoped_key_lookup_matches_legacy_lookup},
         {"null inputs are handled", test_null_inputs_are_handled},
     };
 

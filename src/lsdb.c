@@ -296,6 +296,17 @@ libospf_lsdb_lookup_raw_type(const libospf_lsdb_t *db,
     return found;
 }
 
+const libospf_lsa_t *
+libospf_lsdb_lookup_scoped(const libospf_lsdb_t *db,
+                           const libospf_lsdb_key_t *key)
+{
+    if (db == NULL || key == NULL)
+        return NULL;
+
+    return libospf_lsdb_lookup_raw_type(db, key->scope, key->raw_type,
+                                        key->id, key->adv_router);
+}
+
 libospf_err_t libospf_lsdb_remove(libospf_lsdb_t *db,
                                   libospf_lsa_scope_t scope,
                                   uint32_t raw_type, uint32_t id,

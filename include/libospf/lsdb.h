@@ -12,6 +12,16 @@ typedef struct libospf_lsdb_snapshot {
     size_t count;
 } libospf_lsdb_snapshot_t;
 
+typedef struct libospf_lsdb_key {
+    libospf_version_t version;
+    libospf_lsa_scope_t scope;
+    uint32_t area_id;
+    libospf_if_id_t if_id;
+    uint32_t raw_type;
+    uint32_t id;
+    uint32_t adv_router;
+} libospf_lsdb_key_t;
+
 LIBOSPF_API libospf_err_t libospf_lsdb_init(libospf_lsdb_t *db);
 LIBOSPF_API void libospf_lsdb_destroy(libospf_lsdb_t *db);
 LIBOSPF_API libospf_err_t libospf_lsdb_install(libospf_lsdb_t *db,
@@ -27,6 +37,9 @@ LIBOSPF_API const libospf_lsa_t *
 libospf_lsdb_lookup_raw_type(const libospf_lsdb_t *db,
                              libospf_lsa_scope_t scope, uint32_t raw_type,
                              uint32_t id, uint32_t adv_router);
+LIBOSPF_API const libospf_lsa_t *
+libospf_lsdb_lookup_scoped(const libospf_lsdb_t *db,
+                           const libospf_lsdb_key_t *key);
 /* raw_type is the protocol wire LS type. For OSPFv3, include the scope bits
  * such as area-scope Router-LSA type 0x2001.
  */

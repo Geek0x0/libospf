@@ -62,11 +62,12 @@ The FRR integration harness is skipped by default. Run it explicitly with:
 LIBOSPF_RUN_INTEGRATION=1 make integration
 ```
 
-The Milestone A harness targets FRR `ospfd` interoperability for the supported
-OSPFv2 point-to-point single-area path. The OSPFv2 Milestone A script requires:
+The integration harnesses target FRR interoperability for the covered OSPFv2
+point-to-point, OSPFv2 broadcast, and OSPFv3 paths. They require:
 
 - `ip`
 - `ospfd`
+- `ospf6d`
 - `vtysh`
 - root privileges or equivalent raw socket capability
 

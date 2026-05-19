@@ -33,24 +33,29 @@ and cryptographic authentication can be verified by attaching an auth keyring
 to an interface; OSPFv2 cryptographic authentication packet trailers are parsed
 and written.
 
-Milestone A is bounded to the OSPFv2 point-to-point single-area path. In that
-path the engine validates core receive constraints, Hello parameters, Neighbor
-FSM progression, DD ExStart/exchange behavior, LS Request generation, LS
-Update admission/flooding from synchronized neighbors, and LS Acknowledgment
-handling. It self-originates a minimal Router-LSA after Full, installs it
-locally, floods it to synchronized same-area neighbors, supports LSDB
-convergence and snapshot export, and exposes intra-area SPF route extraction
-with next-hop output for the supported root Router-LSA stub-network and
-attached Network-LSA transit-network cases. Missing requested LSAs are rejected
-rather than answered with malformed data, and received self-originated LSAs are
-ignored instead of installed into the LSDB.
+The engine supports the staged OSPFv2 point-to-point and broadcast paths:
+core receive validation, Hello parameter checks, Neighbor FSM progression, DD
+ExStart/exchange behavior, LS Request generation, LS Update admission and
+flooding from synchronized neighbors, LS Acknowledgment handling, WaitingTimer
+and BackupSeen interface events, DR/BDR election, and Network-LSA origination
+and flush while acting as DR. It self-originates Router-LSAs, installs local
+LSAs into the LSDB, floods eligible LSAs by scope and area policy, supports LSDB
+aging/snapshot export, and rejects missing or forbidden requested LSAs rather
+than answering with malformed data.
 
-Outside the Milestone A boundary, behavior is partial or unsupported. Broadcast
-DR/BDR election has only basic local support and is not an interoperability
-target. ABR/ASBR behavior, NSSA, inter-area/external routing, complete
-flooding scope and ack nuance, full multi-hop SPF, kernel route installation,
-and OSPFv3 SPF/interoperability remain unsupported or stubbed and return
-explicit errors or no routes rather than claiming protocol completion.
+Route calculation covers the supported OSPFv2 intra-area, inter-area summary,
+AS-external, and NSSA Type-7 paths, including deterministic external tie-breaks
+and NSSA Type-7 translation boundaries. OSPFv3 support includes Router-LSA,
+Network-LSA, Link-LSA, and Intra-Area-Prefix-LSA handling plus SPF route
+extraction for the covered graph shapes. Area APIs expose normal, stub,
+totally-stub, and NSSA policy, and virtual-link APIs manage OSPFv2 virtual
+interface lifecycle from ABR endpoint reachability. Opaque LSA registration APIs
+and TE TLV helpers are available for link, area, and AS scope use cases.
+
+libospf remains a library, not a routing daemon. Applications still own sockets,
+process management, CLI/configuration integration, and kernel route
+installation. The FRR integration scripts are optional harnesses; in
+unprivileged environments they skip instead of proving live interoperability.
 
 The optional FRR integration harness lives under `tests/integration/`. It skips
 by default; run it explicitly with:
@@ -59,7 +64,7 @@ by default; run it explicitly with:
 LIBOSPF_RUN_INTEGRATION=1 make integration
 ```
 
-The optional Milestone A interoperability harness targets FRR `ospfd`. It
-requires root or equivalent raw-socket capability plus FRR tools in `PATH`, and
-may skip with code 77 and skip messages when those prerequisites are
-unavailable.
+The optional interoperability harnesses target FRR `ospfd` and `ospf6d` for the
+covered OSPFv2 point-to-point, OSPFv2 broadcast, and OSPFv3 paths. They require
+root or equivalent raw-socket capability plus FRR tools in `PATH`, and may skip
+with code 77 and skip messages when those prerequisites are unavailable.

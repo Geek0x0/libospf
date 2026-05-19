@@ -1656,6 +1656,8 @@ libospf_engine_add_interface(libospf_engine_t *engine,
     if (engine == NULL || engine->impl == NULL || cfg == NULL ||
         if_id == NULL || !interface_config_valid(cfg))
         return LIBOSPF_ERR_INVALID;
+    if (cfg->type == LIBOSPF_IF_VIRTUAL_LINK)
+        return LIBOSPF_ERR_INVALID;
 
     impl = engine->impl;
     if (!engine_allows_version(impl, cfg->version))

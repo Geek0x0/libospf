@@ -35,6 +35,16 @@ static ospf_neighbor_t *find_neighbor(ospf_engine_impl_t *impl,
     return NULL;
 }
 
+static int virtual_link_neighbor_allowed(const ospf_engine_impl_t *impl,
+                                         libospf_if_id_t if_id,
+                                         uint32_t router_id)
+{
+    uint32_t endpoint_router_id =
+        ospf_virtual_link_endpoint_for_interface(impl, if_id);
+
+    return endpoint_router_id == 0u || endpoint_router_id == router_id;
+}
+
 static libospf_err_t ensure_neighbor_capacity(ospf_engine_impl_t *impl)
 {
     ospf_neighbor_t *grown;
@@ -294,6 +304,10 @@ libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
     ospf_neighbor_t *neighbor;
     libospf_err_t rc;
 
+    if (!virtual_link_neighbor_allowed(impl, iface->id,
+                                       pkt->header.router_id))
+        return LIBOSPF_OK;
+
     neighbor = find_neighbor(impl, iface->id, pkt->header.router_id);
     if (neighbor == NULL) {
         rc = ensure_neighbor_capacity(impl);
@@ -375,6 +389,9 @@ libospf_err_t ospf_neighbor_maybe_start_adjacency(ospf_engine_impl_t *impl,
         return LIBOSPF_ERR_INVALID;
 
     *started = 0;
+    if (!virtual_link_neighbor_allowed(impl, iface->id, router_id))
+        return LIBOSPF_OK;
+
     neighbor = find_neighbor(impl, iface->id, router_id);
     if (neighbor == NULL)
         return LIBOSPF_ERR_NOT_FOUND;
@@ -450,6 +467,9 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
         return LIBOSPF_ERR_INVALID;
     *was_exstart = 0;
     *accepted_new = 0;
+
+    if (!virtual_link_neighbor_allowed(impl, if_id, router_id))
+        return LIBOSPF_ERR_NOT_FOUND;
 
     neighbor = find_neighbor(impl, if_id, router_id);
     if (neighbor == NULL)
@@ -713,16 +733,21 @@ libospf_err_t ospf_neighbor_on_lsa_ack(ospf_engine_impl_t *impl,
     return LIBOSPF_OK;
 }
 
-void ospf_neighbor_remove_for_interface(ospf_engine_impl_t *impl,
-                                        libospf_if_id_t if_id)
+libospf_err_t ospf_neighbor_remove_for_interface(ospf_engine_impl_t *impl,
+                                                 libospf_if_id_t if_id)
 {
     size_t i = 0;
 
     if (impl == NULL)
-        return;
+        return LIBOSPF_ERR_INVALID;
 
     while (i < impl->neighbor_count) {
         if (impl->neighbors[i].if_id == if_id) {
+            libospf_err_t rc = transition_neighbor(impl, &impl->neighbors[i],
+                                                   LIBOSPF_NEIGHBOR_DOWN);
+
+            if (rc != LIBOSPF_OK)
+                return rc;
             libospf_free(impl->neighbors[i].requests);
             libospf_free(impl->neighbors[i].retransmissions);
             if (i + 1u < impl->neighbor_count) {
@@ -735,6 +760,8 @@ void ospf_neighbor_remove_for_interface(ospf_engine_impl_t *impl,
         }
         i++;
     }
+
+    return LIBOSPF_OK;
 }
 
 #ifdef LIBOSPF_ENABLE_TEST_API
@@ -784,6 +811,10 @@ libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
 
     ospf_lock_lock(&impl->lock);
     if (!interface_exists(impl, if_id)) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_NOT_FOUND;
+    }
+    if (!virtual_link_neighbor_allowed(impl, if_id, router_id)) {
         ospf_lock_unlock(&impl->lock);
         return LIBOSPF_ERR_NOT_FOUND;
     }

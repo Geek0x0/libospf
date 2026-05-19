@@ -316,7 +316,9 @@ libospf_err_t ospf_interface_remove(ospf_engine_impl_t *impl,
                 return rc;
             }
 
-            ospf_neighbor_remove_for_interface(impl, if_id);
+            rc = ospf_neighbor_remove_for_interface(impl, if_id);
+            if (rc != LIBOSPF_OK)
+                return rc;
             if (i + 1u < impl->interface_count) {
                 memmove(&impl->interfaces[i], &impl->interfaces[i + 1u],
                         (impl->interface_count - i - 1u) *

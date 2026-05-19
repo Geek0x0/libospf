@@ -151,6 +151,7 @@ typedef struct ospf_area {
 
 typedef struct ospf_virtual_link {
     libospf_virtual_link_config_t config;
+    libospf_virtual_link_route_t route;
     libospf_if_id_t if_id;
 } ospf_virtual_link_t;
 
@@ -262,6 +263,8 @@ libospf_err_t ospf_interface_add_virtual_link(
     libospf_if_id_t *if_id);
 libospf_err_t ospf_interface_remove(ospf_engine_impl_t *impl,
                                     libospf_if_id_t if_id);
+uint32_t ospf_virtual_link_endpoint_for_interface(
+    const ospf_engine_impl_t *impl, libospf_if_id_t if_id);
 
 libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
                                      const ospf_interface_t *iface,
@@ -326,8 +329,8 @@ libospf_err_t ospf_neighbor_on_lsa_ack(ospf_engine_impl_t *impl,
                                        libospf_if_id_t if_id,
                                        uint32_t router_id,
                                        const libospf_lsa_t *header);
-void ospf_neighbor_remove_for_interface(ospf_engine_impl_t *impl,
-                                        libospf_if_id_t if_id);
+libospf_err_t ospf_neighbor_remove_for_interface(ospf_engine_impl_t *impl,
+                                                 libospf_if_id_t if_id);
 libospf_err_t ospf_origin_build_v2_router_lsa(uint32_t router_id,
                                               uint32_t peer_router_id,
                                               uint32_t link_data,

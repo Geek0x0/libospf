@@ -389,6 +389,27 @@ static void lsdb_snapshot_free_items(const libospf_lsa_t **items, size_t count)
     libospf_free(items);
 }
 
+static int lsdb_filter_matches(const libospf_lsdb_filter_t *filter,
+                               const libospf_lsa_t *lsa)
+{
+    uint32_t raw_type;
+
+    if (filter == NULL)
+        return 1;
+    if (lsa == NULL)
+        return 0;
+
+    raw_type = lsdb_wire_type_key(lsa);
+    if (filter->match_version && lsa->version != filter->version)
+        return 0;
+    if (filter->match_scope && lsa->scope != filter->scope)
+        return 0;
+    if (filter->match_raw_type && raw_type != filter->raw_type)
+        return 0;
+
+    return 1;
+}
+
 libospf_err_t libospf_lsdb_snapshot(const libospf_lsdb_t *db,
                                     libospf_lsdb_snapshot_t *snapshot)
 {
@@ -438,6 +459,74 @@ libospf_err_t libospf_lsdb_snapshot(const libospf_lsdb_t *db,
 
     snapshot->items = items;
     snapshot->count = impl->count;
+    ospf_lock_unlock(&impl->lock);
+    return LIBOSPF_OK;
+}
+
+libospf_err_t
+libospf_lsdb_snapshot_filtered(const libospf_lsdb_t *db,
+                               const libospf_lsdb_filter_t *filter,
+                               libospf_lsdb_snapshot_t *snapshot)
+{
+    ospf_lsdb_impl_t *impl;
+    const libospf_lsa_t **items;
+    size_t i;
+    size_t count;
+    libospf_err_t rc;
+
+    if (db == NULL || db->impl == NULL || snapshot == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    snapshot->items = NULL;
+    snapshot->count = 0;
+    impl = db->impl;
+
+    ospf_lock_lock(&impl->lock);
+    if (impl->count == 0) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_OK;
+    }
+
+    items = libospf_calloc(impl->count, sizeof(*items));
+    if (items == NULL) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_NOMEM;
+    }
+
+    count = 0;
+    for (i = 0; i < impl->count; i++) {
+        libospf_lsa_t *clone;
+
+        if (!lsdb_filter_matches(filter, &impl->items[i]))
+            continue;
+
+        clone = libospf_malloc(sizeof(*clone));
+        if (clone == NULL) {
+            lsdb_snapshot_free_items(items, count);
+            ospf_lock_unlock(&impl->lock);
+            return LIBOSPF_ERR_NOMEM;
+        }
+
+        libospf_lsa_init(clone);
+        rc = lsdb_lsa_clone(clone, &impl->items[i]);
+        if (rc != LIBOSPF_OK) {
+            libospf_free(clone);
+            lsdb_snapshot_free_items(items, count);
+            ospf_lock_unlock(&impl->lock);
+            return rc;
+        }
+        items[count] = clone;
+        count++;
+    }
+
+    if (count == 0) {
+        libospf_free(items);
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_OK;
+    }
+
+    snapshot->items = items;
+    snapshot->count = count;
     ospf_lock_unlock(&impl->lock);
     return LIBOSPF_OK;
 }

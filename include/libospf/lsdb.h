@@ -22,6 +22,19 @@ typedef struct libospf_lsdb_key {
     uint32_t adv_router;
 } libospf_lsdb_key_t;
 
+typedef struct libospf_lsdb_filter {
+    int match_version;
+    libospf_version_t version;
+    int match_scope;
+    libospf_lsa_scope_t scope;
+    int match_area_id;
+    uint32_t area_id;
+    int match_if_id;
+    libospf_if_id_t if_id;
+    int match_raw_type;
+    uint32_t raw_type;
+} libospf_lsdb_filter_t;
+
 LIBOSPF_API libospf_err_t libospf_lsdb_init(libospf_lsdb_t *db);
 LIBOSPF_API void libospf_lsdb_destroy(libospf_lsdb_t *db);
 LIBOSPF_API libospf_err_t libospf_lsdb_install(libospf_lsdb_t *db,
@@ -52,6 +65,10 @@ LIBOSPF_API libospf_err_t libospf_lsdb_age(libospf_lsdb_t *db,
 LIBOSPF_API libospf_err_t
 libospf_lsdb_snapshot(const libospf_lsdb_t *db,
                       libospf_lsdb_snapshot_t *snapshot);
+LIBOSPF_API libospf_err_t
+libospf_lsdb_snapshot_filtered(const libospf_lsdb_t *db,
+                               const libospf_lsdb_filter_t *filter,
+                               libospf_lsdb_snapshot_t *snapshot);
 LIBOSPF_API void
 libospf_lsdb_snapshot_destroy(libospf_lsdb_snapshot_t *snapshot);
 

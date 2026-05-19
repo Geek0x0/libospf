@@ -13,6 +13,7 @@
 #include <libospf/route.h>
 #include <libospf/spf.h>
 #include <libospf/opaque.h>
+#include <libospf/te.h>
 #include <libospf/engine.h>
 #include <libospf/out_handler.h>
 #include <libospf/io_adapter.h>

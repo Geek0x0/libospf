@@ -80,7 +80,8 @@ static void make_router_lsa(libospf_lsa_t *lsa, uint32_t router_id,
     TEST_ASSERT(body_len >= 4u + links_len);
     init_v3_lsa(lsa, LIBOSPF_LSA_ROUTER, LIBOSPF_LSA_SCOPE_AREA,
                 OSPF_V3_ROUTER_LSA_RAW_TYPE, 0u, router_id, body, body_len);
-    memcpy(body + 4, links, links_len);
+    if (links_len != 0u)
+        memcpy(body + 4, links, links_len);
 }
 
 static void make_network_lsa(libospf_lsa_t *lsa, uint32_t link_state_id,

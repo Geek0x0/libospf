@@ -8,3 +8,8 @@
 - Underlying baseline command: `make clean test`
 - Baseline result: unit tests pass after cleaning stale build artifacts
 - FRR live integration: not run in this baseline; requires root/raw-socket environment
+
+## 2026-05-19 Execution Progress
+
+- Task 1: complete. Implementation commit `9f92c21`; spec compliance and code quality reviews approved.
+- Task 2: complete. Implementation commit `64dc005`; spec compliance and code quality reviews approved. Commit boundary was corrected so pre-existing `tests/test_lsdb.c` changes remain uncommitted.

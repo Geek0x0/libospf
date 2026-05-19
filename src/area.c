@@ -101,6 +101,82 @@ static void append_area(ospf_engine_impl_t *impl, uint32_t area_id,
     area->type = type;
 }
 
+static int virtual_link_config_valid(const ospf_engine_impl_t *impl,
+                                     const libospf_virtual_link_config_t *cfg)
+{
+    if (impl == NULL || cfg == NULL)
+        return 0;
+    if (impl->config.version_mode == LIBOSPF_ENGINE_VERSION_3)
+        return 0;
+    if (cfg->transit_area_id == 0u || cfg->endpoint_router_id == 0u ||
+        cfg->endpoint_router_id == impl->config.router_id)
+        return 0;
+
+    return 1;
+}
+
+static libospf_err_t ensure_virtual_link_capacity(ospf_engine_impl_t *impl)
+{
+    ospf_virtual_link_t *grown;
+    size_t new_capacity;
+
+    if (impl->virtual_link_count < impl->virtual_link_capacity)
+        return LIBOSPF_OK;
+
+    if (impl->virtual_link_capacity == 0) {
+        new_capacity = 2;
+    } else {
+        if (impl->virtual_link_capacity > SIZE_MAX / 2u)
+            return LIBOSPF_ERR_NOMEM;
+        new_capacity = impl->virtual_link_capacity * 2u;
+    }
+    if (new_capacity > SIZE_MAX / sizeof(*impl->virtual_links))
+        return LIBOSPF_ERR_NOMEM;
+
+    grown = libospf_realloc(impl->virtual_links,
+                            new_capacity * sizeof(*impl->virtual_links));
+    if (grown == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    impl->virtual_links = grown;
+    impl->virtual_link_capacity = new_capacity;
+    return LIBOSPF_OK;
+}
+
+static ospf_virtual_link_t *find_virtual_link(ospf_engine_impl_t *impl,
+                                              uint32_t transit_area_id,
+                                              uint32_t endpoint_router_id)
+{
+    size_t i;
+
+    for (i = 0; i < impl->virtual_link_count; i++) {
+        ospf_virtual_link_t *vl = &impl->virtual_links[i];
+
+        if (vl->config.transit_area_id == transit_area_id &&
+            vl->config.endpoint_router_id == endpoint_router_id)
+            return vl;
+    }
+
+    return NULL;
+}
+
+static const ospf_virtual_link_t *
+find_virtual_link_const(const ospf_engine_impl_t *impl,
+                        uint32_t transit_area_id, uint32_t endpoint_router_id)
+{
+    size_t i;
+
+    for (i = 0; i < impl->virtual_link_count; i++) {
+        const ospf_virtual_link_t *vl = &impl->virtual_links[i];
+
+        if (vl->config.transit_area_id == transit_area_id &&
+            vl->config.endpoint_router_id == endpoint_router_id)
+            return vl;
+    }
+
+    return NULL;
+}
+
 static libospf_err_t activate_area_registry_with_existing_interfaces(
     ospf_engine_impl_t *impl, uint32_t explicit_area_id,
     libospf_area_type_t explicit_type)
@@ -140,6 +216,121 @@ static libospf_err_t activate_area_registry_with_existing_interfaces(
         append_area(impl, explicit_area_id, explicit_type);
 
     impl->area_registry_active = 1;
+    return LIBOSPF_OK;
+}
+
+libospf_err_t libospf_engine_add_virtual_link(
+    libospf_engine_t *engine, const libospf_virtual_link_config_t *cfg)
+{
+    ospf_engine_impl_t *impl;
+    const ospf_area_t *area;
+    ospf_virtual_link_t *vl;
+    libospf_err_t rc;
+
+    if (engine == NULL || engine->impl == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    impl = engine->impl;
+    if (!virtual_link_config_valid(impl, cfg))
+        return LIBOSPF_ERR_INVALID;
+
+    ospf_lock_lock(&impl->lock);
+    area = ospf_area_find_const(impl, cfg->transit_area_id);
+    if (area == NULL) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_NOT_FOUND;
+    }
+    if (area->type != LIBOSPF_AREA_NORMAL) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_INVALID;
+    }
+    if (find_virtual_link(impl, cfg->transit_area_id,
+                          cfg->endpoint_router_id) != NULL) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_EXISTS;
+    }
+
+    rc = ensure_virtual_link_capacity(impl);
+    if (rc != LIBOSPF_OK) {
+        ospf_lock_unlock(&impl->lock);
+        return rc;
+    }
+
+    vl = &impl->virtual_links[impl->virtual_link_count++];
+    memset(vl, 0, sizeof(*vl));
+    vl->config = *cfg;
+    ospf_lock_unlock(&impl->lock);
+
+    return LIBOSPF_OK;
+}
+
+libospf_err_t
+libospf_engine_update_virtual_link_endpoint(libospf_engine_t *engine,
+                                            uint32_t transit_area_id,
+                                            uint32_t endpoint_router_id,
+                                            int reachable,
+                                            libospf_if_id_t *if_id)
+{
+    ospf_engine_impl_t *impl;
+    ospf_virtual_link_t *vl;
+    libospf_err_t rc = LIBOSPF_OK;
+
+    if (engine == NULL || engine->impl == NULL || transit_area_id == 0u ||
+        endpoint_router_id == 0u)
+        return LIBOSPF_ERR_INVALID;
+
+    impl = engine->impl;
+    ospf_lock_lock(&impl->lock);
+    vl = find_virtual_link(impl, transit_area_id, endpoint_router_id);
+    if (vl == NULL) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_NOT_FOUND;
+    }
+
+    if (reachable) {
+        if (vl->if_id == 0u)
+            rc = ospf_interface_add_virtual_link(impl, &vl->config,
+                                                 &vl->if_id);
+        if (rc == LIBOSPF_OK && if_id != NULL)
+            *if_id = vl->if_id;
+    } else {
+        if (vl->if_id != 0u) {
+            rc = ospf_interface_remove(impl, vl->if_id);
+            if (rc == LIBOSPF_OK)
+                vl->if_id = 0u;
+        }
+        if (rc == LIBOSPF_OK && if_id != NULL)
+            *if_id = 0u;
+    }
+    ospf_lock_unlock(&impl->lock);
+
+    return rc;
+}
+
+libospf_err_t
+libospf_engine_virtual_link_interface(const libospf_engine_t *engine,
+                                      uint32_t transit_area_id,
+                                      uint32_t endpoint_router_id,
+                                      libospf_if_id_t *if_id)
+{
+    ospf_engine_impl_t *impl;
+    const ospf_virtual_link_t *vl;
+
+    if (engine == NULL || engine->impl == NULL || if_id == NULL ||
+        transit_area_id == 0u || endpoint_router_id == 0u)
+        return LIBOSPF_ERR_INVALID;
+
+    impl = engine->impl;
+    ospf_lock_lock(&impl->lock);
+    vl = find_virtual_link_const(impl, transit_area_id, endpoint_router_id);
+    if (vl == NULL || vl->if_id == 0u) {
+        *if_id = 0u;
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_NOT_FOUND;
+    }
+
+    *if_id = vl->if_id;
+    ospf_lock_unlock(&impl->lock);
     return LIBOSPF_OK;
 }
 

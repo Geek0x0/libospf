@@ -28,7 +28,7 @@ DEP := $(OBJ:.o=.d)
 TEST_DEP := $(TEST_OBJ:.o=.d)
 
 TEST_SUPPORT := tests/test_main.c tests/fixtures/alloc_tracker.c
-TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c tests/test_packet_v2.c tests/test_packet_v3.c tests/test_lsa_v2.c tests/test_lsa_v3.c tests/test_lsa_origin.c tests/test_lsa_origin_v3.c tests/test_auth.c tests/test_event_queue.c tests/test_lsdb.c tests/test_spf_stub.c tests/test_spf_external.c tests/test_spf_ospfv3.c tests/test_nssa.c tests/test_flood.c tests/test_opaque.c tests/test_te.c tests/test_engine_hello.c tests/test_neighbor_fsm.c tests/test_engine_sync.c tests/test_timers.c tests/test_out_handler.c tests/test_area.c
+TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c tests/test_packet_v2.c tests/test_packet_v3.c tests/test_lsa_v2.c tests/test_lsa_v3.c tests/test_lsa_origin.c tests/test_lsa_origin_v3.c tests/test_auth.c tests/test_event_queue.c tests/test_lsdb.c tests/test_spf_stub.c tests/test_spf_external.c tests/test_spf_ospfv3.c tests/test_nssa.c tests/test_flood.c tests/test_opaque.c tests/test_te.c tests/test_engine_hello.c tests/test_neighbor_fsm.c tests/test_engine_sync.c tests/test_timers.c tests/test_out_handler.c tests/test_area.c tests/test_virtual_link.c
 TEST_HDR := tests/test_main.h tests/fixtures/alloc_tracker.h tests/fixtures/ospf_packets.h
 TEST_BIN := $(TEST_SRC:tests/%.c=$(TEST_DIR)/%)
 

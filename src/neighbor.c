@@ -713,6 +713,30 @@ libospf_err_t ospf_neighbor_on_lsa_ack(ospf_engine_impl_t *impl,
     return LIBOSPF_OK;
 }
 
+void ospf_neighbor_remove_for_interface(ospf_engine_impl_t *impl,
+                                        libospf_if_id_t if_id)
+{
+    size_t i = 0;
+
+    if (impl == NULL)
+        return;
+
+    while (i < impl->neighbor_count) {
+        if (impl->neighbors[i].if_id == if_id) {
+            libospf_free(impl->neighbors[i].requests);
+            libospf_free(impl->neighbors[i].retransmissions);
+            if (i + 1u < impl->neighbor_count) {
+                memmove(&impl->neighbors[i], &impl->neighbors[i + 1u],
+                        (impl->neighbor_count - i - 1u) *
+                            sizeof(*impl->neighbors));
+            }
+            impl->neighbor_count--;
+            continue;
+        }
+        i++;
+    }
+}
+
 #ifdef LIBOSPF_ENABLE_TEST_API
 static int interface_exists(const ospf_engine_impl_t *impl,
                             libospf_if_id_t if_id)
@@ -804,4 +828,5 @@ libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
     ospf_lock_unlock(&impl->lock);
     return LIBOSPF_OK;
 }
+
 #endif

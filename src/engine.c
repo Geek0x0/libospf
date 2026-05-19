@@ -1637,6 +1637,7 @@ void libospf_engine_destroy(libospf_engine_t *engine)
         libospf_free(impl->neighbors[i].retransmissions);
     }
     libospf_free(impl->neighbors);
+    libospf_free(impl->virtual_links);
     libospf_free(impl->areas);
     libospf_free(impl->interfaces);
     libospf_free(impl);

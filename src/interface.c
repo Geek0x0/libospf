@@ -225,3 +225,107 @@ libospf_err_t ospf_interface_on_backup_seen(ospf_engine_impl_t *impl,
 
     return ospf_interface_recalculate_dr(impl, iface);
 }
+
+static libospf_err_t ensure_interface_capacity(ospf_engine_impl_t *impl)
+{
+    ospf_interface_t *grown;
+    size_t new_capacity;
+
+    if (impl->interface_count < impl->interface_capacity)
+        return LIBOSPF_OK;
+
+    if (impl->interface_capacity == 0) {
+        new_capacity = 4;
+    } else {
+        if (impl->interface_capacity > SIZE_MAX / 2u)
+            return LIBOSPF_ERR_NOMEM;
+        new_capacity = impl->interface_capacity * 2u;
+    }
+    if (new_capacity > SIZE_MAX / sizeof(*impl->interfaces))
+        return LIBOSPF_ERR_NOMEM;
+
+    grown = libospf_realloc(impl->interfaces,
+                            new_capacity * sizeof(*impl->interfaces));
+    if (grown == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    impl->interfaces = grown;
+    impl->interface_capacity = new_capacity;
+    return LIBOSPF_OK;
+}
+
+libospf_err_t ospf_interface_add_virtual_link(
+    ospf_engine_impl_t *impl, const libospf_virtual_link_config_t *cfg,
+    libospf_if_id_t *if_id)
+{
+    libospf_interface_config_t if_cfg;
+    ospf_interface_t *iface;
+    libospf_err_t rc;
+
+    if (impl == NULL || cfg == NULL || if_id == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    rc = ensure_interface_capacity(impl);
+    if (rc != LIBOSPF_OK)
+        return rc;
+    if (impl->next_if_id == 0)
+        return LIBOSPF_ERR_INVALID;
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_VIRTUAL_LINK;
+    if_cfg.area_id = 0u;
+    if_cfg.hello_interval_ms = cfg->hello_interval_ms;
+    if_cfg.dead_interval_ms = cfg->dead_interval_ms;
+    if_cfg.rxmt_interval_ms = cfg->rxmt_interval_ms;
+    if_cfg.auth_keyring = cfg->auth_keyring;
+
+    iface = &impl->interfaces[impl->interface_count++];
+    memset(iface, 0, sizeof(*iface));
+    iface->id = impl->next_if_id++;
+    iface->config = if_cfg;
+    rc = ospf_interface_enter_initial_state(impl, iface);
+    if (rc != LIBOSPF_OK) {
+        impl->interface_count--;
+        impl->next_if_id = iface->id;
+        return rc;
+    }
+    iface->hello_deadline_ms = if_cfg.hello_interval_ms;
+    *if_id = iface->id;
+    return LIBOSPF_OK;
+}
+
+libospf_err_t ospf_interface_remove(ospf_engine_impl_t *impl,
+                                    libospf_if_id_t if_id)
+{
+    size_t i;
+
+    if (impl == NULL || if_id == 0)
+        return LIBOSPF_ERR_INVALID;
+
+    for (i = 0; i < impl->interface_count; i++) {
+        if (impl->interfaces[i].id == if_id) {
+            libospf_interface_state_t old_state = impl->interfaces[i].state;
+            libospf_err_t rc;
+
+            impl->interfaces[i].state = LIBOSPF_INTERFACE_DOWN;
+            rc = emit_interface_state_event(impl, &impl->interfaces[i],
+                                            old_state);
+            if (rc != LIBOSPF_OK) {
+                impl->interfaces[i].state = old_state;
+                return rc;
+            }
+
+            ospf_neighbor_remove_for_interface(impl, if_id);
+            if (i + 1u < impl->interface_count) {
+                memmove(&impl->interfaces[i], &impl->interfaces[i + 1u],
+                        (impl->interface_count - i - 1u) *
+                            sizeof(*impl->interfaces));
+            }
+            impl->interface_count--;
+            return LIBOSPF_OK;
+        }
+    }
+
+    return LIBOSPF_ERR_NOT_FOUND;
+}

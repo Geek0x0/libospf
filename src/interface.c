@@ -1,5 +1,60 @@
 #include "internal.h"
 
+typedef struct pending_interface_event {
+    libospf_event_t *event;
+    ospf_queue_node_t *node;
+} pending_interface_event_t;
+
+static void abort_pending_interface_event(pending_interface_event_t *pending)
+{
+    if (pending == NULL)
+        return;
+
+    ospf_queue_abort_reserved_push(&pending->node);
+    libospf_free(pending->event);
+    pending->event = NULL;
+}
+
+static libospf_err_t reserve_interface_state_event(
+    ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    libospf_interface_state_t old_state,
+    libospf_interface_state_t new_state,
+    pending_interface_event_t *pending)
+{
+    libospf_err_t rc;
+
+    memset(pending, 0, sizeof(*pending));
+    if (old_state == new_state)
+        return LIBOSPF_OK;
+
+    pending->event = libospf_malloc(sizeof(*pending->event));
+    if (pending->event == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    libospf_event_init(pending->event);
+    pending->event->type = LIBOSPF_EVENT_INTERFACE_STATE;
+    pending->event->if_id = iface->id;
+    pending->event->data.interface_state.old_state = old_state;
+    pending->event->data.interface_state.new_state = new_state;
+
+    rc = ospf_queue_reserve_push(impl->events, pending->event,
+                                 &pending->node);
+    if (rc != LIBOSPF_OK)
+        abort_pending_interface_event(pending);
+
+    return rc;
+}
+
+static void commit_pending_interface_event(ospf_engine_impl_t *impl,
+                                           pending_interface_event_t *pending)
+{
+    if (pending == NULL || pending->event == NULL)
+        return;
+
+    ospf_queue_commit_reserved_push(impl->events, &pending->node);
+    pending->event = NULL;
+}
+
 static libospf_err_t emit_interface_state_event(
     ospf_engine_impl_t *impl, const ospf_interface_t *iface,
     libospf_interface_state_t old_state)
@@ -306,19 +361,24 @@ libospf_err_t ospf_interface_remove(ospf_engine_impl_t *impl,
     for (i = 0; i < impl->interface_count; i++) {
         if (impl->interfaces[i].id == if_id) {
             libospf_interface_state_t old_state = impl->interfaces[i].state;
+            pending_interface_event_t pending;
             libospf_err_t rc;
 
-            impl->interfaces[i].state = LIBOSPF_INTERFACE_DOWN;
-            rc = emit_interface_state_event(impl, &impl->interfaces[i],
-                                            old_state);
+            rc = reserve_interface_state_event(impl, &impl->interfaces[i],
+                                               old_state,
+                                               LIBOSPF_INTERFACE_DOWN,
+                                               &pending);
+            if (rc != LIBOSPF_OK)
+                return rc;
+
+            rc = ospf_neighbor_remove_for_interface(impl, if_id);
             if (rc != LIBOSPF_OK) {
-                impl->interfaces[i].state = old_state;
+                abort_pending_interface_event(&pending);
                 return rc;
             }
 
-            rc = ospf_neighbor_remove_for_interface(impl, if_id);
-            if (rc != LIBOSPF_OK)
-                return rc;
+            impl->interfaces[i].state = LIBOSPF_INTERFACE_DOWN;
+            commit_pending_interface_event(impl, &pending);
             if (i + 1u < impl->interface_count) {
                 memmove(&impl->interfaces[i], &impl->interfaces[i + 1u],
                         (impl->interface_count - i - 1u) *

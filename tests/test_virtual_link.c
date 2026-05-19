@@ -1,6 +1,9 @@
 #include <libospf/libospf.h>
 
+#include "internal.h"
+
 #include "test_main.h"
+#include "fixtures/alloc_tracker.h"
 
 #include <string.h>
 
@@ -99,6 +102,49 @@ static int drain_saw_neighbor_transition(
     }
     libospf_event_destroy(&event);
     return saw;
+}
+
+static ospf_virtual_link_t *
+test_find_virtual_link(libospf_engine_t *engine,
+                       const libospf_virtual_link_config_t *vl_cfg)
+{
+    ospf_engine_impl_t *impl = engine->impl;
+    size_t i;
+
+    for (i = 0; i < impl->virtual_link_count; i++) {
+        ospf_virtual_link_t *vl = &impl->virtual_links[i];
+
+        if (vl->config.transit_area_id == vl_cfg->transit_area_id &&
+            vl->config.endpoint_router_id == vl_cfg->endpoint_router_id)
+            return vl;
+    }
+
+    return NULL;
+}
+
+static ospf_interface_t *test_find_interface(libospf_engine_t *engine,
+                                             libospf_if_id_t if_id)
+{
+    ospf_engine_impl_t *impl = engine->impl;
+    size_t i;
+
+    for (i = 0; i < impl->interface_count; i++) {
+        if (impl->interfaces[i].id == if_id)
+            return &impl->interfaces[i];
+    }
+
+    return NULL;
+}
+
+static void set_test_allocator(alloc_tracker_t *tracker,
+                               libospf_allocator_t *allocator)
+{
+    allocator->malloc_fn = alloc_tracker_malloc;
+    allocator->calloc_fn = alloc_tracker_calloc;
+    allocator->realloc_fn = alloc_tracker_realloc;
+    allocator->free_fn = alloc_tracker_free;
+    allocator->ctx = tracker;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(allocator));
 }
 
 static void add_virtual_link_validates_config(void)
@@ -314,6 +360,136 @@ static void endpoint_route_removal_emits_neighbor_down(void)
     libospf_engine_destroy(&engine);
 }
 
+static void route_removal_event_failure_preserves_virtual_link_route(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = valid_engine_config();
+    libospf_virtual_link_config_t vl_cfg = valid_virtual_link_config();
+    libospf_virtual_link_route_t route = valid_virtual_link_route(&vl_cfg);
+    libospf_virtual_link_route_t absent_route = route;
+    libospf_if_id_t if_id = 0;
+    libospf_if_id_t queried_if_id = 0;
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    ospf_virtual_link_t *vl;
+    ospf_interface_t *iface;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_virtual_link(&engine, &vl_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_update_virtual_link_route(&engine,
+                                                                &route,
+                                                                &if_id));
+    TEST_ASSERT(if_id != 0u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_virtual_link_interface(
+                           &engine, vl_cfg.transit_area_id,
+                           vl_cfg.endpoint_router_id, &queried_if_id));
+    TEST_ASSERT_EQ_INT(if_id, queried_if_id);
+
+    absent_route.path_present = 0;
+    absent_route.next_hop_router_id = 0;
+    absent_route.cost = 0;
+    alloc_tracker_reset(&tracker);
+    tracker.allocs = 1;
+    tracker.fail_after = 1;
+    set_test_allocator(&tracker, &allocator);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM,
+                       libospf_engine_update_virtual_link_route(
+                           &engine, &absent_route, NULL));
+    libospf_allocator_reset();
+
+    vl = test_find_virtual_link(&engine, &vl_cfg);
+    TEST_ASSERT(vl != NULL);
+    TEST_ASSERT_EQ_INT(1, vl->route.path_present);
+    TEST_ASSERT_EQ_INT(route.next_hop_router_id, vl->route.next_hop_router_id);
+    TEST_ASSERT_EQ_INT(route.cost, vl->route.cost);
+    TEST_ASSERT_EQ_INT(if_id, vl->if_id);
+    iface = test_find_interface(&engine, if_id);
+    TEST_ASSERT(iface != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_POINT_TO_POINT, iface->state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_virtual_link_interface(
+                           &engine, vl_cfg.transit_area_id,
+                           vl_cfg.endpoint_router_id, &queried_if_id));
+    TEST_ASSERT_EQ_INT(if_id, queried_if_id);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void route_removal_neighbor_down_failure_rolls_back_interface(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = valid_engine_config();
+    libospf_virtual_link_config_t vl_cfg = valid_virtual_link_config();
+    libospf_virtual_link_route_t route = valid_virtual_link_route(&vl_cfg);
+    libospf_virtual_link_route_t absent_route = route;
+    libospf_if_id_t if_id = 0;
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    ospf_virtual_link_t *vl;
+    ospf_interface_t *iface;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_virtual_link(&engine, &vl_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_update_virtual_link_route(&engine,
+                                                                &route,
+                                                                &if_id));
+    TEST_ASSERT(if_id != 0u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_test_neighbor_advance(
+                                         &engine, if_id,
+                                         vl_cfg.endpoint_router_id,
+                                         LIBOSPF_NEIGHBOR_FULL));
+    (void)drain_saw_neighbor_transition(&engine, if_id,
+                                        vl_cfg.endpoint_router_id,
+                                        LIBOSPF_NEIGHBOR_DOWN,
+                                        LIBOSPF_NEIGHBOR_FULL);
+
+    absent_route.path_present = 0;
+    absent_route.next_hop_router_id = 0;
+    absent_route.cost = 0;
+    alloc_tracker_reset(&tracker);
+    tracker.fail_after = 2;
+    set_test_allocator(&tracker, &allocator);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM,
+                       libospf_engine_update_virtual_link_route(
+                           &engine, &absent_route, NULL));
+    libospf_allocator_reset();
+
+    vl = test_find_virtual_link(&engine, &vl_cfg);
+    TEST_ASSERT(vl != NULL);
+    TEST_ASSERT_EQ_INT(1, vl->route.path_present);
+    TEST_ASSERT_EQ_INT(route.next_hop_router_id, vl->route.next_hop_router_id);
+    TEST_ASSERT_EQ_INT(route.cost, vl->route.cost);
+    TEST_ASSERT_EQ_INT(if_id, vl->if_id);
+    iface = test_find_interface(&engine, if_id);
+    TEST_ASSERT(iface != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_POINT_TO_POINT, iface->state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, vl_cfg.endpoint_router_id,
+                           LIBOSPF_NEIGHBOR_FULL));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_update_virtual_link_route(
+                           &engine, &absent_route, NULL));
+    TEST_ASSERT(drain_saw_neighbor_transition(&engine, if_id,
+                                              vl_cfg.endpoint_router_id,
+                                              LIBOSPF_NEIGHBOR_FULL,
+                                              LIBOSPF_NEIGHBOR_DOWN));
+
+    libospf_engine_destroy(&engine);
+}
+
 static void virtual_link_hello_requires_configured_endpoint(void)
 {
     libospf_engine_t engine = {0};
@@ -406,6 +582,10 @@ int main(void)
          endpoint_route_removal_deletes_virtual_interface},
         {"endpoint route removal emits neighbor down",
          endpoint_route_removal_emits_neighbor_down},
+        {"route removal event failure preserves virtual link route",
+         route_removal_event_failure_preserves_virtual_link_route},
+        {"route removal neighbor down failure rolls back interface",
+         route_removal_neighbor_down_failure_rolls_back_interface},
         {"virtual link hello requires configured endpoint",
          virtual_link_hello_requires_configured_endpoint},
         {"repeated reachable updates do not duplicate interface",

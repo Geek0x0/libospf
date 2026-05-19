@@ -319,8 +319,8 @@ libospf_err_t libospf_engine_update_virtual_link_route(
         return LIBOSPF_ERR_NOT_FOUND;
     }
 
-    vl->route = *route;
     if (route->path_present) {
+        vl->route = *route;
         if (vl->if_id == 0u) {
             rc = ospf_interface_add_virtual_link(impl, &vl->config,
                                                  &vl->if_id);
@@ -336,6 +336,8 @@ libospf_err_t libospf_engine_update_virtual_link_route(
                 vl->if_id = 0u;
                 memset(&vl->route, 0, sizeof(vl->route));
             }
+        } else {
+            memset(&vl->route, 0, sizeof(vl->route));
         }
         if (rc == LIBOSPF_OK && if_id != NULL)
             *if_id = 0u;

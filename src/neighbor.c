@@ -118,6 +118,94 @@ static libospf_err_t transition_neighbor(ospf_engine_impl_t *impl,
     return LIBOSPF_OK;
 }
 
+typedef struct pending_neighbor_event {
+    libospf_event_t *event;
+    ospf_queue_node_t *node;
+} pending_neighbor_event_t;
+
+static void abort_pending_neighbor_events(pending_neighbor_event_t *events,
+                                          size_t count)
+{
+    size_t i;
+
+    if (events == NULL)
+        return;
+
+    for (i = 0; i < count; i++) {
+        ospf_queue_abort_reserved_push(&events[i].node);
+        libospf_free(events[i].event);
+    }
+    libospf_free(events);
+}
+
+static libospf_err_t reserve_neighbor_state_event(
+    ospf_engine_impl_t *impl, const ospf_neighbor_t *neighbor,
+    libospf_neighbor_state_t new_state, pending_neighbor_event_t *pending)
+{
+    if (neighbor->state == new_state)
+        return LIBOSPF_OK;
+
+    pending->event = libospf_malloc(sizeof(*pending->event));
+    if (pending->event == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    libospf_event_init(pending->event);
+    pending->event->type = LIBOSPF_EVENT_NEIGHBOR_STATE;
+    pending->event->if_id = neighbor->if_id;
+    pending->event->data.neighbor_state.router_id = neighbor->router_id;
+    pending->event->data.neighbor_state.old_state = neighbor->state;
+    pending->event->data.neighbor_state.new_state = new_state;
+
+    return ospf_queue_reserve_push(impl->events, pending->event,
+                                   &pending->node);
+}
+
+static libospf_err_t prepare_neighbor_remove_events(
+    ospf_engine_impl_t *impl, libospf_if_id_t if_id,
+    pending_neighbor_event_t **events_out, size_t *event_count_out)
+{
+    pending_neighbor_event_t *events = NULL;
+    size_t event_count = 0;
+    size_t event_idx = 0;
+    size_t i;
+
+    *events_out = NULL;
+    *event_count_out = 0;
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        if (impl->neighbors[i].if_id == if_id &&
+            impl->neighbors[i].state != LIBOSPF_NEIGHBOR_DOWN)
+            event_count++;
+    }
+    if (event_count == 0)
+        return LIBOSPF_OK;
+
+    events = libospf_calloc(event_count, sizeof(*events));
+    if (events == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        libospf_err_t rc;
+
+        if (impl->neighbors[i].if_id != if_id ||
+            impl->neighbors[i].state == LIBOSPF_NEIGHBOR_DOWN)
+            continue;
+
+        rc = reserve_neighbor_state_event(impl, &impl->neighbors[i],
+                                          LIBOSPF_NEIGHBOR_DOWN,
+                                          &events[event_idx]);
+        if (rc != LIBOSPF_OK) {
+            abort_pending_neighbor_events(events, event_count);
+            return rc;
+        }
+        event_idx++;
+    }
+
+    *events_out = events;
+    *event_count_out = event_count;
+    return LIBOSPF_OK;
+}
+
 static void clear_request_list(ospf_neighbor_t *neighbor)
 {
     if (neighbor == NULL)
@@ -736,18 +824,27 @@ libospf_err_t ospf_neighbor_on_lsa_ack(ospf_engine_impl_t *impl,
 libospf_err_t ospf_neighbor_remove_for_interface(ospf_engine_impl_t *impl,
                                                  libospf_if_id_t if_id)
 {
+    pending_neighbor_event_t *events = NULL;
+    size_t event_count = 0;
+    size_t event_idx = 0;
     size_t i = 0;
+    libospf_err_t rc;
 
     if (impl == NULL)
         return LIBOSPF_ERR_INVALID;
 
+    rc = prepare_neighbor_remove_events(impl, if_id, &events, &event_count);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
     while (i < impl->neighbor_count) {
         if (impl->neighbors[i].if_id == if_id) {
-            libospf_err_t rc = transition_neighbor(impl, &impl->neighbors[i],
-                                                   LIBOSPF_NEIGHBOR_DOWN);
-
-            if (rc != LIBOSPF_OK)
-                return rc;
+            if (impl->neighbors[i].state != LIBOSPF_NEIGHBOR_DOWN) {
+                ospf_queue_commit_reserved_push(impl->events,
+                                                &events[event_idx].node);
+                impl->neighbors[i].state = LIBOSPF_NEIGHBOR_DOWN;
+                event_idx++;
+            }
             libospf_free(impl->neighbors[i].requests);
             libospf_free(impl->neighbors[i].retransmissions);
             if (i + 1u < impl->neighbor_count) {
@@ -761,6 +858,8 @@ libospf_err_t ospf_neighbor_remove_for_interface(ospf_engine_impl_t *impl,
         i++;
     }
 
+    libospf_free(events);
+    (void)event_count;
     return LIBOSPF_OK;
 }
 

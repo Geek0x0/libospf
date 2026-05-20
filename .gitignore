@@ -4,3 +4,8 @@ build/
 *.a
 *.so
 *.log
+docs/**
+.claude/
+.codex/
+*.gcov
+*.md

@@ -103,6 +103,47 @@ static void test_crypto_verifier_callback(void)
     libospf_auth_keyring_destroy(&keyring);
 }
 
+static void test_crypto_verify_rejects_replayed_sequence_for_known_key(void)
+{
+    static const uint8_t secret[] = {'k'};
+    static const uint8_t packet[] = {'p'};
+    static const uint8_t digest[16] = {0};
+    verifier_ctx_t ctx = {0, LIBOSPF_OK};
+    libospf_auth_keyring_t keyring;
+    libospf_auth_verify_request_t req;
+
+    libospf_auth_keyring_init(&keyring);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_add_key(&keyring, 7, "md5",
+                                                    secret, sizeof(secret),
+                                                    sizeof(digest)));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_set_verifier(&keyring, verifier,
+                                                         &ctx));
+
+    memset(&req, 0, sizeof(req));
+    req.version = LIBOSPF_VERSION_2;
+    req.packet = packet;
+    req.packet_len = sizeof(packet);
+    req.key_id = 7;
+    req.sequence = 100;
+    req.digest = digest;
+    req.digest_len = sizeof(digest);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_verify(&keyring, &req));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_AUTH,
+                       libospf_auth_keyring_verify(&keyring, &req));
+    TEST_ASSERT_EQ_INT(1, ctx.calls);
+
+    req.sequence = 101;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_verify(&keyring, &req));
+    TEST_ASSERT_EQ_INT(2, ctx.calls);
+
+    libospf_auth_keyring_destroy(&keyring);
+}
+
 static void test_keyring_init_and_destroy_reset_fields(void)
 {
     libospf_auth_keyring_t keyring;
@@ -574,6 +615,8 @@ int main(void)
         {"simple password rejects null inputs",
          test_simple_password_rejects_null_inputs},
         {"crypto verifier callback", test_crypto_verifier_callback},
+        {"crypto verify rejects replayed sequence for known key",
+         test_crypto_verify_rejects_replayed_sequence_for_known_key},
         {"keyring init and destroy reset fields",
          test_keyring_init_and_destroy_reset_fields},
         {"keyring adds and looks up keys", test_keyring_adds_and_looks_up_keys},

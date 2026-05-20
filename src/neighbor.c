@@ -699,6 +699,20 @@ libospf_err_t ospf_neighbor_restart_exchange(ospf_engine_impl_t *impl,
     return transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_EXSTART);
 }
 
+static libospf_err_t neighbor_seq_mismatch(ospf_engine_impl_t *impl,
+                                           ospf_neighbor_t *neighbor)
+{
+    clear_request_list(neighbor);
+    clear_db_summary_list(neighbor);
+    neighbor->retrans_count = 0;
+    neighbor->request_pending = 0;
+    neighbor->dd_master = 0;
+    neighbor->dd_options = 0;
+    neighbor->dd_flags = 0;
+    neighbor->dd_sequence = 0;
+    return transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_EXSTART);
+}
+
 libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
                                        libospf_if_id_t if_id,
                                        uint32_t router_id,
@@ -736,26 +750,25 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
                 neighbor->dd_options = options;
                 return LIBOSPF_OK;
             }
-            (void)transition_neighbor(impl, neighbor,
-                                      LIBOSPF_NEIGHBOR_EXSTART);
+            (void)neighbor_seq_mismatch(impl, neighbor);
             return LIBOSPF_ERR_INVALID;
         }
 
         if (sequence == neighbor->dd_sequence) {
             if (flags != neighbor->dd_flags) {
-                (void)transition_neighbor(impl, neighbor,
-                                          LIBOSPF_NEIGHBOR_EXSTART);
+                (void)neighbor_seq_mismatch(impl, neighbor);
                 return LIBOSPF_ERR_INVALID;
             }
             neighbor->dd_options = options;
             return LIBOSPF_OK;
         }
-        if ((flags & 0x05u) != 0)
+        if ((flags & 0x05u) != 0) {
+            (void)neighbor_seq_mismatch(impl, neighbor);
             return LIBOSPF_ERR_INVALID;
+        }
         if (neighbor->dd_master == 0 &&
             sequence != neighbor->dd_sequence + 1u) {
-            (void)transition_neighbor(impl, neighbor,
-                                      LIBOSPF_NEIGHBOR_EXSTART);
+            (void)neighbor_seq_mismatch(impl, neighbor);
             return LIBOSPF_ERR_INVALID;
         }
 

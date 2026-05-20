@@ -1561,6 +1561,107 @@ static void test_spf_v3_external_accepts_forwarding_tag_and_ref_type(void)
     libospf_spf_destroy(&spf);
 }
 
+static void test_spf_v3_rejects_router_lsa_with_trailing_bytes(void)
+{
+    libospf_lsa_t router_lsa;
+    uint8_t router_body[5];
+    const libospf_lsa_t *items[1];
+
+    make_router_lsa(&router_lsa, v3_cfg.router_id, NULL, 0u, router_body,
+                    sizeof(router_body));
+
+    items[0] = &router_lsa;
+
+    expect_snapshot_run_error(items, sizeof(items) / sizeof(items[0]),
+                              LIBOSPF_ERR_BAD_LEN);
+}
+
+static void test_spf_v3_rejects_network_lsa_with_partial_attached_router(void)
+{
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t network_lsa;
+    uint8_t root_links[16];
+    uint8_t root_body[20];
+    uint8_t network_body[6];
+    const libospf_lsa_t *items[2];
+
+    put_router_link(root_links, OSPF_V3_ROUTER_LINK_TRANSIT, 77u, 0x0a000001u,
+                    0x02020202u, 7u);
+    make_router_lsa(&root_lsa, v3_cfg.router_id, root_links,
+                    sizeof(root_links), root_body, sizeof(root_body));
+    libospf_lsa_init(&network_lsa);
+    memset(network_body, 0, sizeof(network_body));
+    network_lsa.version = LIBOSPF_VERSION_3;
+    network_lsa.type = LIBOSPF_LSA_NETWORK;
+    network_lsa.raw_type = OSPF_V3_NETWORK_LSA_RAW_TYPE;
+    network_lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    network_lsa.id = 0x0a000001u;
+    network_lsa.adv_router = 0x02020202u;
+    network_lsa.sequence = 0x80000001u;
+    network_lsa.length = (uint16_t)(20u + sizeof(network_body));
+    network_lsa.body = network_body;
+    network_lsa.body_len = sizeof(network_body);
+
+    items[0] = &root_lsa;
+    items[1] = &network_lsa;
+
+    expect_snapshot_run_error(items, sizeof(items) / sizeof(items[0]),
+                              LIBOSPF_ERR_BAD_LEN);
+}
+
+static void test_spf_v3_rejects_intra_prefix_with_extra_bytes(void)
+{
+    libospf_lsa_t prefix_lsa;
+    uint8_t prefix_body[13];
+    const libospf_lsa_t *items[1];
+
+    make_intra_area_prefix_lsa(
+        &prefix_lsa, 99u, v3_cfg.router_id, OSPF_V3_ROUTER_LSA_RAW_TYPE, 0u,
+        v3_cfg.router_id, NULL, 0u, 0u, prefix_body, sizeof(prefix_body));
+
+    items[0] = &prefix_lsa;
+
+    expect_snapshot_run_error(items, sizeof(items) / sizeof(items[0]),
+                              LIBOSPF_ERR_BAD_LEN);
+}
+
+static void test_spf_v3_rejects_inter_area_router_lsa_id_mismatch(void)
+{
+    libospf_lsa_t summary_lsa;
+    uint8_t summary_body[12];
+    const libospf_lsa_t *items[1];
+
+    make_inter_area_router_lsa(&summary_lsa, 0x02020202u, v3_cfg.router_id,
+                               5u, summary_body, sizeof(summary_body));
+    put_u32(summary_body + 8, 0x03030303u);
+
+    items[0] = &summary_lsa;
+
+    expect_snapshot_run_error(items, sizeof(items) / sizeof(items[0]),
+                              LIBOSPF_ERR_BAD_LEN);
+}
+
+static void test_spf_v3_rejects_external_lsa_with_extra_bytes(void)
+{
+    libospf_lsa_t external_lsa;
+    uint8_t prefix[16] = {0};
+    uint8_t external_body[13];
+    const libospf_lsa_t *items[1];
+
+    set_v6(prefix, 0x2001u, 0x0db8u, 0x99u, 0u, 0u, 0u, 0u, 0u);
+    put_external_prefix_body(external_body, 10u, 0, 64u, prefix);
+    make_external_prefix_lsa(&external_lsa, LIBOSPF_LSA_V3_AS_EXTERNAL,
+                             OSPF_V3_AS_EXTERNAL_LSA_RAW_TYPE,
+                             LIBOSPF_LSA_SCOPE_AS, 99u, 0x02020202u,
+                             external_body, sizeof(external_body),
+                             external_body, sizeof(external_body));
+
+    items[0] = &external_lsa;
+
+    expect_snapshot_run_error(items, sizeof(items) / sizeof(items[0]),
+                              LIBOSPF_ERR_BAD_LEN);
+}
+
 static void test_spf_v3_run_allocation_failure_does_not_emit_routes(void)
 {
     alloc_tracker_t tracker;
@@ -1682,6 +1783,16 @@ int main(void)
          test_spf_v3_inter_area_prefix_accepts_host_route},
         {"spf v3 external accepts forwarding tag and ref type",
          test_spf_v3_external_accepts_forwarding_tag_and_ref_type},
+        {"spf v3 rejects Router-LSA with trailing bytes",
+         test_spf_v3_rejects_router_lsa_with_trailing_bytes},
+        {"spf v3 rejects Network-LSA with partial attached router",
+         test_spf_v3_rejects_network_lsa_with_partial_attached_router},
+        {"spf v3 rejects Intra-Area-Prefix-LSA with extra bytes",
+         test_spf_v3_rejects_intra_prefix_with_extra_bytes},
+        {"spf v3 rejects Inter-Area-Router-LSA ID mismatch",
+         test_spf_v3_rejects_inter_area_router_lsa_id_mismatch},
+        {"spf v3 rejects external LSA with extra bytes",
+         test_spf_v3_rejects_external_lsa_with_extra_bytes},
         {"spf v3 run allocation failure does not emit routes",
          test_spf_v3_run_allocation_failure_does_not_emit_routes},
     };

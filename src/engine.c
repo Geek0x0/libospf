@@ -1919,6 +1919,40 @@ static int neighbor_eligible_for_lsa_flood(const ospf_neighbor_t *neighbor,
     return 1;
 }
 
+static int neighbor_is_declared_dr_or_bdr(const ospf_neighbor_t *neighbor)
+{
+    return neighbor != NULL &&
+           (neighbor->designated_router == neighbor->router_id ||
+            neighbor->backup_designated_router == neighbor->router_id ||
+            (neighbor->ipv4_addr != 0u &&
+             (neighbor->designated_router == neighbor->ipv4_addr ||
+              neighbor->backup_designated_router == neighbor->ipv4_addr)));
+}
+
+static int received_from_broadcast_dr_or_bdr(const ospf_engine_impl_t *impl,
+                                             const ospf_interface_t *iface,
+                                             uint32_t rx_router_id)
+{
+    if (iface->config.type != LIBOSPF_IF_BROADCAST &&
+        iface->config.type != LIBOSPF_IF_NBMA)
+        return 0;
+
+    if (rx_router_id == iface->designated_router ||
+        rx_router_id == iface->backup_designated_router)
+        return 1;
+
+    for (size_t i = 0; i < impl->neighbor_count; i++) {
+        const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+
+        if (neighbor->if_id == iface->id &&
+            neighbor->router_id == rx_router_id &&
+            neighbor_is_declared_dr_or_bdr(neighbor))
+            return 1;
+    }
+
+    return 0;
+}
+
 static int interface_has_eligible_flood_neighbor(
     const ospf_engine_impl_t *impl, const ospf_interface_t *rx_iface,
     const ospf_interface_t *tx_iface, uint32_t rx_router_id)
@@ -1926,6 +1960,10 @@ static int interface_has_eligible_flood_neighbor(
     if (tx_iface->id == rx_iface->id &&
         tx_iface->config.type != LIBOSPF_IF_BROADCAST &&
         tx_iface->config.type != LIBOSPF_IF_NBMA)
+        return 0;
+    if (tx_iface->id == rx_iface->id &&
+        tx_iface->state == LIBOSPF_INTERFACE_DROTHER &&
+        received_from_broadcast_dr_or_bdr(impl, tx_iface, rx_router_id))
         return 0;
 
     for (size_t i = 0; i < impl->neighbor_count; i++) {
@@ -2528,12 +2566,15 @@ static int hello_parameters_valid(const ospf_engine_impl_t *impl,
         return 0;
 
     area = ospf_area_find_const(impl, iface->config.area_id);
-    if (iface->config.version == LIBOSPF_VERSION_2 && area != NULL &&
-        (area->type == LIBOSPF_AREA_STUB ||
-         area->type == LIBOSPF_AREA_TOTALLY_STUB ||
-         area->type == LIBOSPF_AREA_NSSA) &&
-        (hello->options & ospfv2_external_routing_capability) != 0u)
-        return 0;
+    if (iface->config.version == LIBOSPF_VERSION_2) {
+        int external_capable_area =
+            area == NULL || area->type == LIBOSPF_AREA_NORMAL;
+        int hello_external_capable =
+            (hello->options & ospfv2_external_routing_capability) != 0u;
+
+        if (external_capable_area != hello_external_capable)
+            return 0;
+    }
 
     return 1;
 }

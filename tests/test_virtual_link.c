@@ -1041,8 +1041,9 @@ static void virtual_link_hello_requires_configured_endpoint(void)
                                         LIBOSPF_NEIGHBOR_DOWN,
                                         LIBOSPF_NEIGHBOR_INIT);
 
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, feed_hello(&engine, if_id, wrong_router_id,
-                                              engine_cfg.router_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       feed_hello(&engine, if_id, wrong_router_id,
+                                  engine_cfg.router_id));
     TEST_ASSERT(!drain_saw_neighbor_transition(&engine, if_id, wrong_router_id,
                                                LIBOSPF_NEIGHBOR_DOWN,
                                                LIBOSPF_NEIGHBOR_INIT));

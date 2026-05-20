@@ -918,8 +918,79 @@ static void test_neighbor_retransmission_list_matches_ack_instances(void)
     libospf_engine_destroy(&engine);
 }
 
-static void test_neighbor_remove_for_interface_downs_only_matching_neighbors(
-    void)
+static void test_neighbor_db_summary_append_covers_raw_type_fallback(void)
+{
+    ospf_neighbor_t neighbor;
+    libospf_lsa_t lsa;
+
+    memset(&neighbor, 0, sizeof(neighbor));
+    init_test_lsa(&lsa, 1u, 2u, 1u, 0x80000001u, 0x1111u);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_neighbor_db_summary_append(NULL, &lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_neighbor_db_summary_append(&neighbor, NULL));
+
+    lsa.raw_type = 0u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_db_summary_append(&neighbor, &lsa));
+    TEST_ASSERT_EQ_SIZE(1u, neighbor.db_summary_count);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_ROUTER,
+                       neighbor.db_summary[0].raw_type);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_db_summary_append(&neighbor, &lsa));
+    TEST_ASSERT_EQ_SIZE(2u, neighbor.db_summary_count);
+
+    libospf_free(neighbor.db_summary);
+}
+
+static void test_neighbor_hello_saturates_deadline_and_records_ipv4_source(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    ospf_neighbor_t *neighbor;
+    libospf_packet_t pkt;
+    libospf_rx_meta_t meta;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, add_test_interface(&engine, &if_id));
+    drain_all_events(&engine);
+
+    impl = engine.impl;
+    iface = find_test_interface(&engine, if_id);
+    TEST_ASSERT(iface != NULL);
+    impl->now_ms = UINT64_MAX - 10u;
+    iface->config.dead_interval_ms = 20u;
+
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.type = LIBOSPF_PACKET_HELLO;
+    pkt.header.router_id = 0x01010101u;
+    pkt.body.hello.priority = 1u;
+    pkt.body.hello.interface_id = 7u;
+    memset(&meta, 0, sizeof(meta));
+    meta.src = test_ipv4_addr(192, 0, 2, 9);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_on_hello(impl, iface, &meta, &pkt));
+    neighbor = find_test_neighbor(&engine, if_id, 0x01010101u);
+    TEST_ASSERT(neighbor != NULL);
+    TEST_ASSERT(neighbor->dead_deadline_ms == UINT64_MAX);
+    TEST_ASSERT_EQ_INT(0xc0000209u, neighbor->ipv4_addr);
+    pop_neighbor_transition(&engine, if_id, 0x01010101u,
+                            LIBOSPF_NEIGHBOR_DOWN,
+                            LIBOSPF_NEIGHBOR_INIT);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_neighbor_remove_for_interface_downs_only_matching_neighbors(void)
 {
     libospf_engine_t engine;
     libospf_engine_config_t cfg;
@@ -1192,6 +1263,10 @@ int main(void)
          test_neighbor_request_list_tracks_loading_until_all_lsas_arrive},
         {"neighbor retransmission list matches Ack instances",
          test_neighbor_retransmission_list_matches_ack_instances},
+        {"neighbor DB summary append covers raw type fallback",
+         test_neighbor_db_summary_append_covers_raw_type_fallback},
+        {"neighbor Hello saturates deadline and records IPv4 source",
+         test_neighbor_hello_saturates_deadline_and_records_ipv4_source},
         {"neighbor remove for interface downs only matching neighbors",
          test_neighbor_remove_for_interface_downs_only_matching_neighbors},
         {"NBMA wait timer recalculates DR adjacencies",

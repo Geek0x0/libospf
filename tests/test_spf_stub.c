@@ -1718,6 +1718,114 @@ static void test_spf_v2_large_chain_allocation_failure_does_not_emit_routes(void
     }
 }
 
+static void test_spf_v2_rejects_router_lsa_with_partial_link(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t router_lsa;
+    uint8_t router_body[8];
+    const libospf_lsa_t *items[1];
+    libospf_lsdb_snapshot_t snapshot;
+
+    libospf_lsa_init(&router_lsa);
+    memset(router_body, 0, sizeof(router_body));
+    router_lsa.version = LIBOSPF_VERSION_2;
+    router_lsa.type = LIBOSPF_LSA_ROUTER;
+    router_lsa.raw_type = LIBOSPF_LSA_ROUTER;
+    router_lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    router_lsa.id = valid_cfg.router_id;
+    router_lsa.adv_router = valid_cfg.router_id;
+    router_lsa.sequence = 0x80000001u;
+    router_lsa.length = (uint16_t)(20u + sizeof(router_body));
+    router_lsa.body = router_body;
+    router_lsa.body_len = sizeof(router_body);
+    put_u16(router_body + 2, 1u);
+
+    items[0] = &router_lsa;
+    snapshot.items = items;
+    snapshot.count = 1u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_init(&spf, &valid_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_spf_load_lsdb_snapshot(&spf, &snapshot));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN, libospf_spf_run(&spf));
+
+    libospf_spf_destroy(&spf);
+}
+
+static void test_spf_v2_rejects_router_lsa_with_trailing_bytes(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t router_lsa;
+    uint8_t router_body[5];
+    const libospf_lsa_t *items[1];
+    libospf_lsdb_snapshot_t snapshot;
+
+    libospf_lsa_init(&router_lsa);
+    memset(router_body, 0, sizeof(router_body));
+    router_lsa.version = LIBOSPF_VERSION_2;
+    router_lsa.type = LIBOSPF_LSA_ROUTER;
+    router_lsa.raw_type = LIBOSPF_LSA_ROUTER;
+    router_lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    router_lsa.id = valid_cfg.router_id;
+    router_lsa.adv_router = valid_cfg.router_id;
+    router_lsa.sequence = 0x80000001u;
+    router_lsa.length = (uint16_t)(20u + sizeof(router_body));
+    router_lsa.body = router_body;
+    router_lsa.body_len = sizeof(router_body);
+    put_u16(router_body + 2, 0u);
+
+    items[0] = &router_lsa;
+    snapshot.items = items;
+    snapshot.count = 1u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_init(&spf, &valid_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_spf_load_lsdb_snapshot(&spf, &snapshot));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN, libospf_spf_run(&spf));
+
+    libospf_spf_destroy(&spf);
+}
+
+static void test_spf_v2_rejects_network_lsa_with_partial_attached_router(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t router_lsa;
+    libospf_lsa_t network_lsa;
+    uint8_t router_body[16];
+    uint8_t network_body[6];
+    const libospf_lsa_t *items[2];
+    libospf_lsdb_snapshot_t snapshot;
+
+    make_router_lsa_with_transit(&router_lsa, valid_cfg.router_id,
+                                 0x0a000001u, 0x0a000002u, 7u,
+                                 router_body, sizeof(router_body));
+    libospf_lsa_init(&network_lsa);
+    memset(network_body, 0, sizeof(network_body));
+    network_lsa.version = LIBOSPF_VERSION_2;
+    network_lsa.type = LIBOSPF_LSA_NETWORK;
+    network_lsa.raw_type = LIBOSPF_LSA_NETWORK;
+    network_lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    network_lsa.id = 0x0a000001u;
+    network_lsa.adv_router = 0x02020202u;
+    network_lsa.sequence = 0x80000001u;
+    network_lsa.length = (uint16_t)(20u + sizeof(network_body));
+    network_lsa.body = network_body;
+    network_lsa.body_len = sizeof(network_body);
+    put_u32(network_body, 0xffffff00u);
+
+    items[0] = &router_lsa;
+    items[1] = &network_lsa;
+    snapshot.items = items;
+    snapshot.count = 2u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_init(&spf, &valid_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_spf_load_lsdb_snapshot(&spf, &snapshot));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN, libospf_spf_run(&spf));
+
+    libospf_spf_destroy(&spf);
+}
+
 static void test_spf_internal_heap_type_initializes_empty(void)
 {
     ospf_spf_heap_t heap = {0};
@@ -1797,6 +1905,12 @@ int main(void)
          test_spf_v2_large_chain_completes_and_finds_last_stub},
         {"spf v2 large chain allocation failure does not emit routes",
          test_spf_v2_large_chain_allocation_failure_does_not_emit_routes},
+        {"spf v2 rejects Router-LSA with partial link",
+         test_spf_v2_rejects_router_lsa_with_partial_link},
+        {"spf v2 rejects Router-LSA with trailing bytes",
+         test_spf_v2_rejects_router_lsa_with_trailing_bytes},
+        {"spf v2 rejects Network-LSA with partial attached router",
+         test_spf_v2_rejects_network_lsa_with_partial_attached_router},
         {"spf internal heap type initializes empty",
          test_spf_internal_heap_type_initializes_empty},
     };

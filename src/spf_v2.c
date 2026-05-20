@@ -1068,6 +1068,10 @@ spf_append_external_route(ospf_spf_impl_t *impl, const libospf_lsa_t *lsa,
     }
 
     err = ospf_route_append(impl, &candidate);
+    if (err == LIBOSPF_OK && type2_metric) {
+        route = ospf_route_find_ipv4(impl, prefix, mask);
+        ospf_route_set_external_type2(impl, route, type2_metric);
+    }
     libospf_route_destroy(&candidate);
     return err;
 }

@@ -129,6 +129,10 @@ libospf_err_t
 libospf_auth_keyring_verify(const libospf_auth_keyring_t *keyring,
                             const libospf_auth_verify_request_t *req)
 {
+    libospf_auth_keyring_t *mutable_keyring;
+    libospf_auth_key_t *key;
+    libospf_err_t rc;
+
     if (keyring == NULL || req == NULL)
         return LIBOSPF_ERR_INVALID;
 
@@ -139,7 +143,25 @@ libospf_auth_keyring_verify(const libospf_auth_keyring_t *keyring,
     if (keyring->verify_fn == NULL)
         return LIBOSPF_ERR_AUTH;
 
-    return keyring->verify_fn(keyring->ctx, req);
+    mutable_keyring = (libospf_auth_keyring_t *)keyring;
+    key = lookup_key_mutable(mutable_keyring, req->key_id);
+    if (key != NULL) {
+        if (req->digest_len != key->digest_len)
+            return LIBOSPF_ERR_AUTH;
+        if (key->sequence_valid != 0 && req->sequence <= key->last_sequence)
+            return LIBOSPF_ERR_AUTH;
+    }
+
+    rc = keyring->verify_fn(keyring->ctx, req);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    if (key != NULL) {
+        key->last_sequence = req->sequence;
+        key->sequence_valid = 1;
+    }
+
+    return LIBOSPF_OK;
 }
 
 libospf_err_t libospf_auth_keyring_sign(libospf_auth_keyring_t *keyring,

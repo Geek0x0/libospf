@@ -486,6 +486,7 @@ static void totally_stub_area_allows_ospfv3_default_inter_area_prefix(void)
     libospf_lsa_t lsa;
     uint8_t default_body[8u];
     uint8_t nondefault_body[12u];
+    uint8_t short_body[7u] = {0};
 
     init_v3_default_inter_area_prefix_lsa(&lsa, default_body,
                                           sizeof(default_body), 99u);
@@ -495,6 +496,21 @@ static void totally_stub_area_allows_ospfv3_default_inter_area_prefix(void)
                                           sizeof(nondefault_body), 100u);
     lsa.body_len = 12u;
     lsa.body[4] = 64u;
+    TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, &lsa));
+
+    init_v3_default_inter_area_prefix_lsa(&lsa, default_body,
+                                          sizeof(default_body), 101u);
+    lsa.body = NULL;
+    TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, &lsa));
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_V3_INTER_AREA_PREFIX;
+    lsa.raw_type = 0x2003u;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.id = 102u;
+    lsa.body = short_body;
+    lsa.body_len = sizeof(short_body);
     TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, &lsa));
 }
 

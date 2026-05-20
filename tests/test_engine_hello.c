@@ -428,13 +428,45 @@ static void test_ospfv3_interface_rejects_invalid_tx_source(void)
     if_cfg.tx_src.bytes.ipv6[15] = 1;
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
                        libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+
     memset(if_cfg.tx_src.bytes.ipv6, 0, sizeof(if_cfg.tx_src.bytes.ipv6));
-        if_cfg.tx_src.bytes.ipv6[0] = 0xfe;
-        if_cfg.tx_src.bytes.ipv6[1] = 0x40;
-        if_cfg.tx_src.bytes.ipv6[15] = 1;
-        TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
-                           libospf_engine_add_interface(&engine, &if_cfg, &if_id));
-    
+    if_cfg.tx_src.bytes.ipv6[0] = 0xfe;
+    if_cfg.tx_src.bytes.ipv6[1] = 0x40;
+    if_cfg.tx_src.bytes.ipv6[15] = 1;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_ospfv3_interface_accepts_upper_link_local_tx_source(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_3;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_3;
+    if_cfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.tx_src.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    if_cfg.tx_src.bytes.ipv6[0] = 0xfe;
+    if_cfg.tx_src.bytes.ipv6[1] = 0xbf;
+    if_cfg.tx_src.bytes.ipv6[15] = 1;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+    TEST_ASSERT(if_id != 0);
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_POINT_TO_POINT);
+
     libospf_engine_destroy(&engine);
 }
 
@@ -3890,6 +3922,40 @@ static void test_stub_area_hello_rejects_external_options(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_normal_area_hello_rejects_missing_external_option(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    uint8_t hello[64];
+    size_t hello_len = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       add_test_interface(&engine, LIBOSPF_VERSION_2, &if_id));
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_WAITING);
+
+    build_hello_from_router_with_mask(
+        LIBOSPF_VERSION_2, fixture_ospfv2_hello_noauth,
+        sizeof(fixture_ospfv2_hello_noauth), 0x01010101u, cfg.router_id,
+        0xffffff00u, 1u, 0u, 0u, hello, sizeof(hello), &hello_len);
+    hello[30] &= (uint8_t)~0x02u;
+    test_put_u16(hello + 12, test_ospf_checksum(hello, hello_len));
+
+    init_test_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello, hello_len));
+    assert_next_event_is_reject(&engine, if_id);
+
+    libospf_engine_destroy(&engine);
+}
+
 static void test_point_to_point_hello_accepts_network_mask_mismatch(void)
 {
     libospf_engine_t engine;
@@ -3997,6 +4063,8 @@ int main(void)
          test_add_interface_rejects_invalid_ipv6_prefix_config},
         {"OSPFv3 interface rejects invalid tx source",
          test_ospfv3_interface_rejects_invalid_tx_source},
+        {"OSPFv3 interface accepts upper link-local tx source",
+         test_ospfv3_interface_accepts_upper_link_local_tx_source},
         {"NBMA interface starts Waiting", test_nbma_interface_starts_waiting},
         {"point-to-multipoint interface starts point-to-point",
          test_point_to_multipoint_interface_starts_point_to_point},
@@ -4108,6 +4176,8 @@ int main(void)
          test_broadcast_hello_rejects_network_mask_mismatch},
         {"stub area Hello rejects external options",
          test_stub_area_hello_rejects_external_options},
+        {"normal area Hello rejects missing external option",
+         test_normal_area_hello_rejects_missing_external_option},
         {"point-to-point Hello accepts network mask mismatch",
          test_point_to_point_hello_accepts_network_mask_mismatch},
         {"1-WayReceived regresses two-way neighbor to init",

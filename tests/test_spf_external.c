@@ -84,6 +84,18 @@ static void make_external_lsa(libospf_lsa_t *lsa, uint32_t prefix,
     put_u24(body + 5, metric);
 }
 
+static void make_nssa_lsa(libospf_lsa_t *lsa, uint32_t prefix,
+                          uint32_t adv_router, uint32_t mask,
+                          uint32_t metric, int type2, uint8_t *body,
+                          size_t body_len)
+{
+    make_external_lsa(lsa, prefix, adv_router, mask, metric, type2, body,
+                      body_len);
+    lsa->type = LIBOSPF_LSA_NSSA;
+    lsa->raw_type = LIBOSPF_LSA_NSSA;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+}
+
 static void make_asbr_summary_lsa(libospf_lsa_t *lsa, uint32_t asbr,
                                   uint32_t abr, uint32_t metric,
                                   uint8_t *body, size_t body_len)
@@ -812,6 +824,41 @@ static void test_spf_v2_internal_route_wins_over_external(void)
     libospf_spf_destroy(&spf);
 }
 
+static void test_spf_v2_nssa_external_prefers_type1_over_type2(void)
+{
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t asbr_lsa;
+    libospf_lsa_t type2_lsa;
+    libospf_lsa_t type1_lsa;
+    uint8_t root_body[16];
+    uint8_t asbr_body[16];
+    uint8_t type2_body[16];
+    uint8_t type1_body[16];
+    const libospf_lsa_t *items[4];
+    libospf_route_t route = {0};
+
+    build_reachable_asbr(&root_lsa, &asbr_lsa, root_body, asbr_body);
+    make_nssa_lsa(&type2_lsa, 0xcb008500u, 0x02020202u, 0xffffff00u, 1u, 1,
+                  type2_body, sizeof(type2_body));
+    make_nssa_lsa(&type1_lsa, 0xcb008500u, 0x02020202u, 0xffffff00u, 100u, 0,
+                  type1_body, sizeof(type1_body));
+    items[0] = &root_lsa;
+    items[1] = &asbr_lsa;
+    items[2] = &type2_lsa;
+    items[3] = &type1_lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, run_snapshot(items, 4u, &spf));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_prefix(&spf, 0xcb008500u, &route));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ROUTE_PATH_NSSA_EXTERNAL, route.path_type);
+    TEST_ASSERT_EQ_INT(107u, route.metric);
+    TEST_ASSERT_EQ_INT(0u, route.type2_metric);
+
+    libospf_route_destroy(&route);
+    libospf_spf_destroy(&spf);
+}
+
 static void test_spf_v2_rejects_malformed_asbr_summary_lsa_body(void)
 {
     libospf_spf_context_t spf = {0};
@@ -866,6 +913,8 @@ int main(void)
          test_spf_v2_external_equal_candidates_are_stable},
         {"spf v2 external type1 wins over type2",
          test_spf_v2_external_type1_wins_over_type2},
+        {"spf v2 NSSA external type1 wins over type2",
+         test_spf_v2_nssa_external_prefers_type1_over_type2},
         {"spf v2 external type2 ties on advertising router",
          test_spf_v2_external_type2_ties_on_advertising_router},
         {"spf v2 rejects malformed external lsa body",

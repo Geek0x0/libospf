@@ -944,6 +944,23 @@ static void test_engine_exports_lsdb_snapshot(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_engine_lsdb_snapshot_rejects_null_inputs(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_2,
+                                   .router_id = 0x02020202u};
+    libospf_lsdb_snapshot_t snapshot = {0};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_lsdb_snapshot(NULL, &snapshot));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_lsdb_snapshot(&engine, NULL));
+
+    libospf_engine_destroy(&engine);
+}
+
 static void test_engine_keeps_same_router_lsa_key_in_different_areas(void)
 {
     libospf_engine_t engine;
@@ -1516,7 +1533,7 @@ static void test_ospfv2_p2p_db_desc_local_slave_rejects_init_bit_in_exchange(
                        libospf_engine_feed_datagram(&engine, if_id, &meta,
                                                    db_desc, db_desc_len));
     state = drain_neighbor_state(&engine, if_id, 0x03030303u, state);
-    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_EXCHANGE, state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_EXSTART, state);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_engine_pop_outgoing(&engine, &out));
 
@@ -2352,7 +2369,7 @@ static void test_broadcast_dr_floods_lsu_to_other_neighbor_on_same_interface(
     libospf_engine_destroy(&engine);
 }
 
-static void test_broadcast_drother_floods_lsu_to_all_drouters(void)
+static void test_broadcast_drother_does_not_reflood_lsu_from_dr(void)
 {
     libospf_engine_t engine;
     libospf_engine_config_t cfg;
@@ -2364,7 +2381,7 @@ static void test_broadcast_drother_floods_lsu_to_all_drouters(void)
     uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u + 24u];
     size_t update_len = 0;
     libospf_outgoing_t out;
-    size_t alldrouters_flood_count = 0;
+    size_t same_interface_flood_count = 0;
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
@@ -2393,12 +2410,13 @@ static void test_broadcast_drother_floods_lsu_to_all_drouters(void)
 
     while (libospf_engine_pop_outgoing(&engine, &out) == LIBOSPF_OK) {
         if (out.if_id == if_id && out.dst.family == LIBOSPF_ADDR_FAMILY_IPV4 &&
-            out.dst.bytes.ipv4[0] == 224 && out.dst.bytes.ipv4[3] == 6)
-            alldrouters_flood_count++;
+            out.dst.bytes.ipv4[0] == 224 &&
+            (out.dst.bytes.ipv4[3] == 5 || out.dst.bytes.ipv4[3] == 6))
+            same_interface_flood_count++;
         libospf_outgoing_destroy(&out);
     }
 
-    TEST_ASSERT(alldrouters_flood_count >= 1u);
+    TEST_ASSERT_EQ_SIZE(0u, same_interface_flood_count);
     lsa.body = NULL;
     lsa.body_len = 0;
     libospf_lsa_destroy(&lsa);
@@ -6127,6 +6145,8 @@ int main(void)
 {
     const test_case_t tests[] = {
         {"Engine exports LSDB snapshot", test_engine_exports_lsdb_snapshot},
+        {"Engine LSDB snapshot rejects null inputs",
+         test_engine_lsdb_snapshot_rejects_null_inputs},
         {"Engine keeps same Router-LSA key in different areas",
          test_engine_keeps_same_router_lsa_key_in_different_areas},
         {"OSPFv3 interface rejects unusable tx_src",
@@ -6175,8 +6195,8 @@ int main(void)
          test_ospfv3_ls_update_floods_new_lsa_to_other_area_interface},
         {"broadcast DR floods LSU to other neighbor on same interface",
          test_broadcast_dr_floods_lsu_to_other_neighbor_on_same_interface},
-        {"broadcast DROther floods LSU to AllDRouters",
-         test_broadcast_drother_floods_lsu_to_all_drouters},
+        {"broadcast DROther does not reflood LSU from DR",
+         test_broadcast_drother_does_not_reflood_lsu_from_dr},
         {"OSPFv3 LSUpdate rejects malformed Link-LSA",
          test_ospfv3_ls_update_rejects_malformed_link_lsa},
         {"OSPFv3 AS-external LSUpdate uses AS scope",

@@ -260,6 +260,11 @@ static libospf_lsa_type_t v3_lsa_type_from_function(uint16_t function)
     }
 }
 
+static int v3_lsa_scope_reserved(uint16_t raw_type)
+{
+    return ((raw_type & OSPF_V3_LSA_SCOPE_MASK) >> OSPF_V3_LSA_SCOPE_SHIFT) == 3u;
+}
+
 static libospf_lsa_scope_t v3_scope_from_raw_type(uint16_t raw_type)
 {
     switch ((raw_type & OSPF_V3_LSA_SCOPE_MASK) >> OSPF_V3_LSA_SCOPE_SHIFT) {
@@ -268,7 +273,6 @@ static libospf_lsa_scope_t v3_scope_from_raw_type(uint16_t raw_type)
     case 1:
         return LIBOSPF_LSA_SCOPE_AREA;
     case 2:
-    case 3:
     default:
         return LIBOSPF_LSA_SCOPE_AS;
     }
@@ -403,12 +407,19 @@ static libospf_err_t parse_v3_ls_update(libospf_packet_t *pkt,
 
     offset = OSPF_LS_UPDATE_COUNT_LEN;
     for (i = 0; i < count; i++) {
+        const uint8_t *lsa_buf = body + offset;
         size_t consumed = 0;
         libospf_err_t err;
 
+        if (v3_lsa_scope_reserved(ospf_get_u16(lsa_buf + 2))) {
+            destroy_lsa_array(lsas, count);
+            pkt->body.ls_update.lsa_count = 0;
+            pkt->body.ls_update.lsas = NULL;
+            return LIBOSPF_ERR_BAD_TYPE;
+        }
         libospf_lsa_init(&lsas[i]);
         err = libospf_lsa_parse(&lsas[i], LIBOSPF_VERSION_3,
-                                LIBOSPF_LSA_SCOPE_AREA, body + offset,
+                                LIBOSPF_LSA_SCOPE_AREA, lsa_buf,
                                 body_len - offset, &consumed);
         if (err != LIBOSPF_OK) {
             destroy_lsa_array(lsas, count);
@@ -459,9 +470,17 @@ static libospf_err_t parse_v3_ls_ack(libospf_packet_t *pkt,
         return LIBOSPF_ERR_NOMEM;
     }
 
-    for (i = 0; i < count; i++)
-        parse_v3_lsa_header(&pkt->body.ls_ack.headers[i],
-                            body + (i * OSPF_V3_LSA_HEADER_LEN));
+    for (i = 0; i < count; i++) {
+        const uint8_t *lsa_header = body + (i * OSPF_V3_LSA_HEADER_LEN);
+
+        if (v3_lsa_scope_reserved(ospf_get_u16(lsa_header + 2))) {
+            libospf_free(pkt->body.ls_ack.headers);
+            pkt->body.ls_ack.headers = NULL;
+            pkt->body.ls_ack.lsa_count = 0;
+            return LIBOSPF_ERR_BAD_TYPE;
+        }
+        parse_v3_lsa_header(&pkt->body.ls_ack.headers[i], lsa_header);
+    }
 
     pkt->body.ls_ack.lsa_count = count;
     return LIBOSPF_OK;

@@ -23,8 +23,8 @@
 #define OSPF_V3_INTER_AREA_ROUTER_LSA_BODY_LEN 12u
 #define OSPF_V3_EXTERNAL_LSA_MIN_BODY_LEN 8u
 #define OSPF_V3_PREFIX_ENTRY_BASE_LEN 4u
-#define OSPF_V3_EXTERNAL_FORWARDING_ADDR_FLAG 0x20u
-#define OSPF_V3_EXTERNAL_TAG_FLAG 0x10u
+#define OSPF_V3_EXTERNAL_FORWARDING_ADDR_FLAG 0x40u
+#define OSPF_V3_EXTERNAL_TAG_FLAG 0x20u
 
 libospf_err_t ospf_lsa_checksum_v3(const libospf_lsa_t *lsa,
                                    uint16_t *checksum);

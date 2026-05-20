@@ -10,6 +10,8 @@
 #define TEST_V3_NETWORK_LSA_BASE_LEN 4u
 #define TEST_V3_LINK_LSA_BASE_LEN 24u
 #define TEST_V3_INTRA_AREA_PREFIX_LSA_BASE_LEN 12u
+#define TEST_V3_PREFIX_ENTRY_BASE_LEN 4u
+#define TEST_V3_INTER_AREA_PREFIX_LSA_MIN_BODY_LEN 8u
 #define TEST_V3_EXTERNAL_LSA_MIN_BODY_LEN 8u
 
 static const uint8_t router_lsa_v3[24] = {
@@ -484,7 +486,7 @@ static void test_validate_v3_external_lsa_rejects_truncated_forwarding_addr(void
     libospf_lsa_t lsa;
     uint8_t body[TEST_V3_EXTERNAL_LSA_MIN_BODY_LEN] = {0};
 
-    body[0] = 0x20u;
+    body[0] = 0x40u;
     init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_AS_EXTERNAL,
                           LIBOSPF_LSA_SCOPE_AS, 0x4005u, body,
                           sizeof(body));
@@ -544,6 +546,144 @@ static void test_validate_v3_nssa_lsa_rejects_truncated_referenced_lsa_id(void)
     lsa.body = NULL;
 }
 
+static void test_validate_v3_inter_area_prefix_lsa_rejects_trailing_octet(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_INTER_AREA_PREFIX_LSA_MIN_BODY_LEN + 1u] = {0};
+
+    body[4] = 0u;
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_INTER_AREA_PREFIX,
+                          LIBOSPF_LSA_SCOPE_AREA, 0x2003u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
+static void test_validate_v3_inter_area_router_lsa_accepts_exact_length(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[12u] = {0};
+
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_INTER_AREA_ROUTER,
+                          LIBOSPF_LSA_SCOPE_AREA, 0x2004u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
+static void test_validate_v3_external_lsa_accepts_forwarding_addr_and_tag(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_EXTERNAL_LSA_MIN_BODY_LEN + 20u] = {0};
+
+    body[0] = 0x60u;
+    body[4] = 0u;
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_AS_EXTERNAL,
+                          LIBOSPF_LSA_SCOPE_AS, 0x4005u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
+static void test_validate_v3_external_lsa_rejects_truncated_route_tag(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_EXTERNAL_LSA_MIN_BODY_LEN + 3u] = {0};
+
+    body[0] = 0x20u;
+    body[4] = 0u;
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_AS_EXTERNAL,
+                          LIBOSPF_LSA_SCOPE_AS, 0x4005u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
+static void test_validate_v3_external_lsa_rejects_prefix_length_over_128(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_EXTERNAL_LSA_MIN_BODY_LEN] = {0};
+
+    body[4] = 129u;
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_AS_EXTERNAL,
+                          LIBOSPF_LSA_SCOPE_AS, 0x4005u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
+static void test_validate_v3_intra_area_prefix_lsa_accepts_network_ref(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_INTRA_AREA_PREFIX_LSA_BASE_LEN] = {0};
+
+    body[2] = 0x20u;
+    body[3] = 0x02u;
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_INTRA_AREA_PREFIX,
+                          LIBOSPF_LSA_SCOPE_AREA, 0x2009u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
+static void test_validate_v3_intra_area_prefix_lsa_rejects_trailing_octet(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_INTRA_AREA_PREFIX_LSA_BASE_LEN +
+                 TEST_V3_PREFIX_ENTRY_BASE_LEN + 1u] = {0};
+
+    body[1] = 1u;
+    body[2] = 0x20u;
+    body[3] = 0x01u;
+    body[TEST_V3_INTRA_AREA_PREFIX_LSA_BASE_LEN] = 0u;
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_INTRA_AREA_PREFIX,
+                          LIBOSPF_LSA_SCOPE_AREA, 0x2009u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
 static void test_validate_v3_rejects_reserved_scope_bits(void)
 {
     uint8_t reserved_scope_lsa[sizeof(router_lsa_v3)];
@@ -880,6 +1020,20 @@ int main(void)
          test_validate_v3_external_lsa_accepts_referenced_lsa_id},
         {"validate v3 NSSA-LSA rejects truncated referenced LSA ID",
          test_validate_v3_nssa_lsa_rejects_truncated_referenced_lsa_id},
+        {"validate v3 Inter-Area-Prefix-LSA rejects trailing octet",
+         test_validate_v3_inter_area_prefix_lsa_rejects_trailing_octet},
+        {"validate v3 Inter-Area-Router-LSA accepts exact length",
+         test_validate_v3_inter_area_router_lsa_accepts_exact_length},
+        {"validate v3 External-LSA accepts forwarding addr and tag",
+         test_validate_v3_external_lsa_accepts_forwarding_addr_and_tag},
+        {"validate v3 External-LSA rejects truncated route tag",
+         test_validate_v3_external_lsa_rejects_truncated_route_tag},
+        {"validate v3 External-LSA rejects prefix length over 128",
+         test_validate_v3_external_lsa_rejects_prefix_length_over_128},
+        {"validate v3 Intra-Area-Prefix-LSA accepts network ref",
+         test_validate_v3_intra_area_prefix_lsa_accepts_network_ref},
+        {"validate v3 Intra-Area-Prefix-LSA rejects trailing octet",
+         test_validate_v3_intra_area_prefix_lsa_rejects_trailing_octet},
         {"validate v3 rejects reserved scope bits",
          test_validate_v3_rejects_reserved_scope_bits},
         {"v3 lsa write encodes scope for known types",

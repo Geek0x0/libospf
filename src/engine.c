@@ -2547,6 +2547,15 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
         return rc;
     }
 
+    if (pkt.type == LIBOSPF_PACKET_UNKNOWN) {
+        ospf_lock_lock(&impl->lock);
+        (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED, if_id,
+                                   buf, len, &pkt);
+        ospf_lock_unlock(&impl->lock);
+        libospf_packet_destroy(&pkt);
+        return LIBOSPF_ERR_BAD_TYPE;
+    }
+
     ospf_lock_lock(&impl->lock);
     if (pkt.type == LIBOSPF_PACKET_HELLO) {
         ospf_interface_t *current_iface = find_interface(impl, if_id);

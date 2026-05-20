@@ -1229,6 +1229,37 @@ static void build_hello_with_neighbor(libospf_version_t version,
     libospf_packet_destroy(&pkt);
 }
 
+static uint16_t test_ospf_checksum(uint8_t *buf, size_t len)
+{
+    uint32_t sum = 0;
+
+    buf[12] = 0;
+    buf[13] = 0;
+    for (size_t i = 0; i < len; i += 2u) {
+        uint16_t word = (uint16_t)buf[i] << 8;
+        if (i + 1u < len)
+            word |= buf[i + 1u];
+        sum += word;
+        while ((sum >> 16) != 0)
+            sum = (sum & 0xffffu) + (sum >> 16);
+    }
+    return (uint16_t)(~sum & 0xffffu);
+}
+
+static void put_u16(uint8_t *buf, uint16_t value)
+{
+    buf[0] = (uint8_t)(value >> 8);
+    buf[1] = (uint8_t)value;
+}
+
+static void put_u32(uint8_t *buf, uint32_t value)
+{
+    buf[0] = (uint8_t)(value >> 24);
+    buf[1] = (uint8_t)(value >> 16);
+    buf[2] = (uint8_t)(value >> 8);
+    buf[3] = (uint8_t)value;
+}
+
 static void build_hello_from_router_with_mask(
     libospf_version_t version, const uint8_t *fixture, size_t fixture_len,
     uint32_t router_id, uint32_t neighbor_id, uint32_t network_mask,
@@ -1291,6 +1322,64 @@ static void build_hello_from_router_without_neighbors(
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_packet_write(&pkt, buf, buf_len, written));
     libospf_packet_destroy(&pkt);
+}
+
+static void test_engine_rejects_unknown_ospfv2_packet_type(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_rx_meta_t meta;
+    libospf_if_id_t if_id = 0;
+    libospf_event_t event;
+    uint8_t packet[LIBOSPF_OSPFV2_HEADER_LEN];
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x01010101u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    if_cfg.area_id = 0;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+    libospf_event_init(&event);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &event));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_INTERFACE_STATE, event.type);
+    libospf_event_destroy(&event);
+
+    memset(&meta, 0, sizeof(meta));
+    meta.src.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    meta.src.bytes.ipv4[0] = 192;
+    meta.src.bytes.ipv4[1] = 0;
+    meta.src.bytes.ipv4[2] = 2;
+    meta.src.bytes.ipv4[3] = 2;
+    meta.dst.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    meta.dst.bytes.ipv4[0] = 224;
+    meta.dst.bytes.ipv4[3] = 5;
+    meta.ttl = 1;
+
+    memset(packet, 0, sizeof(packet));
+    packet[0] = LIBOSPF_VERSION_2;
+    packet[1] = 99u;
+    put_u16(packet + 2, sizeof(packet));
+    put_u32(packet + 4, 0x02020202u);
+    put_u32(packet + 8, 0);
+    put_u16(packet + 12, test_ospf_checksum(packet, sizeof(packet)));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_TYPE,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   packet, sizeof(packet)));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &event));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_PACKET_REJECTED, event.type);
+    libospf_event_destroy(&event);
+
+    libospf_engine_destroy(&engine);
 }
 
 static void build_v3_hello_from_router(uint32_t router_id,
@@ -3661,6 +3750,8 @@ int main(void)
          test_feed_datagram_rejects_trailing_bytes},
         {"feed datagram rejects wrong version",
          test_feed_datagram_rejects_wrong_version},
+        {"engine rejects unknown OSPFv2 packet type",
+         test_engine_rejects_unknown_ospfv2_packet_type},
         {"feed datagram rejects oversized packet",
          test_feed_datagram_rejects_oversized_packet},
         {"outgoing destroy frees and resets", test_outgoing_destroy_frees_and_resets},

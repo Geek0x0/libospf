@@ -428,7 +428,13 @@ static void test_ospfv3_interface_rejects_invalid_tx_source(void)
     if_cfg.tx_src.bytes.ipv6[15] = 1;
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
                        libospf_engine_add_interface(&engine, &if_cfg, &if_id));
-
+    memset(if_cfg.tx_src.bytes.ipv6, 0, sizeof(if_cfg.tx_src.bytes.ipv6));
+        if_cfg.tx_src.bytes.ipv6[0] = 0xfe;
+        if_cfg.tx_src.bytes.ipv6[1] = 0x40;
+        if_cfg.tx_src.bytes.ipv6[15] = 1;
+        TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                           libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+    
     libospf_engine_destroy(&engine);
 }
 
@@ -660,6 +666,15 @@ static void test_feed_datagram_rejects_invalid_lengths(void)
                        libospf_engine_feed_datagram(&engine, if_id, &meta,
                                                    too_long,
                                                    sizeof(too_long)));
+    
+    memset(too_long, 0, sizeof(too_long));
+    too_long[0] = LIBOSPF_VERSION_2;
+    too_long[2] = 0;
+    too_long[3] = LIBOSPF_OSPFV2_HEADER_LEN - 1u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                        libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                    too_long,
+                                                    sizeof(too_long)));
 
     libospf_engine_destroy(&engine);
 }

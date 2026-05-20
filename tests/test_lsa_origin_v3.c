@@ -189,6 +189,57 @@ static void test_v3_link_lsa_encodes_default_prefix_without_prefix_bytes(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_v3_network_lsa_attached_router_boundaries(void)
+{
+    ospf_interface_t iface;
+    libospf_lsa_t lsa;
+    static uint32_t too_many_routers[16379];
+    const uint32_t routers[] = {0x02020202u, 0x03030303u};
+
+    memset(&iface, 0, sizeof(iface));
+    iface.config.interface_id = 77u;
+    libospf_lsa_init(&lsa);
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        ospf_origin_build_v3_network_lsa(0x01010101u, &iface, NULL, 0u,
+                                         &lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_VERSION_3, lsa.version);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_NETWORK, lsa.type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_SCOPE_AREA, lsa.scope);
+    TEST_ASSERT_EQ_INT(77u, lsa.id);
+    TEST_ASSERT_EQ_INT(0x01010101u, lsa.adv_router);
+    TEST_ASSERT_EQ_SIZE(4u, lsa.body_len);
+    TEST_ASSERT_EQ_INT(0u, get_be32(lsa.body));
+    libospf_lsa_destroy(&lsa);
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        ospf_origin_build_v3_network_lsa(0x01010101u, &iface, routers, 2u,
+                                         &lsa));
+    TEST_ASSERT_EQ_SIZE(12u, lsa.body_len);
+    TEST_ASSERT_EQ_INT(0u, get_be32(lsa.body));
+    TEST_ASSERT_EQ_INT(0x02020202u, get_be32(lsa.body + 4));
+    TEST_ASSERT_EQ_INT(0x03030303u, get_be32(lsa.body + 8));
+    libospf_lsa_destroy(&lsa);
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_INVALID,
+        ospf_origin_build_v3_network_lsa(0x01010101u, &iface, NULL, 1u,
+                                         &lsa));
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_INVALID,
+        ospf_origin_build_v3_network_lsa(0x01010101u, NULL, routers, 2u,
+                                         &lsa));
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_INVALID,
+        ospf_origin_build_v3_network_lsa(
+            0x01010101u, &iface, too_many_routers,
+            sizeof(too_many_routers) / sizeof(too_many_routers[0]), &lsa));
+
+    libospf_lsa_destroy(&lsa);
+}
+
 static void test_v3_link_lsa_rejects_null_output_lsa(void)
 {
     static const uint8_t link_local[16] = {
@@ -1078,6 +1129,8 @@ int main(void)
          test_v3_link_lsa_masks_partial_prefix_and_zeroes_padding},
         {"v3 link lsa encodes default prefix without prefix bytes",
          test_v3_link_lsa_encodes_default_prefix_without_prefix_bytes},
+        {"v3 network lsa attached router boundaries",
+         test_v3_network_lsa_attached_router_boundaries},
         {"v3 link lsa rejects null output lsa",
          test_v3_link_lsa_rejects_null_output_lsa},
         {"v3 link lsa rejects null link-local address",

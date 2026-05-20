@@ -3,6 +3,7 @@
 #include <libospf/alloc.h>
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define OSPF_V2_ROUTER_LSA_BASE_LEN 4u
@@ -163,17 +164,121 @@ static size_t spf_find_router_index(const libospf_lsa_t **routers,
     return router_count;
 }
 
-static size_t spf_find_network_index(const libospf_lsa_t **networks,
-                                     size_t network_count,
-                                     uint32_t link_state_id)
+typedef struct spf_router_index_entry {
+    uint32_t router_id;
+    size_t index;
+} spf_router_index_entry_t;
+
+typedef struct spf_network_index_entry {
+    uint32_t link_state_id;
+    size_t index;
+} spf_network_index_entry_t;
+
+static int spf_router_index_compare(const void *a, const void *b)
 {
-    size_t i;
+    const spf_router_index_entry_t *left = a;
+    const spf_router_index_entry_t *right = b;
 
-    for (i = 0; i < network_count; i++) {
-        if (networks[i]->id == link_state_id)
-            return i;
+    if (left->router_id < right->router_id)
+        return -1;
+    if (left->router_id > right->router_id)
+        return 1;
+    return 0;
+}
+
+static int spf_network_index_compare(const void *a, const void *b)
+{
+    const spf_network_index_entry_t *left = a;
+    const spf_network_index_entry_t *right = b;
+
+    if (left->link_state_id < right->link_state_id)
+        return -1;
+    if (left->link_state_id > right->link_state_id)
+        return 1;
+    return 0;
+}
+
+static libospf_err_t spf_build_router_index(
+    const libospf_lsa_t **routers, size_t router_count,
+    spf_router_index_entry_t **index_out)
+{
+    spf_router_index_entry_t *index;
+
+    *index_out = NULL;
+    if (router_count == 0u)
+        return LIBOSPF_OK;
+
+    index = libospf_calloc(router_count, sizeof(*index));
+    if (index == NULL)
+        return LIBOSPF_ERR_NOMEM;
+    for (size_t i = 0; i < router_count; i++) {
+        index[i].router_id = routers[i]->id;
+        index[i].index = i;
     }
+    qsort(index, router_count, sizeof(*index), spf_router_index_compare);
+    *index_out = index;
+    return LIBOSPF_OK;
+}
 
+static libospf_err_t spf_build_network_index(
+    const libospf_lsa_t **networks, size_t network_count,
+    spf_network_index_entry_t **index_out)
+{
+    spf_network_index_entry_t *index;
+
+    *index_out = NULL;
+    if (network_count == 0u)
+        return LIBOSPF_OK;
+
+    index = libospf_calloc(network_count, sizeof(*index));
+    if (index == NULL)
+        return LIBOSPF_ERR_NOMEM;
+    for (size_t i = 0; i < network_count; i++) {
+        index[i].link_state_id = networks[i]->id;
+        index[i].index = i;
+    }
+    qsort(index, network_count, sizeof(*index), spf_network_index_compare);
+    *index_out = index;
+    return LIBOSPF_OK;
+}
+
+static size_t spf_router_index_lookup(const spf_router_index_entry_t *index,
+                                      size_t router_count,
+                                      uint32_t router_id)
+{
+    size_t lo = 0;
+    size_t hi = router_count;
+
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+
+        if (index[mid].router_id < router_id)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    if (lo < router_count && index[lo].router_id == router_id)
+        return index[lo].index;
+    return router_count;
+}
+
+static size_t spf_network_index_lookup(const spf_network_index_entry_t *index,
+                                       size_t network_count,
+                                       uint32_t link_state_id)
+{
+    size_t lo = 0;
+    size_t hi = network_count;
+
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+
+        if (index[mid].link_state_id < link_state_id)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    if (lo < network_count && index[lo].link_state_id == link_state_id)
+        return index[lo].index;
     return network_count;
 }
 
@@ -246,6 +351,8 @@ spf_router_lsa_find_transit_link_data(const libospf_lsa_t *lsa,
 static libospf_err_t
 spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                       const libospf_lsa_t **networks, size_t network_count,
+                      const spf_router_index_entry_t *router_index,
+                      const spf_network_index_entry_t *network_index,
                       uint32_t root_router_id, uint32_t *router_distances,
                       uint32_t *network_distances, size_t *router_parent,
                       size_t *network_parent, uint32_t *router_first_hop,
@@ -256,7 +363,7 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
     size_t root;
     size_t i;
 
-    root = spf_find_router_index(routers, router_count, root_router_id);
+    root = spf_router_index_lookup(router_index, router_count, root_router_id);
     for (i = 0; i < router_count; i++)
         router_distances[i] = UINT32_MAX;
     for (i = 0; i < network_count; i++)
@@ -327,8 +434,8 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
 
                 metric = spf_get_u16(link + 10);
                 if (link[8] == OSPF_V2_ROUTER_LINK_TYPE_P2P) {
-                    size_t w = spf_find_router_index(
-                        routers, router_count, spf_get_u32(link));
+                    size_t w = spf_router_index_lookup(
+                        router_index, router_count, spf_get_u32(link));
                     int reverse = 0;
                     uint32_t reverse_link_data = 0u;
 
@@ -353,8 +460,8 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                                       : router_first_hop[v];
                     }
                 } else if (link[8] == OSPF_V2_ROUTER_LINK_TYPE_TRANSIT) {
-                    size_t w = spf_find_network_index(
-                        networks, network_count, spf_get_u32(link));
+                    size_t w = spf_network_index_lookup(
+                        network_index, network_count, spf_get_u32(link));
                     int attached = 0;
 
                     if (w == network_count || done[router_count + w])
@@ -399,8 +506,8 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
             for (offset = OSPF_V2_NETWORK_LSA_BASE_LEN;
                  offset < lsa->body_len; offset += 4u) {
                 uint32_t router_id = spf_get_u32(lsa->body + offset);
-                size_t w =
-                    spf_find_router_index(routers, router_count, router_id);
+                size_t w = spf_router_index_lookup(router_index, router_count,
+                                                   router_id);
                 int reverse = 0;
                 uint32_t reverse_link_data = 0u;
                 libospf_err_t err;
@@ -971,6 +1078,8 @@ libospf_err_t ospf_spf_run_v2(ospf_spf_impl_t *impl)
     const libospf_lsa_t **summaries = NULL;
     const libospf_lsa_t **asbr_summaries = NULL;
     const libospf_lsa_t **externals = NULL;
+    spf_router_index_entry_t *router_index = NULL;
+    spf_network_index_entry_t *network_index = NULL;
     uint32_t *router_distances = NULL;
     uint32_t *network_distances = NULL;
     size_t *router_parent = NULL;
@@ -1067,7 +1176,29 @@ libospf_err_t ospf_spf_run_v2(ospf_spf_impl_t *impl)
             externals[external_count++] = lsa;
     }
 
+    err = spf_build_router_index(routers, router_count, &router_index);
+    if (err == LIBOSPF_OK)
+        err = spf_build_network_index(networks, network_count,
+                                      &network_index);
+    if (err != LIBOSPF_OK) {
+        libospf_free(routers);
+        libospf_free(networks);
+        libospf_free(summaries);
+        libospf_free(asbr_summaries);
+        libospf_free(externals);
+        libospf_free(router_distances);
+        libospf_free(network_distances);
+        libospf_free(router_parent);
+        libospf_free(network_parent);
+        libospf_free(router_first_hop);
+        libospf_free(network_first_hop);
+        libospf_free(router_index);
+        libospf_free(network_index);
+        return err;
+    }
+
     err = spf_compute_distances(routers, router_count, networks, network_count,
+                                router_index, network_index,
                                 ospf_spf_config(impl)->router_id, router_distances,
                                 network_distances, router_parent,
                                 network_parent, router_first_hop,

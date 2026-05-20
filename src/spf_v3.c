@@ -3,6 +3,7 @@
 #include <libospf/alloc.h>
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define OSPF_V3_ROUTER_LSA_BASE_LEN 4u
@@ -198,6 +199,72 @@ static size_t spf_v3_find_link_lsa_index(const libospf_lsa_t **links,
     }
 
     return link_count;
+}
+
+typedef struct spf_v3_index_entry {
+    uint32_t first;
+    uint32_t second;
+    size_t index;
+} spf_v3_index_entry_t;
+
+static int spf_v3_index_compare(const void *a, const void *b)
+{
+    const spf_v3_index_entry_t *left = a;
+    const spf_v3_index_entry_t *right = b;
+
+    if (left->first < right->first)
+        return -1;
+    if (left->first > right->first)
+        return 1;
+    if (left->second < right->second)
+        return -1;
+    if (left->second > right->second)
+        return 1;
+    return 0;
+}
+
+static libospf_err_t spf_v3_build_index(
+    const libospf_lsa_t **items, size_t count, int router_by_adv,
+    spf_v3_index_entry_t **index_out)
+{
+    spf_v3_index_entry_t *index;
+
+    *index_out = NULL;
+    if (count == 0u)
+        return LIBOSPF_OK;
+
+    index = libospf_calloc(count, sizeof(*index));
+    if (index == NULL)
+        return LIBOSPF_ERR_NOMEM;
+    for (size_t i = 0; i < count; i++) {
+        index[i].first = router_by_adv ? items[i]->adv_router : items[i]->id;
+        index[i].second = router_by_adv ? 0u : items[i]->adv_router;
+        index[i].index = i;
+    }
+    qsort(index, count, sizeof(*index), spf_v3_index_compare);
+    *index_out = index;
+    return LIBOSPF_OK;
+}
+
+static size_t spf_v3_index_lookup(const spf_v3_index_entry_t *index,
+                                  size_t count, uint32_t first,
+                                  uint32_t second)
+{
+    size_t lo = 0;
+    size_t hi = count;
+
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+
+        if (index[mid].first < first ||
+            (index[mid].first == first && index[mid].second < second))
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    if (lo < count && index[lo].first == first && index[lo].second == second)
+        return index[lo].index;
+    return count;
 }
 
 static libospf_err_t spf_v3_prefix_bytes(uint8_t prefix_len,
@@ -426,6 +493,8 @@ static libospf_err_t spf_v3_network_lsa_validate(const libospf_lsa_t *lsa)
 static libospf_err_t spf_v3_compute_distances(
     const libospf_lsa_t **routers, size_t router_count,
     const libospf_lsa_t **networks, size_t network_count,
+    const spf_v3_index_entry_t *router_index,
+    const spf_v3_index_entry_t *network_index,
     uint32_t root_router_id, uint32_t *router_distances,
     uint32_t *network_distances, size_t *router_parent,
     size_t *network_parent, uint32_t *router_first_hop_router,
@@ -438,7 +507,7 @@ static libospf_err_t spf_v3_compute_distances(
     size_t root;
     size_t i;
 
-    root = spf_v3_find_router_index(routers, router_count, root_router_id);
+    root = spf_v3_index_lookup(router_index, router_count, root_router_id, 0u);
     for (i = 0; i < router_count; i++) {
         router_distances[i] = UINT32_MAX;
         router_parent[i] = total;
@@ -510,8 +579,8 @@ static libospf_err_t spf_v3_compute_distances(
                     uint32_t peer_router_id = spf_get_u32(link + 12);
                     uint32_t peer_interface_id = spf_get_u32(link + 8);
                     uint32_t local_interface_id = spf_get_u32(link + 4);
-                    size_t w = spf_v3_find_router_index(
-                        routers, router_count, peer_router_id);
+                    size_t w = spf_v3_index_lookup(
+                        router_index, router_count, peer_router_id, 0u);
                     int reverse = 0;
                     uint32_t reverse_interface_id = 0u;
 
@@ -545,8 +614,8 @@ static libospf_err_t spf_v3_compute_distances(
                 } else if (link[0] == OSPF_V3_ROUTER_LINK_TYPE_TRANSIT) {
                     uint32_t network_id = spf_get_u32(link + 8);
                     uint32_t network_adv_router = spf_get_u32(link + 12);
-                    size_t w = spf_v3_find_network_index(
-                        networks, network_count, network_id,
+                    size_t w = spf_v3_index_lookup(
+                        network_index, network_count, network_id,
                         network_adv_router);
                     int attached = 0;
 
@@ -598,8 +667,8 @@ static libospf_err_t spf_v3_compute_distances(
             for (offset = OSPF_V3_NETWORK_LSA_BASE_LEN;
                  offset < lsa->body_len; offset += 4u) {
                 uint32_t router_id = spf_get_u32(lsa->body + offset);
-                size_t w =
-                    spf_v3_find_router_index(routers, router_count, router_id);
+                size_t w = spf_v3_index_lookup(router_index, router_count,
+                                               router_id, 0u);
                 int reverse = 0;
                 uint32_t interface_id = 0u;
                 libospf_err_t err;
@@ -1265,6 +1334,8 @@ libospf_err_t ospf_spf_run_v3(ospf_spf_impl_t *impl)
     uint32_t *router_first_hop_interface = NULL;
     uint32_t *network_first_hop_router = NULL;
     uint32_t *network_first_hop_interface = NULL;
+    spf_v3_index_entry_t *router_index = NULL;
+    spf_v3_index_entry_t *network_index = NULL;
     size_t router_count = 0;
     size_t network_count = 0;
     size_t link_count = 0;
@@ -1383,8 +1454,15 @@ libospf_err_t ospf_spf_run_v3(ospf_spf_impl_t *impl)
     if (router_count == 0u)
         goto cleanup;
 
+    err = spf_v3_build_index(routers, router_count, 1, &router_index);
+    if (err == LIBOSPF_OK)
+        err = spf_v3_build_index(networks, network_count, 0, &network_index);
+    if (err != LIBOSPF_OK)
+        goto cleanup;
+
     err = spf_v3_compute_distances(
-        routers, router_count, networks, network_count, ospf_spf_config(impl)->router_id,
+        routers, router_count, networks, network_count, router_index,
+        network_index, ospf_spf_config(impl)->router_id,
         router_distances, network_distances, router_parent, network_parent,
         router_first_hop_router, router_first_hop_interface,
         network_first_hop_router, network_first_hop_interface);
@@ -1454,5 +1532,7 @@ cleanup:
     libospf_free(router_first_hop_interface);
     libospf_free(network_first_hop_router);
     libospf_free(network_first_hop_interface);
+    libospf_free(router_index);
+    libospf_free(network_index);
     return err;
 }

@@ -438,6 +438,85 @@ static libospf_err_t pop_route_for_prefix(libospf_spf_context_t *spf,
     return err;
 }
 
+static void destroy_generated_snapshot(libospf_lsdb_snapshot_t *snapshot)
+{
+    if (snapshot == NULL || snapshot->items == NULL)
+        return;
+
+    for (size_t i = 0; i < snapshot->count; i++) {
+        libospf_lsa_t *lsa = (libospf_lsa_t *)snapshot->items[i];
+
+        if (lsa != NULL) {
+            libospf_lsa_destroy(lsa);
+            libospf_free(lsa);
+        }
+    }
+    libospf_free((void *)snapshot->items);
+    snapshot->items = NULL;
+    snapshot->count = 0;
+}
+
+static void build_v2_chain_snapshot(size_t count,
+                                    libospf_lsdb_snapshot_t *snapshot)
+{
+    const libospf_lsa_t **items;
+
+    memset(snapshot, 0, sizeof(*snapshot));
+    items = libospf_calloc(count, sizeof(*items));
+    TEST_ASSERT(items != NULL);
+
+    for (size_t i = 0; i < count; i++) {
+        libospf_lsa_t *lsa = libospf_calloc(1, sizeof(*lsa));
+        uint8_t *body = libospf_calloc(1, 40u);
+        uint32_t router_id = (uint32_t)(i + 1u);
+        uint16_t links = i == 0u || i + 1u == count ? 1u : 2u;
+        size_t offset = 4u;
+
+        if (i + 1u == count)
+            links++;
+
+        TEST_ASSERT(lsa != NULL);
+        TEST_ASSERT(body != NULL);
+        libospf_lsa_init(lsa);
+        lsa->version = LIBOSPF_VERSION_2;
+        lsa->type = LIBOSPF_LSA_ROUTER;
+        lsa->raw_type = LIBOSPF_LSA_ROUTER;
+        lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+        lsa->id = router_id;
+        lsa->adv_router = router_id;
+        lsa->sequence = 0x80000001u;
+        lsa->length = (uint16_t)(20u + 4u + ((size_t)links * 12u));
+        lsa->body = body;
+        lsa->body_len = 4u + ((size_t)links * 12u);
+        put_u16(body + 2, links);
+
+        if (i > 0u) {
+            put_u32(body + offset, (uint32_t)i);
+            put_u32(body + offset + 4u, 0x0a000000u | (uint32_t)i);
+            body[offset + 8u] = 1u;
+            put_u16(body + offset + 10u, 1u);
+            offset += 12u;
+        }
+        if (i + 1u < count) {
+            put_u32(body + offset, (uint32_t)(i + 2u));
+            put_u32(body + offset + 4u, 0x0a000000u | (uint32_t)(i + 1u));
+            body[offset + 8u] = 1u;
+            put_u16(body + offset + 10u, 1u);
+            offset += 12u;
+        }
+        if (i + 1u == count) {
+            put_u32(body + offset, 0x0a000000u);
+            put_u32(body + offset + 4u, 0xffffff00u);
+            body[offset + 8u] = 3u;
+            put_u16(body + offset + 10u, 1u);
+        }
+        items[i] = lsa;
+    }
+
+    snapshot->items = items;
+    snapshot->count = count;
+}
+
 static void test_spf_lifecycle_empty_routes_not_found(void)
 {
     libospf_spf_context_t spf = {0};
@@ -1583,6 +1662,28 @@ static void test_spf_v2_run_allocation_failure_does_not_emit_routes(void)
     }
 }
 
+static void test_spf_v2_large_chain_completes_and_finds_last_stub(void)
+{
+    libospf_spf_context_t ctx = {0};
+    libospf_spf_config_t cfg;
+    libospf_lsdb_snapshot_t snapshot;
+    libospf_route_t route;
+
+    build_v2_chain_snapshot(256u, &snapshot);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version = LIBOSPF_VERSION_2;
+    cfg.router_id = 1u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_init(&ctx, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_spf_load_lsdb_snapshot(&ctx, &snapshot));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_run(&ctx));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_prefix(&ctx, 0x0a000000u, &route));
+    libospf_route_destroy(&route);
+    libospf_spf_destroy(&ctx);
+    destroy_generated_snapshot(&snapshot);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -1649,6 +1750,8 @@ int main(void)
          test_route_preference_orders_path_metric_and_type2_metric},
         {"spf v2 run allocation failure does not emit routes",
          test_spf_v2_run_allocation_failure_does_not_emit_routes},
+        {"spf v2 large chain completes and finds last stub",
+         test_spf_v2_large_chain_completes_and_finds_last_stub},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

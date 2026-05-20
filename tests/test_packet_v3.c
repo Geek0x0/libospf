@@ -1672,6 +1672,38 @@ static void test_parse_v3_lsa_headers_maps_rfc_lsa_functions_and_scopes(void)
     }
 }
 
+static void test_parse_v3_ls_update_rejects_truncated_second_lsa_header(void)
+{
+    libospf_packet_io_context_t ctx;
+    libospf_packet_t pkt;
+    uint8_t fixture[LIBOSPF_OSPFV3_HEADER_LEN + 4u + 40u];
+    size_t consumed = 123u;
+
+    memset(fixture, 0, sizeof(fixture));
+    fixture[0] = LIBOSPF_VERSION_3;
+    fixture[1] = LIBOSPF_PACKET_LS_UPDATE;
+    test_put_u16(fixture + 2, (uint16_t)sizeof(fixture));
+    test_put_u32(fixture + 4, 0x01010101u);
+    test_put_u32(fixture + 16, 2u);
+
+    test_put_u16(fixture + 22, 0x2001u);
+    test_put_u32(fixture + 24, 0x01020304u);
+    test_put_u32(fixture + 28, 0x05060708u);
+    test_put_u32(fixture + 32, 0x80000001u);
+    test_put_u16(fixture + 36, 0x1234u);
+    test_put_u16(fixture + 38, 37u);
+    test_set_v3_pseudo_checksum(fixture, sizeof(fixture));
+    test_make_v3_context(&ctx);
+
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_packet_parse_with_context(
+                           &pkt, LIBOSPF_VERSION_3, &ctx, fixture,
+                           sizeof(fixture), &consumed));
+    TEST_ASSERT_EQ_SIZE(0, consumed);
+    libospf_packet_destroy(&pkt);
+}
+
 static void test_parse_v3_ls_update_rejects_reserved_lsa_scope(void)
 {
     libospf_packet_io_context_t ctx;
@@ -1878,6 +1910,8 @@ int main(void)
         {"parse v3 LSAck empty body", test_parse_v3_ls_ack_empty_body},
         {"parse v3 LSA headers maps RFC LSA functions and scopes",
          test_parse_v3_lsa_headers_maps_rfc_lsa_functions_and_scopes},
+        {"parse v3 LSUpdate rejects truncated second LSA header",
+         test_parse_v3_ls_update_rejects_truncated_second_lsa_header},
         {"parse v3 LSUpdate rejects reserved LSA scope",
          test_parse_v3_ls_update_rejects_reserved_lsa_scope},
         {"parse v3 LSAck rejects reserved LSA scope",

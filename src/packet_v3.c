@@ -407,10 +407,17 @@ static libospf_err_t parse_v3_ls_update(libospf_packet_t *pkt,
 
     offset = OSPF_LS_UPDATE_COUNT_LEN;
     for (i = 0; i < count; i++) {
-        const uint8_t *lsa_buf = body + offset;
+        const uint8_t *lsa_buf;
         size_t consumed = 0;
         libospf_err_t err;
 
+        if (offset > body_len || body_len - offset < OSPF_V3_LSA_HEADER_LEN) {
+            destroy_lsa_array(lsas, count);
+            pkt->body.ls_update.lsa_count = 0;
+            pkt->body.ls_update.lsas = NULL;
+            return LIBOSPF_ERR_BAD_LEN;
+        }
+        lsa_buf = body + offset;
         if (v3_lsa_scope_reserved(ospf_get_u16(lsa_buf + 2))) {
             destroy_lsa_array(lsas, count);
             pkt->body.ls_update.lsa_count = 0;

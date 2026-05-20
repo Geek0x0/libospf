@@ -8,6 +8,7 @@
 
 #define OSPF_V2_LSA_HEADER_LEN 20u
 #define OSPF_V2_LSA_CHECKSUM_OFFSET 16u
+#define OSPF_V2_LSA_MAX_AGE 3600u
 #define OSPF_V2_ROUTER_LSA_BASE_LEN 4u
 #define OSPF_V2_ROUTER_LSA_LINK_LEN 12u
 #define OSPF_V2_ROUTER_LSA_TOS_LEN 4u
@@ -267,6 +268,9 @@ libospf_err_t ospf_lsa_validate_v2(const libospf_lsa_t *lsa,
     size_t wire_len;
 
     if (lsa == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    if (lsa->age > OSPF_V2_LSA_MAX_AGE)
         return LIBOSPF_ERR_INVALID;
 
     if ((flags & LIBOSPF_LSA_VALIDATE_LENGTH) != 0) {

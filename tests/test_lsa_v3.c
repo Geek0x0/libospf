@@ -957,6 +957,42 @@ static void test_v3_network_lsa_scope_validation_is_area_only(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_v3_lsa_checksum_reports_allocation_failure(void)
+{
+    libospf_allocator_t allocator;
+    libospf_lsa_t lsa;
+    uint8_t body[4] = {0};
+    uint16_t checksum = 0xffffu;
+
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_ROUTER, LIBOSPF_LSA_SCOPE_AREA,
+                          0x2001u, body, sizeof(body));
+    allocator.malloc_fn = always_fail_malloc;
+    allocator.calloc_fn = always_fail_calloc;
+    allocator.realloc_fn = always_fail_realloc;
+    allocator.free_fn = test_free;
+    allocator.ctx = NULL;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM,
+                       libospf_lsa_checksum(&lsa, &checksum));
+    libospf_allocator_reset();
+    TEST_ASSERT_EQ_INT(0, checksum);
+}
+
+static void test_v3_validate_rejects_lsa_age_above_maxage(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[4] = {0};
+
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_ROUTER, LIBOSPF_LSA_SCOPE_AREA,
+                          0x2001u, body, sizeof(body));
+    lsa.age = 3601u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH));
+}
+
 static void test_v3_lsa_write_derives_as_scope_for_known_external_type(void)
 {
     libospf_lsa_t lsa;
@@ -1056,6 +1092,10 @@ int main(void)
          test_validate_v3_length_rejects_mismatched_header_length},
         {"v3 Network-LSA scope validation is area only",
          test_v3_network_lsa_scope_validation_is_area_only},
+        {"v3 LSA checksum reports allocation failure",
+         test_v3_lsa_checksum_reports_allocation_failure},
+        {"v3 validate rejects LSA age above MaxAge",
+         test_v3_validate_rejects_lsa_age_above_maxage},
         {"v3 LSA write derives AS scope for known external type",
          test_v3_lsa_write_derives_as_scope_for_known_external_type},
     };

@@ -2038,7 +2038,7 @@ static void test_ospfv2_ls_update_installs_lsa_and_queues_ack(void)
     libospf_engine_destroy(&engine);
 }
 
-static void test_ospfv2_empty_ls_update_queues_empty_ack(void)
+static void test_ospfv2_empty_ls_update_does_not_queue_empty_ack(void)
 {
     libospf_engine_t engine;
     libospf_engine_config_t cfg;
@@ -2048,9 +2048,6 @@ static void test_ospfv2_empty_ls_update_queues_empty_ack(void)
     uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u];
     size_t update_len = 0;
     libospf_event_t event;
-    libospf_outgoing_t out;
-    libospf_packet_t ack;
-    size_t consumed = 0;
     int saw_installed = 0;
 
     memset(&cfg, 0, sizeof(cfg));
@@ -2086,24 +2083,9 @@ static void test_ospfv2_empty_ls_update_queues_empty_ack(void)
     libospf_event_destroy(&event);
     TEST_ASSERT(!saw_installed);
 
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
-                       libospf_engine_pop_outgoing(&engine, &out));
-    TEST_ASSERT_EQ_INT(if_id, out.if_id);
-    TEST_ASSERT(out.data != NULL);
-
-    libospf_packet_init(&ack);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
-                       libospf_packet_parse(&ack, LIBOSPF_VERSION_2, out.data,
-                                            out.len, &consumed));
-    TEST_ASSERT_EQ_SIZE(out.len, consumed);
-    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_LS_ACK, ack.type);
-    TEST_ASSERT_EQ_SIZE(0, ack.body.ls_ack.lsa_count);
-    TEST_ASSERT(ack.body.ls_ack.headers == NULL);
-
-    libospf_packet_destroy(&ack);
-    libospf_outgoing_destroy(&out);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
-                       libospf_engine_pop_outgoing(&engine, &out));
+                       libospf_engine_pop_outgoing(&engine,
+                                                   &(libospf_outgoing_t){0}));
     libospf_engine_destroy(&engine);
 }
 
@@ -2364,6 +2346,59 @@ static void test_broadcast_dr_floods_lsu_to_other_neighbor_on_same_interface(
     }
 
     TEST_ASSERT(flood_count >= 1u);
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+    libospf_engine_destroy(&engine);
+}
+
+static void test_broadcast_drother_floods_lsu_to_all_drouters(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_lsa_t lsa;
+    ospf_engine_impl_t *impl;
+    uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u + 24u];
+    size_t update_len = 0;
+    libospf_outgoing_t out;
+    size_t alldrouters_flood_count = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    if_cfg = make_v2_broadcast_ifcfg(0xc0000202u, 1);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+    impl = (ospf_engine_impl_t *)engine.impl;
+    impl->interfaces[0].state = LIBOSPF_INTERFACE_DROTHER;
+    impl->interfaces[0].designated_router = 0x01010101u;
+    impl->interfaces[0].backup_designated_router = 0x03030303u;
+    advance_test_neighbor(&engine, if_id, 0x01010101u,
+                          LIBOSPF_NEIGHBOR_FULL);
+    advance_test_neighbor(&engine, if_id, 0x03030303u,
+                          LIBOSPF_NEIGHBOR_FULL);
+
+    build_router_lsa(&lsa);
+    build_ls_update(update, sizeof(update), &update_len, &lsa);
+    init_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+
+    while (libospf_engine_pop_outgoing(&engine, &out) == LIBOSPF_OK) {
+        if (out.if_id == if_id && out.dst.family == LIBOSPF_ADDR_FAMILY_IPV4 &&
+            out.dst.bytes.ipv4[0] == 224 && out.dst.bytes.ipv4[3] == 6)
+            alldrouters_flood_count++;
+        libospf_outgoing_destroy(&out);
+    }
+
+    TEST_ASSERT(alldrouters_flood_count >= 1u);
     lsa.body = NULL;
     lsa.body_len = 0;
     libospf_lsa_destroy(&lsa);
@@ -6132,14 +6167,16 @@ int main(void)
          test_ospfv2_p2p_db_desc_local_master_ignores_duplicate_non_empty_slave_dd},
         {"OSPFv2 LSUpdate installs LSA and queues LSAck",
          test_ospfv2_ls_update_installs_lsa_and_queues_ack},
-        {"OSPFv2 empty LSUpdate queues empty LSAck",
-         test_ospfv2_empty_ls_update_queues_empty_ack},
+        {"OSPFv2 empty LSUpdate does not queue empty LSAck",
+         test_ospfv2_empty_ls_update_does_not_queue_empty_ack},
         {"OSPFv2 LSUpdate floods new LSA to other area interface",
          test_ospfv2_ls_update_floods_new_lsa_to_other_area_interface},
         {"OSPFv3 LSUpdate floods new LSA to other area interface",
          test_ospfv3_ls_update_floods_new_lsa_to_other_area_interface},
         {"broadcast DR floods LSU to other neighbor on same interface",
          test_broadcast_dr_floods_lsu_to_other_neighbor_on_same_interface},
+        {"broadcast DROther floods LSU to AllDRouters",
+         test_broadcast_drother_floods_lsu_to_all_drouters},
         {"OSPFv3 LSUpdate rejects malformed Link-LSA",
          test_ospfv3_ls_update_rejects_malformed_link_lsa},
         {"OSPFv3 AS-external LSUpdate uses AS scope",

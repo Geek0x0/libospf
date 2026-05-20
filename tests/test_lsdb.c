@@ -1,6 +1,8 @@
+#include <libospf/alloc.h>
 #include <libospf/lsa.h>
 #include <libospf/lsdb.h>
 
+#include "fixtures/alloc_tracker.h"
 #include "test_main.h"
 
 #include <string.h>
@@ -836,6 +838,44 @@ static void test_scoped_key_lookup_matches_legacy_lookup(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_filtered_snapshot_allocation_failure_clears_partial_clones(void)
+{
+    libospf_allocator_t allocator;
+    alloc_tracker_t tracker;
+    libospf_lsdb_t db;
+    libospf_lsa_t first;
+    libospf_lsa_t second;
+    libospf_lsdb_snapshot_t snapshot;
+    const uint8_t body[] = {0x01, 0x02};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&first, 1, 2, 0x80000001u, 0x1111, body, sizeof(body));
+    make_lsa(&second, 3, 4, 0x80000001u, 0x2222, body, sizeof(body));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &first));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &second));
+
+    alloc_tracker_reset(&tracker);
+    allocator.malloc_fn = alloc_tracker_malloc;
+    allocator.calloc_fn = alloc_tracker_calloc;
+    allocator.realloc_fn = alloc_tracker_realloc;
+    allocator.free_fn = alloc_tracker_free;
+    allocator.ctx = &tracker;
+    tracker.fail_after = 3;
+    memset(&snapshot, 0xff, sizeof(snapshot));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM,
+                       libospf_lsdb_snapshot_filtered(&db, NULL, &snapshot));
+    libospf_allocator_reset();
+
+    TEST_ASSERT(snapshot.items == NULL);
+    TEST_ASSERT_EQ_SIZE(0, snapshot.count);
+    TEST_ASSERT(tracker.frees >= 3);
+    TEST_ASSERT_EQ_SIZE(2, libospf_lsdb_count(&db));
+
+    libospf_lsdb_destroy(&db);
+}
+
 static void test_null_inputs_are_handled(void)
 {
     libospf_lsdb_t db;
@@ -921,6 +961,8 @@ int main(void)
          test_lsdb_handles_many_raw_key_lookups},
         {"scoped key lookup matches legacy lookup",
          test_scoped_key_lookup_matches_legacy_lookup},
+        {"filtered snapshot allocation failure clears partial clones",
+         test_filtered_snapshot_allocation_failure_clears_partial_clones},
         {"null inputs are handled", test_null_inputs_are_handled},
     };
 

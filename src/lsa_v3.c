@@ -8,6 +8,7 @@
 
 #define OSPF_V3_LSA_HEADER_LEN 20u
 #define OSPF_V3_LSA_CHECKSUM_OFFSET 16u
+#define OSPF_V3_LSA_MAX_AGE 3600u
 #define OSPF_V3_LSA_FUNCTION_MASK 0x1fffU
 #define OSPF_V3_LSA_SCOPE_MASK 0x6000U
 #define OSPF_V3_LSA_SCOPE_SHIFT 13u
@@ -412,6 +413,9 @@ libospf_err_t ospf_lsa_validate_v3(const libospf_lsa_t *lsa,
     size_t wire_len;
 
     if (lsa == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    if (lsa->age > OSPF_V3_LSA_MAX_AGE)
         return LIBOSPF_ERR_INVALID;
 
     if ((flags & ~OSPF_V3_LSA_VALIDATE_KNOWN_FLAGS) != 0)

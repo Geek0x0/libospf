@@ -860,6 +860,60 @@ static void test_lsa_compare_freshness_reports_remaining_tiebreakers(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_LSA_OLDER, result);
 }
 
+static void test_write_rejects_missing_body_storage(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t out[24];
+    size_t written = 123;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_2;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.body = NULL;
+    lsa.body_len = 4;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_write(&lsa, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_SIZE(0, written);
+}
+
+static void test_checksum_reports_allocation_failure(void)
+{
+    libospf_allocator_t allocator;
+    libospf_lsa_t lsa;
+    uint8_t body[4] = {0};
+    uint16_t checksum = 0xffffu;
+
+    init_v2_lsa(&lsa, LIBOSPF_LSA_ROUTER, LIBOSPF_LSA_SCOPE_AREA, body,
+                sizeof(body));
+    allocator.malloc_fn = always_fail_malloc;
+    allocator.calloc_fn = always_fail_calloc;
+    allocator.realloc_fn = always_fail_realloc;
+    allocator.free_fn = test_free;
+    allocator.ctx = NULL;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM,
+                       libospf_lsa_checksum(&lsa, &checksum));
+    libospf_allocator_reset();
+    TEST_ASSERT_EQ_INT(0, checksum);
+}
+
+static void test_validate_rejects_lsa_age_above_maxage(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[4] = {0};
+
+    init_v2_lsa(&lsa, LIBOSPF_LSA_ROUTER, LIBOSPF_LSA_SCOPE_AREA, body,
+                sizeof(body));
+    lsa.age = 3601u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH));
+}
+
 static void test_lsa_compare_freshness_rejects_invalid_arguments(void)
 {
     libospf_lsa_t lsa;
@@ -936,6 +990,12 @@ int main(void)
          test_validate_rejects_v2_lsa_misaligned_body_shapes},
         {"LSA freshness reports remaining tiebreakers",
          test_lsa_compare_freshness_reports_remaining_tiebreakers},
+        {"write rejects missing body storage",
+         test_write_rejects_missing_body_storage},
+        {"checksum reports allocation failure",
+         test_checksum_reports_allocation_failure},
+        {"validate rejects LSA age above MaxAge",
+         test_validate_rejects_lsa_age_above_maxage},
         {"LSA freshness rejects invalid arguments",
          test_lsa_compare_freshness_rejects_invalid_arguments},
     };

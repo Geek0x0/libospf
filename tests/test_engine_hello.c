@@ -1007,6 +1007,28 @@ typedef struct crypto_auth_expect {
     size_t digest_len;
 } crypto_auth_expect_t;
 
+typedef struct engine_crypto_sign_ctx {
+    unsigned int calls;
+    size_t packet_len;
+} engine_crypto_sign_ctx_t;
+
+static libospf_err_t engine_crypto_signer(void *ctx,
+                                          libospf_auth_digest_request_t *req)
+{
+    engine_crypto_sign_ctx_t *sign_ctx = ctx;
+
+    if (sign_ctx == NULL || req == NULL || req->version != LIBOSPF_VERSION_2 ||
+        req->packet == NULL || req->packet_len < LIBOSPF_OSPFV2_HEADER_LEN ||
+        req->key == NULL || req->digest == NULL || req->digest_len == 0)
+        return LIBOSPF_ERR_INVALID;
+
+    sign_ctx->calls++;
+    sign_ctx->packet_len = req->packet_len;
+    for (size_t i = 0; i < req->digest_len; i++)
+        req->digest[i] = (uint8_t)(0xe0u + i);
+    return LIBOSPF_OK;
+}
+
 static libospf_err_t crypto_auth_verifier(
     void *ctx, const libospf_auth_verify_request_t *req)
 {
@@ -1028,14 +1050,17 @@ static void assert_next_event_is_reject(libospf_engine_t *engine,
                                         libospf_if_id_t if_id)
 {
     libospf_event_t ev;
+    int saw_reject = 0;
 
     libospf_event_init(&ev);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(engine, &ev));
-    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_PACKET_REJECTED, ev.type);
-    TEST_ASSERT_EQ_INT(if_id, ev.if_id);
-    libospf_event_destroy(&ev);
-    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
-                       libospf_engine_pop_event(engine, &ev));
+    while (libospf_engine_pop_event(engine, &ev) == LIBOSPF_OK) {
+        if (ev.type == LIBOSPF_EVENT_PACKET_REJECTED && ev.if_id == if_id)
+            saw_reject = 1;
+        libospf_event_destroy(&ev);
+        libospf_event_init(&ev);
+    }
+
+    TEST_ASSERT(saw_reject);
 }
 
 static void assert_drained_events_include_neighbor_transition_and_accept(
@@ -3624,6 +3649,8 @@ static void test_engine_accepts_authenticated_ospfv2_with_keyring(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_add_interface(&engine, &if_cfg,
                                                    &if_id));
+    assert_initial_interface_state_event(&engine, if_id,
+                                         LIBOSPF_INTERFACE_WAITING);
 
     libospf_packet_init(&pkt);
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
@@ -3723,6 +3750,57 @@ static void test_engine_accepts_cryptographic_ospfv2_with_keyring(void)
     libospf_auth_keyring_destroy(&keyring);
 }
 
+static void test_tick_ospfv2_crypto_auth_hello_uses_keyring_signer(void)
+{
+    static const uint8_t secret[] = {0x11u, 0x22u, 0x33u};
+    engine_crypto_sign_ctx_t sign_ctx;
+    libospf_auth_keyring_t keyring;
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_outgoing_t out;
+
+    memset(&sign_ctx, 0, sizeof(sign_ctx));
+    libospf_auth_keyring_init(&keyring);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_add_key(&keyring, 7, "md5",
+                                                    secret, sizeof(secret), 16));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_set_signer(
+                           &keyring, engine_crypto_signer, &sign_ctx));
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.auth_keyring = &keyring;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 10000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
+    TEST_ASSERT_EQ_INT(if_id, out.if_id);
+    TEST_ASSERT_EQ_INT(1, sign_ctx.calls);
+    TEST_ASSERT_EQ_SIZE(LIBOSPF_OSPFV2_HEADER_LEN + 20u,
+                        sign_ctx.packet_len);
+    TEST_ASSERT_EQ_SIZE(sign_ctx.packet_len + 16u, out.len);
+    TEST_ASSERT_EQ_INT(0xe0, out.data[sign_ctx.packet_len]);
+
+    libospf_outgoing_destroy(&out);
+    libospf_engine_destroy(&engine);
+    libospf_auth_keyring_destroy(&keyring);
+}
+
 static void test_broadcast_hello_rejects_network_mask_mismatch(void)
 {
     libospf_engine_t engine;
@@ -3751,6 +3829,64 @@ static void test_broadcast_hello_rejects_network_mask_mismatch(void)
                                                    hello, hello_len));
     assert_next_event_is_reject(&engine, if_id);
 
+    libospf_engine_destroy(&engine);
+}
+
+static void test_stub_area_hello_rejects_external_options(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_packet_t pkt;
+    uint32_t neighbor = 0x02020202u;
+    uint8_t hello[64];
+    size_t consumed = 0;
+    size_t hello_len = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 0u,
+                                               LIBOSPF_AREA_STUB));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2,
+                                            fixture_ospfv2_hello_noauth,
+                                            sizeof(fixture_ospfv2_hello_noauth),
+                                            &consumed));
+    pkt.header.router_id = 0x01010101u;
+    pkt.body.hello.options = 0x02u;
+    pkt.body.hello.network_mask = 0xffffff00u;
+    pkt.body.hello.neighbor_count = 1;
+    pkt.body.hello.neighbors = &neighbor;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, hello, sizeof(hello),
+                                            &hello_len));
+    pkt.body.hello.neighbor_count = 0;
+    pkt.body.hello.neighbors = NULL;
+    libospf_packet_destroy(&pkt);
+
+    init_test_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello, hello_len));
+    assert_next_event_is_reject(&engine, if_id);
     libospf_engine_destroy(&engine);
 }
 
@@ -3966,8 +4102,12 @@ int main(void)
          test_engine_accepts_authenticated_ospfv2_with_keyring},
         {"engine accepts cryptographic OSPFv2 with keyring",
          test_engine_accepts_cryptographic_ospfv2_with_keyring},
+        {"tick OSPFv2 crypto auth Hello uses keyring signer",
+         test_tick_ospfv2_crypto_auth_hello_uses_keyring_signer},
         {"broadcast Hello rejects network mask mismatch",
          test_broadcast_hello_rejects_network_mask_mismatch},
+        {"stub area Hello rejects external options",
+         test_stub_area_hello_rejects_external_options},
         {"point-to-point Hello accepts network mask mismatch",
          test_point_to_point_hello_accepts_network_mask_mismatch},
         {"1-WayReceived regresses two-way neighbor to init",

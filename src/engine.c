@@ -1825,14 +1825,30 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
     return LIBOSPF_OK;
 }
 
-static int interface_has_database_exchange_neighbor(
-    const ospf_engine_impl_t *impl, libospf_if_id_t if_id)
+static int neighbor_eligible_for_lsa_flood(const ospf_neighbor_t *neighbor,
+                                           uint32_t rx_router_id)
 {
-    size_t i;
+    if (neighbor->state < LIBOSPF_NEIGHBOR_EXCHANGE)
+        return 0;
+    if (neighbor->router_id == rx_router_id)
+        return 0;
+    return 1;
+}
 
-    for (i = 0; i < impl->neighbor_count; i++) {
-        if (impl->neighbors[i].if_id == if_id &&
-            impl->neighbors[i].state >= LIBOSPF_NEIGHBOR_EXCHANGE)
+static int interface_has_eligible_flood_neighbor(
+    const ospf_engine_impl_t *impl, const ospf_interface_t *rx_iface,
+    const ospf_interface_t *tx_iface, uint32_t rx_router_id)
+{
+    if (tx_iface->id == rx_iface->id &&
+        tx_iface->config.type != LIBOSPF_IF_BROADCAST &&
+        tx_iface->config.type != LIBOSPF_IF_NBMA)
+        return 0;
+
+    for (size_t i = 0; i < impl->neighbor_count; i++) {
+        const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+
+        if (neighbor->if_id == tx_iface->id &&
+            neighbor_eligible_for_lsa_flood(neighbor, rx_router_id))
             return 1;
     }
 
@@ -1844,8 +1860,7 @@ static int lsa_scope_allows_interface_flood(const ospf_engine_impl_t *impl,
                                             const ospf_interface_t *tx_iface,
                                             const libospf_lsa_t *lsa)
 {
-    if (tx_iface->id == rx_iface->id ||
-        tx_iface->config.version != rx_iface->config.version)
+    if (tx_iface->config.version != rx_iface->config.version)
         return 0;
 
     switch (lsa->scope) {
@@ -1863,7 +1878,7 @@ static int lsa_scope_allows_interface_flood(const ospf_engine_impl_t *impl,
 
 static libospf_err_t queue_lsa_flood_to_other_interfaces(
     ospf_engine_impl_t *impl, const ospf_interface_t *rx_iface,
-    const libospf_lsa_t *lsa)
+    uint32_t rx_router_id, const libospf_lsa_t *lsa)
 {
     size_t i;
     libospf_err_t rc;
@@ -1876,7 +1891,8 @@ static libospf_err_t queue_lsa_flood_to_other_interfaces(
         size_t written = 0;
 
         if (!lsa_scope_allows_interface_flood(impl, rx_iface, iface, lsa) ||
-            !interface_has_database_exchange_neighbor(impl, iface->id))
+            !interface_has_eligible_flood_neighbor(impl, rx_iface, iface,
+                                                   rx_router_id))
             continue;
 
         memset(&out, 0, sizeof(out));
@@ -1894,6 +1910,11 @@ static libospf_err_t queue_lsa_flood_to_other_interfaces(
         out.if_id = iface->id;
         out.ttl = 1;
         if (iface->config.version == LIBOSPF_VERSION_2) {
+            /* CR-02 fix: same-interface flooding is required for
+             * broadcast/NBMA. This task keeps AllSPFRouters as the multicast
+             * destination; a later DR/BDR-specific enhancement should select
+             * AllDRouters where RFC 2328 section 13 requires it.
+             */
             out.dst.family = LIBOSPF_ADDR_FAMILY_IPV4;
             out.dst.bytes.ipv4[0] = 224;
             out.dst.bytes.ipv4[3] = 5;
@@ -1938,7 +1959,8 @@ static libospf_err_t queue_lsa_flood_to_other_interfaces(
 
         for (size_t j = 0; j < impl->neighbor_count; j++) {
             if (impl->neighbors[j].if_id != iface->id ||
-                impl->neighbors[j].state < LIBOSPF_NEIGHBOR_EXCHANGE)
+                !neighbor_eligible_for_lsa_flood(&impl->neighbors[j],
+                                                 rx_router_id))
                 continue;
 
             rc = ospf_neighbor_record_retransmission(
@@ -2113,7 +2135,9 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
         }
 
         if (decision.flood_same_area) {
-            rc = queue_lsa_flood_to_other_interfaces(impl, iface, lsa);
+            rc = queue_lsa_flood_to_other_interfaces(impl, iface,
+                                                     pkt->header.router_id,
+                                                     lsa);
             if (rc != LIBOSPF_OK)
                 goto done;
         }

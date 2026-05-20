@@ -2315,6 +2315,61 @@ static void test_ospfv3_ls_update_floods_new_lsa_to_other_area_interface(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_broadcast_dr_floods_lsu_to_other_neighbor_on_same_interface(
+    void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_lsa_t lsa;
+    uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u + 24u];
+    size_t update_len = 0;
+    libospf_outgoing_t out;
+    size_t flood_count = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+    advance_test_neighbor(&engine, if_id, 0x01010101u,
+                          LIBOSPF_NEIGHBOR_FULL);
+    advance_test_neighbor(&engine, if_id, 0x03030303u,
+                          LIBOSPF_NEIGHBOR_FULL);
+
+    build_router_lsa(&lsa);
+    build_ls_update(update, sizeof(update), &update_len, &lsa);
+    init_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+
+    while (libospf_engine_pop_outgoing(&engine, &out) == LIBOSPF_OK) {
+        if (out.if_id == if_id && out.dst.family == LIBOSPF_ADDR_FAMILY_IPV4 &&
+            out.dst.bytes.ipv4[0] == 224 && out.dst.bytes.ipv4[3] == 5)
+            flood_count++;
+        libospf_outgoing_destroy(&out);
+    }
+
+    TEST_ASSERT(flood_count >= 1u);
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+    libospf_engine_destroy(&engine);
+}
+
 static void test_ospfv3_ls_update_rejects_malformed_link_lsa(void)
 {
     libospf_engine_t engine;
@@ -6026,6 +6081,8 @@ int main(void)
          test_ospfv2_ls_update_floods_new_lsa_to_other_area_interface},
         {"OSPFv3 LSUpdate floods new LSA to other area interface",
          test_ospfv3_ls_update_floods_new_lsa_to_other_area_interface},
+        {"broadcast DR floods LSU to other neighbor on same interface",
+         test_broadcast_dr_floods_lsu_to_other_neighbor_on_same_interface},
         {"OSPFv3 LSUpdate rejects malformed Link-LSA",
          test_ospfv3_ls_update_rejects_malformed_link_lsa},
         {"OSPFv3 AS-external LSUpdate uses AS scope",

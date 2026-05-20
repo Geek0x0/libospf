@@ -61,6 +61,8 @@ void ospf_route_set_external_type2(ospf_spf_impl_t *impl,
 
 size_t ospf_spf_route_count(const ospf_spf_impl_t *impl);
 libospf_route_t *ospf_spf_route_at(ospf_spf_impl_t *impl, size_t index);
+libospf_route_t *ospf_spf_route_find_ipv4(ospf_spf_impl_t *impl,
+                                          uint32_t prefix, uint32_t mask);
 size_t ospf_spf_router_reachability_count(const ospf_spf_impl_t *impl);
 const ospf_spf_router_reachability_t *
 ospf_spf_router_reachability_at(const ospf_spf_impl_t *impl, size_t index);

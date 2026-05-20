@@ -149,7 +149,12 @@ static int ospf_route_matches_ipv4(const libospf_route_t *route,
 libospf_route_t *ospf_route_find_ipv4(ospf_spf_impl_t *impl, uint32_t prefix,
                                       uint32_t mask)
 {
+    libospf_route_t *indexed;
     size_t i;
+
+    indexed = ospf_spf_route_find_ipv4(impl, prefix, mask);
+    if (indexed != NULL)
+        return indexed;
 
     for (i = 0; i < ospf_spf_route_count(impl); i++) {
         libospf_route_t *route = ospf_spf_route_at(impl, i);
@@ -166,7 +171,13 @@ libospf_route_t *ospf_route_find_mergeable_ipv4(
     libospf_route_path_type_t path_type,
     libospf_route_destination_type_t dest_type)
 {
+    libospf_route_t *indexed;
     size_t i;
+
+    indexed = ospf_spf_route_find_ipv4(impl, prefix, mask);
+    if (indexed != NULL && indexed->destination_type == dest_type &&
+        indexed->metric == metric && indexed->path_type == path_type)
+        return indexed;
 
     for (i = 0; i < ospf_spf_route_count(impl); i++) {
         libospf_route_t *route = ospf_spf_route_at(impl, i);

@@ -271,6 +271,11 @@ int ospf_checksum_valid(const uint8_t *buf, size_t len,
 uint16_t ospf_fletcher16(const uint8_t *buf, size_t len,
                          size_t checksum_offset);
 
+typedef libospf_err_t (*ospf_lsdb_walk_fn)(const libospf_lsa_t *lsa,
+                                           void *ctx);
+libospf_err_t ospf_lsdb_walk_borrowed(const libospf_lsdb_t *db,
+                                      ospf_lsdb_walk_fn fn, void *ctx);
+
 ospf_queue_t *ospf_queue_new(ospf_queue_free_fn free_fn);
 void ospf_queue_free(ospf_queue_t *queue);
 libospf_err_t ospf_queue_push(ospf_queue_t *queue, void *item);

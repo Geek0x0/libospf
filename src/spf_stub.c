@@ -5,17 +5,128 @@
 
 #include <string.h>
 
+typedef struct ospf_spf_route_index_entry {
+    uint32_t prefix;
+    uint32_t mask;
+    size_t route_index;
+    int occupied;
+} ospf_spf_route_index_entry_t;
+
 struct ospf_spf_impl {
     libospf_spf_config_t cfg;
     const libospf_lsa_t **snapshot_items;
     size_t snapshot_count;
     libospf_route_t *routes;
     int *route_external_type2;
+    ospf_spf_route_index_entry_t *route_ipv4_index;
+    size_t route_ipv4_index_capacity;
     size_t route_count;
     size_t route_next;
     ospf_spf_router_reachability_t *router_reachability;
     size_t router_reachability_count;
 };
+
+static uint32_t spf_route_addr_u32(const libospf_addr_t *addr)
+{
+    return ((uint32_t)addr->bytes.ipv4[0] << 24) |
+           ((uint32_t)addr->bytes.ipv4[1] << 16) |
+           ((uint32_t)addr->bytes.ipv4[2] << 8) | (uint32_t)addr->bytes.ipv4[3];
+}
+
+static int spf_route_is_ipv4(const libospf_route_t *route)
+{
+    return route->prefix.family == LIBOSPF_ADDR_FAMILY_IPV4 &&
+           route->mask.family == LIBOSPF_ADDR_FAMILY_IPV4;
+}
+
+static uint64_t spf_route_hash_ipv4(uint32_t prefix, uint32_t mask)
+{
+    uint64_t h = 1469598103934665603ull;
+
+    h = (h ^ prefix) * 1099511628211ull;
+    h = (h ^ mask) * 1099511628211ull;
+    return h;
+}
+
+static libospf_err_t spf_route_index_insert(ospf_spf_impl_t *impl,
+                                            size_t route_index)
+{
+    const libospf_route_t *route = &impl->routes[route_index];
+    uint32_t prefix;
+    uint32_t mask_value;
+    size_t mask;
+    size_t pos;
+
+    if (!spf_route_is_ipv4(route))
+        return LIBOSPF_OK;
+
+    prefix = spf_route_addr_u32(&route->prefix);
+    mask_value = spf_route_addr_u32(&route->mask);
+    mask = impl->route_ipv4_index_capacity - 1u;
+    pos = (size_t)spf_route_hash_ipv4(prefix, mask_value) & mask;
+    for (size_t probe = 0; probe < impl->route_ipv4_index_capacity; probe++) {
+        ospf_spf_route_index_entry_t *entry = &impl->route_ipv4_index[pos];
+
+        if (!entry->occupied ||
+            (entry->prefix == prefix && entry->mask == mask_value)) {
+            entry->prefix = prefix;
+            entry->mask = mask_value;
+            entry->route_index = route_index;
+            entry->occupied = 1;
+            return LIBOSPF_OK;
+        }
+        pos = (pos + 1u) & mask;
+    }
+    return LIBOSPF_ERR_NOMEM;
+}
+
+static libospf_err_t spf_route_index_rebuild(ospf_spf_impl_t *impl,
+                                             size_t capacity)
+{
+    ospf_spf_route_index_entry_t *index;
+    ospf_spf_route_index_entry_t *old_index = impl->route_ipv4_index;
+    size_t old_capacity = impl->route_ipv4_index_capacity;
+    libospf_err_t rc = LIBOSPF_OK;
+
+    index = libospf_calloc(capacity, sizeof(*index));
+    if (index == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    impl->route_ipv4_index = index;
+    impl->route_ipv4_index_capacity = capacity;
+    for (size_t i = 0; i < impl->route_count; i++) {
+        rc = spf_route_index_insert(impl, i);
+        if (rc != LIBOSPF_OK)
+            break;
+    }
+    if (rc != LIBOSPF_OK) {
+        libospf_free(index);
+        impl->route_ipv4_index = old_index;
+        impl->route_ipv4_index_capacity = old_capacity;
+        return rc;
+    }
+    libospf_free(old_index);
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t spf_route_index_ensure(ospf_spf_impl_t *impl,
+                                            size_t next_count)
+{
+    size_t capacity = impl->route_ipv4_index_capacity == 0u
+                          ? 16u
+                          : impl->route_ipv4_index_capacity;
+
+    if (impl->route_ipv4_index_capacity == 0u)
+        return spf_route_index_rebuild(impl, capacity);
+    if (capacity > next_count * 2u)
+        return LIBOSPF_OK;
+    while (capacity <= next_count * 2u) {
+        if (capacity > SIZE_MAX / 2u)
+            return LIBOSPF_ERR_NOMEM;
+        capacity *= 2u;
+    }
+    return spf_route_index_rebuild(impl, capacity);
+}
 
 const libospf_spf_config_t *ospf_spf_config(const ospf_spf_impl_t *impl)
 {
@@ -41,6 +152,31 @@ size_t ospf_spf_route_count(const ospf_spf_impl_t *impl)
 libospf_route_t *ospf_spf_route_at(ospf_spf_impl_t *impl, size_t index)
 {
     return &impl->routes[index];
+}
+
+libospf_route_t *ospf_spf_route_find_ipv4(ospf_spf_impl_t *impl,
+                                          uint32_t prefix, uint32_t mask_value)
+{
+    size_t mask;
+    size_t pos;
+
+    if (impl == NULL || impl->route_ipv4_index_capacity == 0u)
+        return NULL;
+
+    mask = impl->route_ipv4_index_capacity - 1u;
+    pos = (size_t)spf_route_hash_ipv4(prefix, mask_value) & mask;
+    for (size_t probe = 0; probe < impl->route_ipv4_index_capacity; probe++) {
+        const ospf_spf_route_index_entry_t *entry =
+            &impl->route_ipv4_index[pos];
+
+        if (!entry->occupied)
+            return NULL;
+        if (entry->prefix == prefix && entry->mask == mask_value &&
+            entry->route_index < impl->route_count)
+            return &impl->routes[entry->route_index];
+        pos = (pos + 1u) & mask;
+    }
+    return NULL;
 }
 
 size_t ospf_spf_router_reachability_count(const ospf_spf_impl_t *impl)
@@ -102,6 +238,12 @@ libospf_err_t ospf_spf_add_route_slot(ospf_spf_impl_t *impl,
     if (err != LIBOSPF_OK)
         return err;
 
+    err = spf_route_index_ensure(impl, impl->route_count + 1u);
+    if (err != LIBOSPF_OK) {
+        libospf_route_destroy(&copy);
+        return err;
+    }
+
     routes = libospf_realloc(impl->routes,
                              (impl->route_count + 1u) * sizeof(*routes));
     if (routes == NULL) {
@@ -121,6 +263,11 @@ libospf_err_t ospf_spf_add_route_slot(ospf_spf_impl_t *impl,
 
     impl->routes[impl->route_count] = copy;
     impl->route_external_type2[impl->route_count] = external_type2;
+    err = spf_route_index_insert(impl, impl->route_count);
+    if (err != LIBOSPF_OK) {
+        libospf_route_destroy(&impl->routes[impl->route_count]);
+        return err;
+    }
     impl->route_count++;
     return LIBOSPF_OK;
 }
@@ -152,8 +299,11 @@ void ospf_spf_clear_routes(ospf_spf_impl_t *impl)
         libospf_route_destroy(&impl->routes[i]);
     libospf_free(impl->routes);
     libospf_free(impl->route_external_type2);
+    libospf_free(impl->route_ipv4_index);
     impl->routes = NULL;
     impl->route_external_type2 = NULL;
+    impl->route_ipv4_index = NULL;
+    impl->route_ipv4_index_capacity = 0;
     impl->route_count = 0;
     impl->route_next = 0;
 }

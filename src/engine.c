@@ -1266,30 +1266,27 @@ static void write_lsa_header_for_dd(libospf_version_t version,
     ospf_put_u16(buf + 18, length);
 }
 
+typedef struct engine_db_summary_ctx {
+    ospf_neighbor_t *neighbor;
+} engine_db_summary_ctx_t;
+
+static libospf_err_t engine_append_db_summary_lsa(const libospf_lsa_t *lsa,
+                                                  void *ctx)
+{
+    engine_db_summary_ctx_t *summary = ctx;
+
+    if (lsa->age == 3600u)
+        return LIBOSPF_OK;
+    return ospf_neighbor_db_summary_append(summary->neighbor, lsa);
+}
+
 static libospf_err_t engine_append_db_summary_from_lsdb(
     ospf_neighbor_t *neighbor, const libospf_lsdb_t *db)
 {
-    libospf_lsdb_snapshot_t snapshot = {0};
-    libospf_err_t rc;
+    engine_db_summary_ctx_t ctx;
 
-    rc = libospf_lsdb_snapshot(db, &snapshot);
-    if (rc != LIBOSPF_OK)
-        return rc;
-
-    for (size_t i = 0; i < snapshot.count; i++) {
-        const libospf_lsa_t *lsa = snapshot.items[i];
-
-        if (lsa->age == 3600u)
-            continue;
-        rc = ospf_neighbor_db_summary_append(neighbor, lsa);
-        if (rc != LIBOSPF_OK) {
-            libospf_lsdb_snapshot_destroy(&snapshot);
-            return rc;
-        }
-    }
-
-    libospf_lsdb_snapshot_destroy(&snapshot);
-    return LIBOSPF_OK;
+    ctx.neighbor = neighbor;
+    return ospf_lsdb_walk_borrowed(db, engine_append_db_summary_lsa, &ctx);
 }
 
 libospf_err_t neighbor_build_db_summary(ospf_engine_impl_t *impl,
@@ -2407,17 +2404,18 @@ static libospf_err_t flush_due_delayed_acks(ospf_engine_impl_t *impl,
                                              uint64_t now_ms)
 {
     size_t i = 0;
+    libospf_lsa_t *headers = NULL;
+    size_t *remove_indexes = NULL;
+    size_t scratch_capacity = 0;
+    libospf_err_t rc = LIBOSPF_OK;
 
     while (i < impl->delayed_ack_count) {
         ospf_delayed_ack_entry_t *entry = &impl->delayed_acks[i];
         ospf_interface_t *iface;
-        libospf_lsa_t *headers = NULL;
-        size_t *remove_indexes = NULL;
         size_t max_header_count;
         size_t header_count = 0;
         size_t remove_count = 0;
         size_t j;
-        libospf_err_t rc;
 
         if (entry->deadline_ms > now_ms) {
             i++;
@@ -2430,9 +2428,26 @@ static libospf_err_t flush_due_delayed_acks(ospf_engine_impl_t *impl,
             continue;
         }
         max_header_count = lsa_ack_max_header_count(iface->config.version);
-        headers = libospf_calloc(max_header_count, sizeof(*headers));
-        remove_indexes = libospf_calloc(max_header_count,
-                                        sizeof(*remove_indexes));
+        if (scratch_capacity < max_header_count) {
+            libospf_lsa_t *new_headers;
+            size_t *new_remove_indexes;
+
+            new_headers = libospf_realloc(headers,
+                                          max_header_count * sizeof(*headers));
+            if (new_headers == NULL) {
+                rc = LIBOSPF_ERR_NOMEM;
+                break;
+            }
+            headers = new_headers;
+            new_remove_indexes = libospf_realloc(
+                remove_indexes, max_header_count * sizeof(*remove_indexes));
+            if (new_remove_indexes == NULL) {
+                rc = LIBOSPF_ERR_NOMEM;
+                break;
+            }
+            remove_indexes = new_remove_indexes;
+            scratch_capacity = max_header_count;
+        }
         if (headers == NULL || remove_indexes == NULL) {
             libospf_free(remove_indexes);
             libospf_free(headers);
@@ -2457,18 +2472,15 @@ static libospf_err_t flush_due_delayed_acks(ospf_engine_impl_t *impl,
 
         rc = queue_lsa_ack_headers(impl, iface, &entry->dst, entry->instance_id,
                                    headers, header_count);
-        if (rc != LIBOSPF_OK) {
-            libospf_free(remove_indexes);
-            libospf_free(headers);
-            return rc;
-        }
+        if (rc != LIBOSPF_OK)
+            break;
         while (remove_count > 0u)
             remove_delayed_ack_at(impl, remove_indexes[--remove_count]);
-        libospf_free(remove_indexes);
-        libospf_free(headers);
     }
 
-    return LIBOSPF_OK;
+    libospf_free(remove_indexes);
+    libospf_free(headers);
+    return rc;
 }
 
 static uint32_t interval_ms_to_seconds(uint64_t interval_ms)

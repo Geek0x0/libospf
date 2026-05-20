@@ -70,6 +70,31 @@ static void test_lookup_missing_returns_null(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_lookup_uses_v3_scoped_raw_type(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t lsa;
+    const uint8_t body[] = {0x01, 0x02, 0x03, 0x04};
+    const libospf_lsa_t *found;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&lsa, 0x01020304u, 0x05060708u, 0x80000001u, 0x1111,
+             body, sizeof(body));
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.raw_type = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &lsa));
+    found = libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                LIBOSPF_LSA_ROUTER, lsa.id, lsa.adv_router);
+
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(lsa.id, found->id);
+
+    libospf_lsdb_destroy(&db);
+}
+
 static void test_install_replaces_newer_sequence(void)
 {
     libospf_lsdb_t db;
@@ -848,6 +873,8 @@ int main(void)
     const test_case_t tests[] = {
         {"install lookup and count", test_install_lookup_and_count},
         {"lookup missing returns null", test_lookup_missing_returns_null},
+        {"lookup uses OSPFv3 scoped raw type",
+         test_lookup_uses_v3_scoped_raw_type},
         {"install replaces newer sequence",
          test_install_replaces_newer_sequence},
         {"same sequence and checksum is ignored",

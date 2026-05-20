@@ -7,6 +7,7 @@ CC ?= cc
 AR ?= ar
 INSTALL ?= install
 READELF ?= readelf
+BUILD ?= release
 
 BUILD_ROOT := build
 BUILD_DIR := $(BUILD_ROOT)/threadsafe-$(THREADSAFE)
@@ -34,6 +35,9 @@ TEST_CORPUS_SRC := tests/corpus/ospfv2/p2p-full.c
 TEST_HDR := tests/test_main.h tests/fixtures/alloc_tracker.h tests/fixtures/ospf_packets.h
 TEST_BIN := $(TEST_SRC:tests/%.c=$(TEST_DIR)/%) $(TEST_DIR)/test_replay
 
+BENCH_SRC := bench/bench_perf.c
+BENCH_BIN := $(BUILD_DIR)/bench/bench_perf
+
 EXAMPLE_SRCS := $(wildcard examples/*.c)
 EXAMPLE_OBJS := $(EXAMPLE_SRCS:%.c=$(BUILD_DIR)/%.o)
 EXAMPLE_BINS := $(EXAMPLE_SRCS:examples/%.c=$(BUILD_DIR)/examples/%)
@@ -45,6 +49,15 @@ INTEGRATION_SCRIPTS := $(wildcard tests/integration/*.sh)
 CPPFLAGS := -Iinclude -Isrc
 TEST_CPPFLAGS = $(CPPFLAGS) -DLIBOSPF_ENABLE_TEST_API
 CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror -fPIC -fvisibility=hidden -MMD -MP
+ifeq ($(BUILD),release)
+CFLAGS += -O2 -DNDEBUG
+else ifeq ($(BUILD),debug)
+CFLAGS += -O0 -g3
+else ifeq ($(BUILD),profile)
+CFLAGS += -O2 -g -fno-omit-frame-pointer
+else
+$(error unsupported BUILD=$(BUILD); expected release, debug, or profile)
+endif
 CFLAGS_EXTRA ?=
 LDFLAGS_SHARED := -shared
 LDFLAGS_EXTRA ?=
@@ -65,7 +78,7 @@ CFLAGS += -pthread
 LDFLAGS_SHARED += -pthread
 endif
 
-.PHONY: all test headers examples integration fuzz-build symbol-check sanitizer-check verify release-check install clean FORCE
+.PHONY: all test bench headers examples integration fuzz-build symbol-check sanitizer-check verify release-check install clean FORCE
 
 all: $(STATIC_LIB) $(SHARED_LIB) $(ALIAS_STATIC_LIB) $(ALIAS_SHARED_LIB)
 
@@ -106,6 +119,10 @@ $(TEST_DIR)/test_replay: $(TEST_REPLAY_SRC) $(TEST_CORPUS_SRC) $(TEST_SUPPORT) $
 	@mkdir -p $(dir $@)
 	$(CC) $(TEST_CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) $(TEST_REPLAY_SRC) $(TEST_CORPUS_SRC) $(TEST_SUPPORT) $(TEST_STATIC_LIB) $(LDFLAGS_EXTRA) -o $@
 
+$(BENCH_BIN): $(BENCH_SRC) $(STATIC_LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) $(BENCH_SRC) $(STATIC_LIB) $(LDFLAGS_EXTRA) -o $@
+
 $(BUILD_DIR)/examples/%: $(BUILD_DIR)/examples/%.o $(STATIC_LIB)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) $< $(STATIC_LIB) $(LDFLAGS_EXTRA) -o $@
@@ -114,6 +131,9 @@ test:
 	$(MAKE) clean
 	$(MAKE) $(TEST_BIN)
 	@for test in $(TEST_BIN); do $$test || exit 1; done
+
+bench: $(BENCH_BIN)
+	$(BENCH_BIN)
 
 headers:
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only include/libospf/types.h

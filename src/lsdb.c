@@ -51,15 +51,6 @@ static int lsdb_index_entry_matches(const ospf_lsdb_index_entry_t *entry,
            entry->id == id && entry->adv_router == adv_router;
 }
 
-static int lsdb_key_matches(const libospf_lsa_t *lsa,
-                            libospf_lsa_scope_t scope,
-                            libospf_lsa_type_t type, uint32_t id,
-                            uint32_t adv_router)
-{
-    return lsa->scope == scope && lsa->type == type && lsa->id == id &&
-           lsa->adv_router == adv_router;
-}
-
 static uint32_t lsdb_wire_type_key(const libospf_lsa_t *lsa)
 {
     uint32_t scope_bits;
@@ -99,6 +90,18 @@ static uint32_t lsdb_wire_type_key(const libospf_lsa_t *lsa)
     }
 
     return scope_bits | (uint32_t)lsa->type;
+}
+
+static uint32_t lsdb_wire_type_from_lookup(libospf_lsa_scope_t scope,
+                                           libospf_lsa_type_t type)
+{
+    libospf_lsa_t lsa;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = type;
+    lsa.scope = scope;
+    return lsdb_wire_type_key(&lsa);
 }
 
 static int lsdb_lsa_keys_equal(const libospf_lsa_t *a, const libospf_lsa_t *b)
@@ -434,25 +437,21 @@ libospf_lsdb_lookup(const libospf_lsdb_t *db, libospf_lsa_scope_t scope,
                     libospf_lsa_type_t type, uint32_t id,
                     uint32_t adv_router)
 {
-    ospf_lsdb_impl_t *impl;
+    uint32_t raw_type;
     const libospf_lsa_t *found;
-    size_t i;
 
     if (db == NULL || db->impl == NULL)
         return NULL;
 
-    impl = db->impl;
-    found = NULL;
-    ospf_lock_lock(&impl->lock);
-    for (i = 0; i < impl->count; i++) {
-        if (lsdb_key_matches(&impl->items[i], scope, type, id, adv_router)) {
-            found = &impl->items[i];
-            break;
-        }
-    }
-    ospf_lock_unlock(&impl->lock);
+    found = libospf_lsdb_lookup_raw_type(db, scope, (uint32_t)type, id,
+                                         adv_router);
+    if (found != NULL)
+        return found;
 
-    return found;
+    raw_type = lsdb_wire_type_from_lookup(scope, type);
+    if (raw_type == (uint32_t)type)
+        return NULL;
+    return libospf_lsdb_lookup_raw_type(db, scope, raw_type, id, adv_router);
 }
 
 const libospf_lsa_t *
@@ -534,6 +533,26 @@ size_t libospf_lsdb_count(const libospf_lsdb_t *db)
     count = impl->count;
     ospf_lock_unlock(&impl->lock);
     return count;
+}
+
+libospf_err_t ospf_lsdb_walk_borrowed(const libospf_lsdb_t *db,
+                                      ospf_lsdb_walk_fn fn, void *ctx)
+{
+    ospf_lsdb_impl_t *impl;
+    libospf_err_t rc = LIBOSPF_OK;
+
+    if (db == NULL || db->impl == NULL || fn == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    impl = db->impl;
+    ospf_lock_lock(&impl->lock);
+    for (size_t i = 0; i < impl->count; i++) {
+        rc = fn(&impl->items[i], ctx);
+        if (rc != LIBOSPF_OK)
+            break;
+    }
+    ospf_lock_unlock(&impl->lock);
+    return rc;
 }
 
 libospf_err_t libospf_lsdb_age(libospf_lsdb_t *db, uint16_t seconds)

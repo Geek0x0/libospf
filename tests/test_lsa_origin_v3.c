@@ -1009,6 +1009,66 @@ static void test_v3_router_lsa_transit_link_points_to_dr(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_v3_router_lsa_uses_default_metric_for_zero_cost(void)
+{
+    ospf_interface_t iface;
+    ospf_neighbor_t neighbor;
+    libospf_lsa_t lsa;
+    const uint8_t *link;
+
+    memset(&iface, 0, sizeof(iface));
+    iface.id = 9u;
+    iface.config.type = LIBOSPF_IF_POINT_TO_POINT;
+    iface.config.interface_id = 300u;
+    iface.config.cost = 0u;
+
+    memset(&neighbor, 0, sizeof(neighbor));
+    neighbor.if_id = iface.id;
+    neighbor.router_id = 0x01010101u;
+    neighbor.state = LIBOSPF_NEIGHBOR_FULL;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_build_v3_router_lsa(
+                           0x02020202u, &iface, &neighbor, 1u, &lsa));
+
+    TEST_ASSERT_EQ_SIZE(20u, lsa.body_len);
+    link = lsa.body + 4u;
+    TEST_ASSERT_EQ_INT(10u, get_be16(link + 2u));
+
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_v3_router_lsa_clamps_metric_to_uint16(void)
+{
+    ospf_interface_t iface;
+    ospf_neighbor_t neighbor;
+    libospf_lsa_t lsa;
+    const uint8_t *link;
+
+    memset(&iface, 0, sizeof(iface));
+    iface.id = 9u;
+    iface.config.type = LIBOSPF_IF_POINT_TO_POINT;
+    iface.config.interface_id = 300u;
+    iface.config.cost = 70000u;
+
+    memset(&neighbor, 0, sizeof(neighbor));
+    neighbor.if_id = iface.id;
+    neighbor.router_id = 0x01010101u;
+    neighbor.state = LIBOSPF_NEIGHBOR_FULL;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_build_v3_router_lsa(
+                           0x02020202u, &iface, &neighbor, 1u, &lsa));
+
+    TEST_ASSERT_EQ_SIZE(20u, lsa.body_len);
+    link = lsa.body + 4u;
+    TEST_ASSERT_EQ_INT(65535u, get_be16(link + 2u));
+
+    libospf_lsa_destroy(&lsa);
+}
+
 static void test_v3_intra_area_prefix_originates_for_interface_prefix(void)
 {
     libospf_engine_config_t cfg;
@@ -1278,6 +1338,10 @@ int main(void)
          test_v3_network_lsa_originates_for_dr_with_full_neighbor},
         {"v3 Router-LSA transit link points to DR",
          test_v3_router_lsa_transit_link_points_to_dr},
+        {"v3 Router-LSA uses default metric for zero cost",
+         test_v3_router_lsa_uses_default_metric_for_zero_cost},
+        {"v3 Router-LSA clamps metric to uint16",
+         test_v3_router_lsa_clamps_metric_to_uint16},
         {"v3 intra-area-prefix originates for interface prefix",
          test_v3_intra_area_prefix_originates_for_interface_prefix},
         {"v3 broadcast DR prefix references Network-LSA",

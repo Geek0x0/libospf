@@ -11,12 +11,45 @@
 #define OSPF_V3_LSA_SCOPE_AREA_BITS 0x2000u
 #define OSPF_V3_LSA_SCOPE_AS_BITS 0x4000u
 
+typedef struct ospf_lsdb_index_entry {
+    uint32_t raw_type;
+    uint32_t id;
+    uint32_t adv_router;
+    libospf_lsa_scope_t scope;
+    size_t item_index;
+    int occupied;
+} ospf_lsdb_index_entry_t;
+
 typedef struct ospf_lsdb_impl {
     libospf_lsa_t *items;
     size_t count;
     size_t capacity;
+    ospf_lsdb_index_entry_t *index;
+    size_t index_capacity;
+    size_t index_count;
     ospf_lock_t lock;
 } ospf_lsdb_impl_t;
+
+static uint64_t lsdb_hash_key(libospf_lsa_scope_t scope, uint32_t raw_type,
+                              uint32_t id, uint32_t adv_router)
+{
+    uint64_t h = 1469598103934665603ull;
+
+    h = (h ^ (uint32_t)scope) * 1099511628211ull;
+    h = (h ^ raw_type) * 1099511628211ull;
+    h = (h ^ id) * 1099511628211ull;
+    h = (h ^ adv_router) * 1099511628211ull;
+    return h;
+}
+
+static int lsdb_index_entry_matches(const ospf_lsdb_index_entry_t *entry,
+                                    libospf_lsa_scope_t scope,
+                                    uint32_t raw_type, uint32_t id,
+                                    uint32_t adv_router)
+{
+    return entry->scope == scope && entry->raw_type == raw_type &&
+           entry->id == id && entry->adv_router == adv_router;
+}
 
 static int lsdb_key_matches(const libospf_lsa_t *lsa,
                             libospf_lsa_scope_t scope,
@@ -68,14 +101,6 @@ static uint32_t lsdb_wire_type_key(const libospf_lsa_t *lsa)
     return scope_bits | (uint32_t)lsa->type;
 }
 
-static int lsdb_raw_key_matches(const libospf_lsa_t *lsa,
-                                libospf_lsa_scope_t scope, uint32_t raw_type,
-                                uint32_t id, uint32_t adv_router)
-{
-    return lsa->scope == scope && lsdb_wire_type_key(lsa) == raw_type &&
-           lsa->id == id && lsa->adv_router == adv_router;
-}
-
 static int lsdb_lsa_keys_equal(const libospf_lsa_t *a, const libospf_lsa_t *b)
 {
     return a->scope == b->scope && lsdb_wire_type_key(a) == lsdb_wire_type_key(b) &&
@@ -93,6 +118,138 @@ static size_t lsdb_find_index(const ospf_lsdb_impl_t *impl,
     }
 
     return impl->count;
+}
+
+static int lsdb_index_lookup_slot(const ospf_lsdb_impl_t *impl,
+                                  libospf_lsa_scope_t scope,
+                                  uint32_t raw_type, uint32_t id,
+                                  uint32_t adv_router, size_t *slot)
+{
+    size_t mask;
+    size_t pos;
+
+    if (impl->index_capacity == 0)
+        return 0;
+
+    mask = impl->index_capacity - 1u;
+    pos = (size_t)lsdb_hash_key(scope, raw_type, id, adv_router) & mask;
+    for (size_t probe = 0; probe < impl->index_capacity; probe++) {
+        ospf_lsdb_index_entry_t *entry = &impl->index[pos];
+
+        if (!entry->occupied)
+            return 0;
+        if (lsdb_index_entry_matches(entry, scope, raw_type, id, adv_router)) {
+            *slot = pos;
+            return 1;
+        }
+        pos = (pos + 1u) & mask;
+    }
+
+    return 0;
+}
+
+static libospf_err_t lsdb_index_insert_entry(ospf_lsdb_impl_t *impl,
+                                             size_t item_index)
+{
+    libospf_lsa_t *lsa = &impl->items[item_index];
+    uint32_t raw_type = lsdb_wire_type_key(lsa);
+    size_t mask = impl->index_capacity - 1u;
+    size_t pos = (size_t)lsdb_hash_key(lsa->scope, raw_type, lsa->id,
+                                       lsa->adv_router) & mask;
+
+    for (size_t probe = 0; probe < impl->index_capacity; probe++) {
+        ospf_lsdb_index_entry_t *entry = &impl->index[pos];
+
+        if (!entry->occupied) {
+            entry->scope = lsa->scope;
+            entry->raw_type = raw_type;
+            entry->id = lsa->id;
+            entry->adv_router = lsa->adv_router;
+            entry->item_index = item_index;
+            entry->occupied = 1;
+            impl->index_count++;
+            return LIBOSPF_OK;
+        }
+        if (lsdb_index_entry_matches(entry, lsa->scope, raw_type, lsa->id,
+                                     lsa->adv_router)) {
+            entry->item_index = item_index;
+            return LIBOSPF_OK;
+        }
+        pos = (pos + 1u) & mask;
+    }
+
+    return LIBOSPF_ERR_NOMEM;
+}
+
+static libospf_err_t lsdb_rebuild_index_with_capacity(ospf_lsdb_impl_t *impl,
+                                                      size_t capacity)
+{
+    ospf_lsdb_index_entry_t *old_index = impl->index;
+    size_t old_capacity = impl->index_capacity;
+    size_t old_count = impl->index_count;
+    ospf_lsdb_index_entry_t *index;
+    libospf_err_t rc = LIBOSPF_OK;
+
+    index = libospf_calloc(capacity, sizeof(*index));
+    if (index == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    impl->index = index;
+    impl->index_capacity = capacity;
+    impl->index_count = 0;
+    for (size_t i = 0; i < impl->count; i++) {
+        rc = lsdb_index_insert_entry(impl, i);
+        if (rc != LIBOSPF_OK)
+            break;
+    }
+
+    if (rc != LIBOSPF_OK) {
+        libospf_free(index);
+        impl->index = old_index;
+        impl->index_capacity = old_capacity;
+        impl->index_count = old_count;
+        return rc;
+    }
+
+    libospf_free(old_index);
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t lsdb_rebuild_index_existing(ospf_lsdb_impl_t *impl)
+{
+    if (impl->index_capacity == 0u)
+        return impl->count == 0u ? LIBOSPF_OK : LIBOSPF_ERR_NOMEM;
+
+    memset(impl->index, 0, impl->index_capacity * sizeof(impl->index[0]));
+    impl->index_count = 0;
+    for (size_t i = 0; i < impl->count; i++) {
+        libospf_err_t rc = lsdb_index_insert_entry(impl, i);
+
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t lsdb_ensure_index_capacity(ospf_lsdb_impl_t *impl,
+                                                size_t next_count)
+{
+    size_t capacity = impl->index_capacity == 0 ? 8u : impl->index_capacity;
+
+    if (impl->index_capacity == 0)
+        return lsdb_rebuild_index_with_capacity(impl, capacity);
+
+    if (capacity > next_count * 2u)
+        return LIBOSPF_OK;
+
+    while (capacity <= next_count * 2u) {
+        if (capacity > SIZE_MAX / 2u)
+            return LIBOSPF_ERR_NOMEM;
+        capacity *= 2u;
+    }
+
+    return lsdb_rebuild_index_with_capacity(impl, capacity);
 }
 
 static libospf_err_t lsdb_lsa_clone(libospf_lsa_t *dst,
@@ -184,6 +341,7 @@ void libospf_lsdb_destroy(libospf_lsdb_t *db)
         libospf_lsa_destroy(&impl->items[i]);
 
     libospf_free(impl->items);
+    libospf_free(impl->index);
     ospf_lock_destroy(&impl->lock);
     libospf_free(impl);
     db->impl = NULL;
@@ -205,7 +363,17 @@ libospf_err_t libospf_lsdb_install(libospf_lsdb_t *db,
     libospf_lsa_init(&clone);
 
     ospf_lock_lock(&impl->lock);
-    index = lsdb_find_index(impl, lsa);
+    if (impl->index_capacity != 0u) {
+        size_t slot = 0;
+        uint32_t raw_type = lsdb_wire_type_key(lsa);
+
+        index = lsdb_index_lookup_slot(impl, lsa->scope, raw_type, lsa->id,
+                                       lsa->adv_router, &slot)
+                    ? impl->index[slot].item_index
+                    : impl->count;
+    } else {
+        index = lsdb_find_index(impl, lsa);
+    }
     if (index < impl->count) {
         libospf_lsa_t *existing = &impl->items[index];
 
@@ -231,6 +399,12 @@ libospf_err_t libospf_lsdb_install(libospf_lsdb_t *db,
         return LIBOSPF_OK;
     }
 
+    rc = lsdb_ensure_index_capacity(impl, impl->count + 1u);
+    if (rc != LIBOSPF_OK) {
+        ospf_lock_unlock(&impl->lock);
+        return rc;
+    }
+
     rc = lsdb_ensure_capacity(impl);
     if (rc != LIBOSPF_OK) {
         ospf_lock_unlock(&impl->lock);
@@ -244,6 +418,12 @@ libospf_err_t libospf_lsdb_install(libospf_lsdb_t *db,
     }
 
     impl->items[impl->count] = clone;
+    rc = lsdb_index_insert_entry(impl, impl->count);
+    if (rc != LIBOSPF_OK) {
+        libospf_lsa_destroy(&impl->items[impl->count]);
+        ospf_lock_unlock(&impl->lock);
+        return rc;
+    }
     impl->count++;
     ospf_lock_unlock(&impl->lock);
     return LIBOSPF_OK;
@@ -282,7 +462,7 @@ libospf_lsdb_lookup_raw_type(const libospf_lsdb_t *db,
 {
     ospf_lsdb_impl_t *impl;
     const libospf_lsa_t *found;
-    size_t i;
+    size_t slot = 0;
 
     if (db == NULL || db->impl == NULL)
         return NULL;
@@ -290,12 +470,11 @@ libospf_lsdb_lookup_raw_type(const libospf_lsdb_t *db,
     impl = db->impl;
     found = NULL;
     ospf_lock_lock(&impl->lock);
-    for (i = 0; i < impl->count; i++) {
-        if (lsdb_raw_key_matches(&impl->items[i], scope, raw_type, id,
-                                 adv_router)) {
-            found = &impl->items[i];
-            break;
-        }
+    if (lsdb_index_lookup_slot(impl, scope, raw_type, id, adv_router, &slot)) {
+        size_t item_index = impl->index[slot].item_index;
+
+        if (item_index < impl->count)
+            found = &impl->items[item_index];
     }
     ospf_lock_unlock(&impl->lock);
 
@@ -319,19 +498,22 @@ libospf_err_t libospf_lsdb_remove(libospf_lsdb_t *db,
                                   uint32_t adv_router)
 {
     ospf_lsdb_impl_t *impl;
-    size_t i;
+    size_t slot = 0;
+    libospf_err_t rc;
 
     if (db == NULL || db->impl == NULL)
         return LIBOSPF_ERR_INVALID;
 
     impl = db->impl;
     ospf_lock_lock(&impl->lock);
-    for (i = 0; i < impl->count; i++) {
-        if (lsdb_raw_key_matches(&impl->items[i], scope, raw_type, id,
-                                 adv_router)) {
-            lsdb_remove_index(impl, i);
+    if (lsdb_index_lookup_slot(impl, scope, raw_type, id, adv_router, &slot)) {
+        size_t item_index = impl->index[slot].item_index;
+
+        if (item_index < impl->count) {
+            lsdb_remove_index(impl, item_index);
+            rc = lsdb_rebuild_index_existing(impl);
             ospf_lock_unlock(&impl->lock);
-            return LIBOSPF_OK;
+            return rc;
         }
     }
     ospf_lock_unlock(&impl->lock);
@@ -381,6 +563,7 @@ libospf_err_t libospf_lsdb_remove_maxage(libospf_lsdb_t *db)
 {
     ospf_lsdb_impl_t *impl;
     size_t i = 0;
+    libospf_err_t rc;
 
     if (db == NULL || db->impl == NULL)
         return LIBOSPF_ERR_INVALID;
@@ -394,9 +577,10 @@ libospf_err_t libospf_lsdb_remove_maxage(libospf_lsdb_t *db)
         }
         i++;
     }
+    rc = lsdb_rebuild_index_existing(impl);
     ospf_lock_unlock(&impl->lock);
 
-    return LIBOSPF_OK;
+    return rc;
 }
 
 static void lsdb_snapshot_free_items(const libospf_lsa_t **items, size_t count)

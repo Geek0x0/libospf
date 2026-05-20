@@ -756,6 +756,27 @@ static void test_remove_maxage_removes_only_maxage_entries(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_lsdb_handles_many_raw_key_lookups(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    for (uint32_t i = 0; i < 4096u; i++) {
+        make_lsa(&lsa, i + 1u, i + 1u, 0x80000001u, 0x1111, NULL, 0);
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &lsa));
+        libospf_lsa_destroy(&lsa);
+    }
+    for (uint32_t i = 0; i < 4096u; i++) {
+        const libospf_lsa_t *found =
+            libospf_lsdb_lookup_raw_type(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                         LIBOSPF_LSA_ROUTER, i + 1u, i + 1u);
+        TEST_ASSERT(found != NULL);
+        TEST_ASSERT_EQ_INT(i + 1u, found->id);
+    }
+    libospf_lsdb_destroy(&db);
+}
+
 static void test_scoped_key_lookup_matches_legacy_lookup(void)
 {
     libospf_lsdb_t db;
@@ -869,6 +890,8 @@ int main(void)
          test_maxage_lsa_is_retained_until_explicit_flush_complete},
         {"remove MaxAge removes only MaxAge entries",
          test_remove_maxage_removes_only_maxage_entries},
+        {"LSDB handles many raw key lookups",
+         test_lsdb_handles_many_raw_key_lookups},
         {"scoped key lookup matches legacy lookup",
          test_scoped_key_lookup_matches_legacy_lookup},
         {"null inputs are handled", test_null_inputs_are_handled},

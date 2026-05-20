@@ -498,6 +498,52 @@ static void test_validate_v3_external_lsa_rejects_truncated_forwarding_addr(void
     lsa.body = NULL;
 }
 
+static void test_validate_v3_external_lsa_accepts_referenced_lsa_id(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_EXTERNAL_LSA_MIN_BODY_LEN + 4u] = {0};
+
+    body[4] = 0u;
+    body[6] = 0x20u;
+    body[7] = 0x09u;
+    body[8] = 0x01u;
+    body[9] = 0x02u;
+    body[10] = 0x03u;
+    body[11] = 0x04u;
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_AS_EXTERNAL,
+                          LIBOSPF_LSA_SCOPE_AS, 0x4005u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
+static void test_validate_v3_nssa_lsa_rejects_truncated_referenced_lsa_id(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_EXTERNAL_LSA_MIN_BODY_LEN + 3u] = {0};
+
+    body[4] = 0u;
+    body[6] = 0x20u;
+    body[7] = 0x09u;
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_NSSA,
+                          LIBOSPF_LSA_SCOPE_AREA, 0x2007u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
 static void test_validate_v3_rejects_reserved_scope_bits(void)
 {
     uint8_t reserved_scope_lsa[sizeof(router_lsa_v3)];
@@ -830,6 +876,10 @@ int main(void)
          test_validate_v3_intra_area_prefix_lsa_rejects_bad_ref_type},
         {"validate v3 External-LSA rejects truncated forwarding addr",
          test_validate_v3_external_lsa_rejects_truncated_forwarding_addr},
+        {"validate v3 External-LSA accepts referenced LSA ID",
+         test_validate_v3_external_lsa_accepts_referenced_lsa_id},
+        {"validate v3 NSSA-LSA rejects truncated referenced LSA ID",
+         test_validate_v3_nssa_lsa_rejects_truncated_referenced_lsa_id},
         {"validate v3 rejects reserved scope bits",
          test_validate_v3_rejects_reserved_scope_bits},
         {"v3 lsa write encodes scope for known types",

@@ -3374,6 +3374,148 @@ static void test_nssa_translation_allocation_failure_clears_output(void)
     libospf_lsa_destroy(&translated);
 }
 
+static void test_flush_received_v2_self_lsa_rejects_invalid_inputs(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    libospf_lsa_t received;
+    uint8_t body[4];
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    add_test_v2_p2p_interface(&engine, 0u, 0x0a000002u, &if_id);
+
+    impl = (ospf_engine_impl_t *)engine.impl;
+    iface = &impl->interfaces[0];
+    build_test_router_lsa(&received, cfg.router_id, body, sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_flush_received_v2_self_lsa(NULL, iface,
+                                                              &received));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_flush_received_v2_self_lsa(impl, NULL,
+                                                              &received));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_flush_received_v2_self_lsa(impl, iface,
+                                                              NULL));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_flush_received_v2_self_lsa_skips_non_self_lsa(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    libospf_lsa_t received;
+    uint8_t body[4];
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    add_test_v2_p2p_interface(&engine, 0u, 0x0a000002u, &if_id);
+
+    impl = (ospf_engine_impl_t *)engine.impl;
+    iface = &impl->interfaces[0];
+    build_test_router_lsa(&received, 0x01010101u, body, sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_flush_received_v2_self_lsa(impl, iface,
+                                                              &received));
+    TEST_ASSERT(libospf_lsdb_lookup(test_area_lsdb(impl, 0u),
+                                    LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_ROUTER, 0x01010101u,
+                                    0x01010101u) == NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine,
+                                                   &(libospf_outgoing_t){0}));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_flush_received_v2_self_lsa_installs_maxage_copy(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    libospf_lsa_t received;
+    const libospf_lsa_t *installed;
+    libospf_event_t event;
+    libospf_outgoing_t out;
+    libospf_packet_t packet;
+    uint8_t body[4];
+    size_t consumed = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    add_test_v2_p2p_interface(&engine, 0u, 0x0a000002u, &if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+
+    impl = (ospf_engine_impl_t *)engine.impl;
+    iface = &impl->interfaces[0];
+    drain_events(&engine);
+    build_test_router_lsa(&received, cfg.router_id, body, sizeof(body));
+    received.sequence = 0x80000005u;
+    received.age = 17u;
+    received.checksum = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_checksum(&received, &received.checksum));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_flush_received_v2_self_lsa(impl, iface,
+                                                              &received));
+
+    installed = libospf_lsdb_lookup(test_area_lsdb(impl, 0u),
+                                    LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_ROUTER, cfg.router_id,
+                                    cfg.router_id);
+    TEST_ASSERT(installed != NULL);
+    TEST_ASSERT_EQ_INT(3600u, installed->age);
+    TEST_ASSERT_EQ_INT(0x80000005u, installed->sequence);
+    TEST_ASSERT_EQ_SIZE(sizeof(body), installed->body_len);
+    TEST_ASSERT_MEM_EQ(body, installed->body, sizeof(body));
+
+    libospf_event_init(&event);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_event(&engine, &event));
+    TEST_ASSERT_EQ_INT(LIBOSPF_EVENT_LSA_INSTALLED, event.type);
+    TEST_ASSERT_EQ_INT(if_id, event.if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_ROUTER, event.data.lsa.lsa_type);
+    TEST_ASSERT_EQ_INT(cfg.router_id, event.data.lsa.lsa_id);
+    TEST_ASSERT_EQ_INT(cfg.router_id, event.data.lsa.advertising_router);
+    libospf_event_destroy(&event);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
+    TEST_ASSERT_EQ_INT(if_id, out.if_id);
+    libospf_packet_init(&packet);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&packet, LIBOSPF_VERSION_2,
+                                            out.data, out.len, &consumed));
+    TEST_ASSERT_EQ_INT(out.len, consumed);
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_LS_UPDATE, packet.type);
+    TEST_ASSERT_EQ_INT(1u, packet.body.ls_update.lsa_count);
+    TEST_ASSERT_EQ_INT(3600u, packet.body.ls_update.lsas[0].age);
+    TEST_ASSERT_EQ_INT(0x80000005u, packet.body.ls_update.lsas[0].sequence);
+    libospf_packet_destroy(&packet);
+    libospf_outgoing_destroy(&out);
+
+    libospf_engine_destroy(&engine);
+}
+
 static void test_refresh_advances_negative_sequence_to_zero(void)
 {
     libospf_engine_t engine;
@@ -3565,6 +3707,12 @@ int main(void)
          test_nssa_translation_rejects_malformed_type7_body},
         {"nssa translation allocation failure clears output",
          test_nssa_translation_allocation_failure_clears_output},
+        {"flush received v2 self lsa rejects invalid inputs",
+         test_flush_received_v2_self_lsa_rejects_invalid_inputs},
+        {"flush received v2 self lsa skips non-self lsa",
+         test_flush_received_v2_self_lsa_skips_non_self_lsa},
+        {"flush received v2 self lsa installs MaxAge copy",
+         test_flush_received_v2_self_lsa_installs_maxage_copy},
         {"refresh advances negative sequence to zero",
          test_refresh_advances_negative_sequence_to_zero},
     };

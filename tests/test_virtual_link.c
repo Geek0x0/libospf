@@ -399,6 +399,8 @@ static void virtual_link_requires_normal_transit_area(void)
     libospf_if_id_t if_id = 0;
 
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_add_virtual_link(&engine, &vl_cfg));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
                                                LIBOSPF_AREA_STUB));
@@ -408,6 +410,59 @@ static void virtual_link_requires_normal_transit_area(void)
                        libospf_engine_virtual_link_interface(
                            &engine, vl_cfg.transit_area_id,
                            vl_cfg.endpoint_router_id, &if_id));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void virtual_link_route_update_validates_route_identity(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = valid_engine_config();
+    libospf_virtual_link_config_t vl_cfg = valid_virtual_link_config();
+    libospf_virtual_link_route_t route = valid_virtual_link_route(&vl_cfg);
+    libospf_if_id_t if_id = 99;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_update_virtual_link_route(NULL, &route,
+                                                                &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_update_virtual_link_route(&engine, &route,
+                                                                &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_update_virtual_link_route(&engine, NULL,
+                                                                &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
+
+    route = valid_virtual_link_route(&vl_cfg);
+    route.transit_area_id = 0u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_update_virtual_link_route(&engine, &route,
+                                                                &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
+
+    route = valid_virtual_link_route(&vl_cfg);
+    route.endpoint_router_id = 0u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_update_virtual_link_route(&engine, &route,
+                                                                &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
+
+    route = valid_virtual_link_route(&vl_cfg);
+    route.endpoint_router_id = engine_cfg.router_id;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_update_virtual_link_route(&engine, &route,
+                                                                &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
+
+    route = valid_virtual_link_route(&vl_cfg);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_update_virtual_link_route(&engine, &route,
+                                                                &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
 
     libospf_engine_destroy(&engine);
 }
@@ -1040,6 +1095,39 @@ static void repeated_reachable_updates_do_not_duplicate_interface(void)
     libospf_engine_destroy(&engine);
 }
 
+static void reachable_update_changes_virtual_interface_cost(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = valid_engine_config();
+    libospf_virtual_link_config_t vl_cfg = valid_virtual_link_config();
+    libospf_virtual_link_route_t route = valid_virtual_link_route(&vl_cfg);
+    libospf_if_id_t first_if_id = 0;
+    libospf_if_id_t second_if_id = 0;
+    ospf_interface_t *iface;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_virtual_link(&engine, &vl_cfg));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_update_virtual_link_route(
+                           &engine, &route, &first_if_id));
+    route.cost = 25u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_update_virtual_link_route(
+                           &engine, &route, &second_if_id));
+    TEST_ASSERT_EQ_INT(first_if_id, second_if_id);
+
+    iface = test_find_interface(&engine, first_if_id);
+    TEST_ASSERT(iface != NULL);
+    TEST_ASSERT_EQ_INT(25u, iface->config.cost);
+
+    libospf_engine_destroy(&engine);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -1050,6 +1138,8 @@ int main(void)
          virtual_link_requires_ospfv2_engine},
         {"virtual link requires normal transit area",
          virtual_link_requires_normal_transit_area},
+        {"virtual link route update validates route identity",
+         virtual_link_route_update_validates_route_identity},
         {"virtual link interface query validates identifier",
          virtual_link_interface_query_validates_identifier},
         {"endpoint route creates virtual interface",
@@ -1076,6 +1166,8 @@ int main(void)
          virtual_link_hello_requires_configured_endpoint},
         {"repeated reachable updates do not duplicate interface",
          repeated_reachable_updates_do_not_duplicate_interface},
+        {"reachable update changes virtual interface cost",
+         reachable_update_changes_virtual_interface_cost},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

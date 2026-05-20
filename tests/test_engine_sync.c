@@ -1282,6 +1282,55 @@ static void test_p2p_two_way_queues_initial_db_desc(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_dbdesc_initial_contains_local_lsa_headers(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = {.version_mode =
+                                       LIBOSPF_ENGINE_VERSION_2,
+                                   .router_id = 0x02020202u};
+    libospf_interface_config_t ifcfg = make_v2_p2p_ifcfg();
+    libospf_if_id_t if_id = 0;
+    libospf_lsa_t lsa;
+    uint8_t hello_buf[128];
+    size_t hello_len = 0;
+    libospf_rx_meta_t meta = make_v2_meta(0x0a000001u, 0xe0000005u);
+    libospf_outgoing_t out;
+    libospf_packet_t pkt;
+    size_t consumed = 0;
+
+    build_v2_hello(hello_buf, sizeof(hello_buf), &hello_len, 0x01010101u,
+                   0x02020202u);
+    build_router_lsa(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_install_lsa(&engine, if_id, &lsa));
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+    drain_events(&engine);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello_buf, hello_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, out.data,
+                                            out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_DB_DESC, pkt.type);
+    TEST_ASSERT((pkt.body.db_desc.flags & 0x07u) == 0x07u);
+    TEST_ASSERT_EQ_SIZE(20u, pkt.raw_body_len);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_ROUTER, pkt.raw_body[3]);
+    TEST_ASSERT_EQ_INT(0x01010101u, ospf_get_u32(pkt.raw_body + 4));
+    TEST_ASSERT_EQ_INT(0x01010101u, ospf_get_u32(pkt.raw_body + 8));
+
+    libospf_packet_destroy(&pkt);
+    libospf_outgoing_destroy(&out);
+    libospf_engine_destroy(&engine);
+}
+
 static void test_p2p_repeated_two_way_hello_does_not_queue_second_initial_db_desc(
     void)
 {
@@ -5947,6 +5996,8 @@ int main(void)
          test_broadcast_neighbor_demotes_when_adjacency_no_longer_eligible},
         {"P2P two-way queues initial DBDesc",
          test_p2p_two_way_queues_initial_db_desc},
+        {"initial DBDesc contains local LSA headers",
+         test_dbdesc_initial_contains_local_lsa_headers},
         {"P2P repeated two-way Hello queues initial DBDesc once",
          test_p2p_repeated_two_way_hello_does_not_queue_second_initial_db_desc},
         {"OSPFv2 P2P DBDesc local slave empty exchange reaches Full",

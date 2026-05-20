@@ -213,6 +213,10 @@ typedef struct ospf_neighbor {
     uint32_t request_raw_type;
     uint32_t request_id;
     uint32_t request_adv_router;
+    ospf_lsa_key_t *db_summary;
+    size_t db_summary_count;
+    size_t db_summary_capacity;
+    size_t db_summary_index;
     ospf_lsa_key_t *requests;
     size_t request_count;
     size_t request_capacity;
@@ -322,6 +326,9 @@ libospf_err_t ospf_engine_reserve_initial_db_desc_to_neighbor(
     ospf_engine_impl_t *impl, const ospf_interface_t *iface,
     const ospf_neighbor_t *neighbor, uint32_t sequence,
     ospf_pending_outgoing_t *pending);
+libospf_err_t neighbor_build_db_summary(ospf_engine_impl_t *impl,
+                                        const ospf_interface_t *iface,
+                                        ospf_neighbor_t *neighbor);
 void ospf_engine_commit_pending_outgoing(ospf_engine_impl_t *impl,
                                          ospf_pending_outgoing_t *pending);
 void ospf_engine_abort_pending_outgoing(ospf_pending_outgoing_t *pending);
@@ -338,6 +345,8 @@ libospf_err_t ospf_neighbor_on_db_desc(ospf_engine_impl_t *impl,
                                        uint32_t options, uint8_t flags,
                                        uint32_t sequence, int *was_exstart,
                                        int *accepted_new);
+libospf_err_t ospf_neighbor_db_summary_append(ospf_neighbor_t *neighbor,
+                                              const libospf_lsa_t *lsa);
 libospf_err_t ospf_neighbor_dd_master(const ospf_engine_impl_t *impl,
                                       libospf_if_id_t if_id,
                                       uint32_t router_id,

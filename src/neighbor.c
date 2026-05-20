@@ -218,6 +218,15 @@ static void clear_request_list(ospf_neighbor_t *neighbor)
     neighbor->request_count = 0;
 }
 
+static void clear_db_summary_list(ospf_neighbor_t *neighbor)
+{
+    if (neighbor == NULL)
+        return;
+
+    neighbor->db_summary_count = 0;
+    neighbor->db_summary_index = 0;
+}
+
 static int request_key_matches(const ospf_lsa_key_t *key, uint32_t raw_type,
                                uint32_t id, uint32_t adv_router)
 {
@@ -294,6 +303,54 @@ static libospf_err_t ensure_request_capacity(ospf_neighbor_t *neighbor)
 
     neighbor->requests = grown;
     neighbor->request_capacity = new_capacity;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t ensure_db_summary_capacity(ospf_neighbor_t *neighbor)
+{
+    ospf_lsa_key_t *grown;
+    size_t new_capacity;
+
+    if (neighbor->db_summary_count < neighbor->db_summary_capacity)
+        return LIBOSPF_OK;
+
+    if (neighbor->db_summary_capacity == 0) {
+        new_capacity = 16;
+    } else {
+        if (neighbor->db_summary_capacity > SIZE_MAX / 2u)
+            return LIBOSPF_ERR_NOMEM;
+        new_capacity = neighbor->db_summary_capacity * 2u;
+    }
+    if (new_capacity > SIZE_MAX / sizeof(*neighbor->db_summary))
+        return LIBOSPF_ERR_NOMEM;
+
+    grown = libospf_realloc(neighbor->db_summary,
+                            new_capacity * sizeof(*neighbor->db_summary));
+    if (grown == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    neighbor->db_summary = grown;
+    neighbor->db_summary_capacity = new_capacity;
+    return LIBOSPF_OK;
+}
+
+libospf_err_t ospf_neighbor_db_summary_append(ospf_neighbor_t *neighbor,
+                                              const libospf_lsa_t *lsa)
+{
+    uint32_t raw_type;
+
+    if (neighbor == NULL || lsa == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    if (ensure_db_summary_capacity(neighbor) != LIBOSPF_OK)
+        return LIBOSPF_ERR_NOMEM;
+
+    raw_type = lsa->raw_type != 0u ? lsa->raw_type : (uint32_t)lsa->type;
+    neighbor->db_summary[neighbor->db_summary_count].raw_type = raw_type;
+    neighbor->db_summary[neighbor->db_summary_count].id = lsa->id;
+    neighbor->db_summary[neighbor->db_summary_count].adv_router =
+        lsa->adv_router;
+    neighbor->db_summary_count++;
     return LIBOSPF_OK;
 }
 
@@ -503,6 +560,7 @@ libospf_err_t ospf_neighbor_maybe_start_adjacency(ospf_engine_impl_t *impl,
         return LIBOSPF_OK;
 
     clear_request_list(neighbor);
+    clear_db_summary_list(neighbor);
     neighbor->dd_master = 1;
     neighbor->dd_options = 0x02u;
     neighbor->dd_flags = 0x07u;
@@ -536,6 +594,7 @@ libospf_err_t ospf_neighbor_recalculate_adjacency(
         libospf_err_t rc;
 
         clear_request_list(neighbor);
+        clear_db_summary_list(neighbor);
         neighbor->dd_master = 1;
         neighbor->dd_options = 0x02u;
         neighbor->dd_flags = 0x07u;
@@ -573,6 +632,7 @@ libospf_err_t ospf_neighbor_recalculate_adjacency(
 
         clear_request_list(neighbor);
         neighbor->retrans_count = 0;
+        clear_db_summary_list(neighbor);
         neighbor->dd_master = 0;
         neighbor->dd_options = 0;
         neighbor->dd_flags = 0;
@@ -635,6 +695,7 @@ libospf_err_t ospf_neighbor_restart_exchange(ospf_engine_impl_t *impl,
         return LIBOSPF_OK;
 
     clear_request_list(neighbor);
+    clear_db_summary_list(neighbor);
     return transition_neighbor(impl, neighbor, LIBOSPF_NEIGHBOR_EXSTART);
 }
 
@@ -978,6 +1039,7 @@ libospf_err_t ospf_neighbor_remove_for_interface(ospf_engine_impl_t *impl,
                 event_idx++;
             }
             libospf_free(impl->neighbors[i].requests);
+            libospf_free(impl->neighbors[i].db_summary);
             libospf_free(impl->neighbors[i].retransmissions);
             if (i + 1u < impl->neighbor_count) {
                 memmove(&impl->neighbors[i], &impl->neighbors[i + 1u],

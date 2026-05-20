@@ -181,6 +181,9 @@ static libospf_err_t recalculate_broadcast_adjacencies(ospf_engine_impl_t *impl,
         if (neighbor->state == LIBOSPF_NEIGHBOR_TWO_WAY &&
             ospf_neighbor_should_be_adjacent(impl, iface, neighbor) &&
             iface->config.version == LIBOSPF_VERSION_2) {
+            rc = neighbor_build_db_summary(impl, iface, neighbor);
+            if (rc != LIBOSPF_OK)
+                return rc;
             rc = ospf_engine_reserve_initial_db_desc_to_neighbor(
                 impl, iface, neighbor, sequence, &pending);
             if (rc != LIBOSPF_OK)

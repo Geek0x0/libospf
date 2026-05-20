@@ -166,6 +166,25 @@ static libospf_lsdb_t *engine_lsdb_for_lsa(ospf_engine_impl_t *impl,
     return area != NULL ? &area->lsdb : NULL;
 }
 
+static const libospf_lsdb_t *engine_lsdb_for_lsa_const(
+    const ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    const libospf_lsa_t *lsa)
+{
+    const ospf_area_t *area;
+
+    if (impl == NULL || lsa == NULL)
+        return NULL;
+    if (lsa->scope == LIBOSPF_LSA_SCOPE_AS)
+        return &impl->as_lsdb;
+    if (lsa->scope == LIBOSPF_LSA_SCOPE_LINK && iface != NULL)
+        return &iface->link_lsdb;
+    if (iface == NULL)
+        return NULL;
+
+    area = ospf_area_find_const(impl, iface->config.area_id);
+    return area != NULL ? &area->lsdb : NULL;
+}
+
 static int neighbor_state_at_least(const ospf_engine_impl_t *impl,
                                    libospf_if_id_t if_id, uint32_t router_id,
                                    libospf_neighbor_state_t state)
@@ -1092,10 +1111,155 @@ static libospf_err_t handle_ls_request(ospf_engine_impl_t *impl,
     return queue_ls_update_response(impl, iface, meta, pkt);
 }
 
+static void write_lsa_header_for_dd(libospf_version_t version,
+                                    const libospf_lsa_t *lsa, uint8_t *buf)
+{
+    uint16_t length = lsa->length != 0u
+                          ? lsa->length
+                          : (uint16_t)(20u + lsa->body_len);
+    uint32_t raw_type = lsa->raw_type != 0u ? lsa->raw_type
+                                            : (uint32_t)lsa->type;
+
+    ospf_put_u16(buf, lsa->age);
+    if (version == LIBOSPF_VERSION_3) {
+        ospf_put_u16(buf + 2, (uint16_t)raw_type);
+    } else {
+        buf[2] = lsa->options;
+        buf[3] = (uint8_t)raw_type;
+    }
+    ospf_put_u32(buf + 4, lsa->id);
+    ospf_put_u32(buf + 8, lsa->adv_router);
+    ospf_put_u32(buf + 12, lsa->sequence);
+    ospf_put_u16(buf + 16, lsa->checksum);
+    ospf_put_u16(buf + 18, length);
+}
+
+static libospf_err_t engine_append_db_summary_from_lsdb(
+    ospf_neighbor_t *neighbor, const libospf_lsdb_t *db)
+{
+    libospf_lsdb_snapshot_t snapshot = {0};
+    libospf_err_t rc;
+
+    rc = libospf_lsdb_snapshot(db, &snapshot);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    for (size_t i = 0; i < snapshot.count; i++) {
+        const libospf_lsa_t *lsa = snapshot.items[i];
+
+        if (lsa->age == 3600u)
+            continue;
+        rc = ospf_neighbor_db_summary_append(neighbor, lsa);
+        if (rc != LIBOSPF_OK) {
+            libospf_lsdb_snapshot_destroy(&snapshot);
+            return rc;
+        }
+    }
+
+    libospf_lsdb_snapshot_destroy(&snapshot);
+    return LIBOSPF_OK;
+}
+
+libospf_err_t neighbor_build_db_summary(ospf_engine_impl_t *impl,
+                                        const ospf_interface_t *iface,
+                                        ospf_neighbor_t *neighbor)
+{
+    const ospf_area_t *area;
+    libospf_err_t rc;
+
+    if (impl == NULL || iface == NULL || neighbor == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    neighbor->db_summary_count = 0;
+    neighbor->db_summary_index = 0;
+
+    if (iface->config.version == LIBOSPF_VERSION_3) {
+        rc = engine_append_db_summary_from_lsdb(neighbor, &iface->link_lsdb);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    area = ospf_area_find_const(impl, iface->config.area_id);
+    if (area != NULL) {
+        rc = engine_append_db_summary_from_lsdb(neighbor, &area->lsdb);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    if (ospf_area_lsa_allowed(area, &(libospf_lsa_t){
+                                      .version = iface->config.version,
+                                      .type = LIBOSPF_LSA_AS_EXTERNAL,
+                                      .scope = LIBOSPF_LSA_SCOPE_AS})) {
+        rc = engine_append_db_summary_from_lsdb(neighbor, &impl->as_lsdb);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t fill_db_desc_summary_body(
+    ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    const ospf_neighbor_t *neighbor, libospf_packet_t *packet)
+{
+    const size_t header_len = 20u;
+    size_t body_len;
+    uint8_t *body;
+
+    if (impl == NULL || iface == NULL || neighbor == NULL || packet == NULL)
+        return LIBOSPF_ERR_INVALID;
+    if (neighbor->db_summary_count == 0u)
+        return LIBOSPF_OK;
+    if (neighbor->db_summary_count > SIZE_MAX / header_len)
+        return LIBOSPF_ERR_NOMEM;
+
+    body_len = neighbor->db_summary_count * header_len;
+    if (body_len > UINT16_MAX - LIBOSPF_OSPFV2_HEADER_LEN - 12u)
+        return LIBOSPF_ERR_BUFFER;
+
+    body = libospf_calloc(1u, body_len);
+    if (body == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    for (size_t i = 0; i < neighbor->db_summary_count; i++) {
+        const ospf_lsa_key_t *key = &neighbor->db_summary[i];
+        const libospf_lsa_t *lsa;
+        libospf_lsa_t header_key;
+        const libospf_lsdb_t *lsdb;
+
+        memset(&header_key, 0, sizeof(header_key));
+        header_key.version = iface->config.version;
+        header_key.raw_type = (uint16_t)key->raw_type;
+        header_key.type = lsa_type_from_request_type(iface->config.version,
+                                                     key->raw_type);
+        header_key.scope = lsa_scope_from_request_type(iface->config.version,
+                                                       key->raw_type);
+        lsdb = engine_lsdb_for_lsa_const(impl, iface, &header_key);
+        if (lsdb == NULL) {
+            libospf_free(body);
+            return LIBOSPF_ERR_NOT_FOUND;
+        }
+        lsa = libospf_lsdb_lookup_raw_type(lsdb, header_key.scope,
+                                           key->raw_type, key->id,
+                                           key->adv_router);
+        if (lsa == NULL) {
+            libospf_free(body);
+            return LIBOSPF_ERR_NOT_FOUND;
+        }
+        write_lsa_header_for_dd(iface->config.version, lsa,
+                                body + (i * header_len));
+    }
+
+    packet->raw_body = body;
+    packet->raw_body_len = body_len;
+    return LIBOSPF_OK;
+}
+
 static libospf_err_t queue_db_desc_packet(ospf_engine_impl_t *impl,
                                           const ospf_interface_t *iface,
                                           const libospf_rx_meta_t *meta,
                                           const libospf_packet_t *request,
+                                          const ospf_neighbor_t *neighbor,
                                           uint8_t flags, uint32_t sequence)
 {
     libospf_packet_t response;
@@ -1117,6 +1281,12 @@ static libospf_err_t queue_db_desc_packet(ospf_engine_impl_t *impl,
     response.body.db_desc.options = request->body.db_desc.options;
     response.body.db_desc.flags = flags;
     response.body.db_desc.sequence = sequence;
+
+    rc = fill_db_desc_summary_body(impl, iface, neighbor, &response);
+    if (rc != LIBOSPF_OK) {
+        libospf_packet_destroy(&response);
+        return rc;
+    }
 
     out.if_id = iface->id;
     out.dst = meta->src;
@@ -1153,15 +1323,17 @@ static libospf_err_t queue_db_desc_packet(ospf_engine_impl_t *impl,
 static libospf_err_t queue_db_desc_response(ospf_engine_impl_t *impl,
                                             const ospf_interface_t *iface,
                                             const libospf_rx_meta_t *meta,
-                                            const libospf_packet_t *request)
+                                            const libospf_packet_t *request,
+                                            const ospf_neighbor_t *neighbor)
 {
-    return queue_db_desc_packet(impl, iface, meta, request, 0,
+    return queue_db_desc_packet(impl, iface, meta, request, neighbor, 0,
                                 request->body.db_desc.sequence);
 }
 
 static libospf_err_t queue_initial_db_desc(ospf_engine_impl_t *impl,
                                            const ospf_interface_t *iface,
                                            const libospf_rx_meta_t *meta,
+                                           const ospf_neighbor_t *neighbor,
                                            uint32_t sequence)
 {
     libospf_packet_t packet;
@@ -1183,6 +1355,12 @@ static libospf_err_t queue_initial_db_desc(ospf_engine_impl_t *impl,
     packet.body.db_desc.options = 0x02u;
     packet.body.db_desc.flags = 0x07u;
     packet.body.db_desc.sequence = sequence;
+
+    rc = fill_db_desc_summary_body(impl, iface, neighbor, &packet);
+    if (rc != LIBOSPF_OK) {
+        libospf_packet_destroy(&packet);
+        return rc;
+    }
 
     out.if_id = iface->id;
     out.dst = meta->src;
@@ -1218,7 +1396,8 @@ static libospf_err_t queue_initial_db_desc(ospf_engine_impl_t *impl,
 
 static libospf_err_t reserve_initial_db_desc(
     ospf_engine_impl_t *impl, const ospf_interface_t *iface,
-    const libospf_rx_meta_t *meta, uint32_t sequence,
+    const libospf_rx_meta_t *meta, const ospf_neighbor_t *neighbor,
+    uint32_t sequence,
     ospf_pending_outgoing_t *pending)
 {
     libospf_packet_t packet;
@@ -1246,6 +1425,13 @@ static libospf_err_t reserve_initial_db_desc(
     packet.body.db_desc.options = 0x02u;
     packet.body.db_desc.flags = 0x07u;
     packet.body.db_desc.sequence = sequence;
+
+    rc = fill_db_desc_summary_body(impl, iface, neighbor, &packet);
+    if (rc != LIBOSPF_OK) {
+        libospf_packet_destroy(&packet);
+        ospf_engine_abort_pending_outgoing(pending);
+        return rc;
+    }
 
     pending->out->if_id = iface->id;
     pending->out->dst = meta->src;
@@ -1331,7 +1517,8 @@ libospf_err_t ospf_engine_reserve_initial_db_desc_to_neighbor(
         return LIBOSPF_ERR_INVALID;
     }
 
-    return reserve_initial_db_desc(impl, iface, &meta, sequence, pending);
+    return reserve_initial_db_desc(impl, iface, &meta, neighbor, sequence,
+                                   pending);
 }
 
 static uint32_t lsa_header_raw_type(libospf_version_t version,
@@ -1549,6 +1736,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
     int queue_slave_ack = 0;
     int pending_requests = 0;
     uint32_t master_sequence = 0;
+    ospf_neighbor_t *neighbor;
 
     if (iface->config.mtu != 0 &&
         pkt->body.db_desc.interface_mtu > iface->config.mtu) {
@@ -1574,9 +1762,13 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
     if (rc != LIBOSPF_OK)
         return rc;
 
+    neighbor = find_neighbor(impl, iface->id, pkt->header.router_id);
+    if (neighbor == NULL)
+        return LIBOSPF_ERR_NOT_FOUND;
+
     queue_slave_ack = !is_master;
     if (queue_slave_ack) {
-        rc = queue_db_desc_response(impl, iface, meta, pkt);
+        rc = queue_db_desc_response(impl, iface, meta, pkt, neighbor);
         if (rc != LIBOSPF_OK)
             return rc;
     }
@@ -1591,7 +1783,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
                 impl, iface->id, pkt->header.router_id, &master_sequence);
             if (rc != LIBOSPF_OK)
                 return rc;
-            rc = queue_db_desc_packet(impl, iface, meta, pkt, 0,
+            rc = queue_db_desc_packet(impl, iface, meta, pkt, neighbor, 0,
                                       master_sequence);
             if (rc != LIBOSPF_OK)
                 return rc;
@@ -1601,7 +1793,8 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
             impl, iface->id, pkt->header.router_id, &master_sequence);
         if (rc != LIBOSPF_OK)
             return rc;
-        rc = queue_db_desc_packet(impl, iface, meta, pkt, 0, master_sequence);
+        rc = queue_db_desc_packet(impl, iface, meta, pkt, neighbor, 0,
+                                  master_sequence);
         if (rc != LIBOSPF_OK)
             return rc;
     }
@@ -2334,6 +2527,7 @@ void libospf_engine_destroy(libospf_engine_t *engine)
     }
     for (i = 0; i < impl->neighbor_count; i++) {
         libospf_free(impl->neighbors[i].requests);
+        libospf_free(impl->neighbors[i].db_summary);
         libospf_free(impl->neighbors[i].retransmissions);
     }
     libospf_free(impl->neighbors);
@@ -2658,14 +2852,28 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
         if (!was_two_way_or_higher) {
             if (current_iface->config.type == LIBOSPF_IF_POINT_TO_POINT ||
                 current_iface->config.type == LIBOSPF_IF_VIRTUAL_LINK) {
-                rc = reserve_initial_db_desc(impl, current_iface, meta,
-                                             dd_sequence, &pending_db_desc);
-                if (rc != LIBOSPF_OK) {
-                    ospf_lock_unlock(&impl->lock);
-                    libospf_packet_destroy(&pkt);
-                    return rc;
+                ospf_neighbor_t *neighbor =
+                    find_neighbor(impl, current_iface->id,
+                                  pkt.header.router_id);
+
+                if (neighbor != NULL) {
+                    rc = neighbor_build_db_summary(impl, current_iface,
+                                                   neighbor);
+                    if (rc != LIBOSPF_OK) {
+                        ospf_lock_unlock(&impl->lock);
+                        libospf_packet_destroy(&pkt);
+                        return rc;
+                    }
+                    rc = reserve_initial_db_desc(impl, current_iface, meta,
+                                                 neighbor, dd_sequence,
+                                                 &pending_db_desc);
+                    if (rc != LIBOSPF_OK) {
+                        ospf_lock_unlock(&impl->lock);
+                        libospf_packet_destroy(&pkt);
+                        return rc;
+                    }
+                    adjacency_db_desc_reserved = 1;
                 }
-                adjacency_db_desc_reserved = 1;
             }
             rc = ospf_neighbor_maybe_start_adjacency(
                 impl, current_iface, pkt.header.router_id, dd_sequence,
@@ -2679,8 +2887,23 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
         }
         if (adjacency_started) {
             if (!adjacency_db_desc_reserved) {
+                ospf_neighbor_t *neighbor =
+                    find_neighbor(impl, current_iface->id,
+                                  pkt.header.router_id);
+
+                if (neighbor == NULL) {
+                    ospf_lock_unlock(&impl->lock);
+                    libospf_packet_destroy(&pkt);
+                    return LIBOSPF_ERR_NOT_FOUND;
+                }
+                rc = neighbor_build_db_summary(impl, current_iface, neighbor);
+                if (rc != LIBOSPF_OK) {
+                    ospf_lock_unlock(&impl->lock);
+                    libospf_packet_destroy(&pkt);
+                    return rc;
+                }
                 rc = queue_initial_db_desc(impl, current_iface, meta,
-                                           dd_sequence);
+                                           neighbor, dd_sequence);
                 if (rc != LIBOSPF_OK) {
                     ospf_lock_unlock(&impl->lock);
                     libospf_packet_destroy(&pkt);

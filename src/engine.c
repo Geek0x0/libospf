@@ -2357,7 +2357,8 @@ static libospf_err_t handle_ls_ack(ospf_engine_impl_t *impl,
 static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
                                                  ospf_interface_t *iface,
                                                  ospf_neighbor_t *neighbor,
-                                                 uint64_t now_ms)
+                                                 uint64_t now_ms,
+                                                 int *queued)
 {
     libospf_packet_t update;
     libospf_packet_io_context_t ctx;
@@ -2367,7 +2368,11 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
     size_t offset = 4u;
     size_t due_count = 0;
     size_t written = 0;
+    const libospf_addr_t *batch_dst = NULL;
     libospf_err_t rc;
+
+    if (queued != NULL)
+        *queued = 0;
 
     for (size_t i = 0; i < neighbor->retrans_count; i++) {
         const ospf_retrans_entry_t *entry = &neighbor->retransmissions[i];
@@ -2377,6 +2382,10 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
         libospf_lsa_scope_t scope;
 
         if (entry->next_rxmt_ms > now_ms)
+            continue;
+        if (batch_dst == NULL)
+            batch_dst = &entry->dst;
+        else if (!ospf_addr_active_equal(&entry->dst, batch_dst))
             continue;
 
         scope = lsa_scope_from_request_type(iface->config.version,
@@ -2395,7 +2404,7 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
         due_count++;
     }
 
-    if (due_count == 0)
+    if (due_count == 0 || batch_dst == NULL)
         return LIBOSPF_OK;
 
     raw_body = libospf_malloc(raw_body_len);
@@ -2413,6 +2422,8 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
         size_t lsa_len = 0;
 
         if (entry->next_rxmt_ms > now_ms)
+            continue;
+        if (!ospf_addr_active_equal(&entry->dst, batch_dst))
             continue;
 
         scope = lsa_scope_from_request_type(iface->config.version,
@@ -2452,7 +2463,7 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
     update.raw_body_len = raw_body_len;
 
     out.if_id = iface->id;
-    out.dst = neighbor->retransmissions[0].dst;
+    out.dst = *batch_dst;
     out.ttl = 1;
     if (iface->config.version == LIBOSPF_VERSION_3) {
         ctx.src = iface->config.tx_src;
@@ -2487,6 +2498,8 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
     rc = enqueue_outgoing(impl, &out);
     if (rc != LIBOSPF_OK)
         libospf_outgoing_destroy(&out);
+    else if (queued != NULL)
+        *queued = 1;
     return rc;
 }
 
@@ -2506,8 +2519,8 @@ static libospf_err_t flush_due_delayed_acks(ospf_engine_impl_t *impl,
     while (i < impl->delayed_ack_count) {
         ospf_delayed_ack_entry_t *entry = &impl->delayed_acks[i];
         ospf_interface_t *iface;
-        libospf_lsa_t headers[LIBOSPF_MAX_PACKET_LEN / OSPF_LSA_HEADER_LEN];
-        size_t remove_indexes[LIBOSPF_MAX_PACKET_LEN / OSPF_LSA_HEADER_LEN];
+        libospf_lsa_t *headers = NULL;
+        size_t *remove_indexes = NULL;
         size_t max_header_count;
         size_t header_count = 0;
         size_t remove_count = 0;
@@ -2525,6 +2538,14 @@ static libospf_err_t flush_due_delayed_acks(ospf_engine_impl_t *impl,
             continue;
         }
         max_header_count = lsa_ack_max_header_count(iface->config.version);
+        headers = libospf_calloc(max_header_count, sizeof(*headers));
+        remove_indexes = libospf_calloc(max_header_count,
+                                        sizeof(*remove_indexes));
+        if (headers == NULL || remove_indexes == NULL) {
+            libospf_free(remove_indexes);
+            libospf_free(headers);
+            return LIBOSPF_ERR_NOMEM;
+        }
 
         headers[header_count++] = entry->header;
         remove_indexes[remove_count++] = i;
@@ -2544,10 +2565,15 @@ static libospf_err_t flush_due_delayed_acks(ospf_engine_impl_t *impl,
 
         rc = queue_lsa_ack_headers(impl, iface, &entry->dst, entry->instance_id,
                                    headers, header_count);
-        if (rc != LIBOSPF_OK)
+        if (rc != LIBOSPF_OK) {
+            libospf_free(remove_indexes);
+            libospf_free(headers);
             return rc;
+        }
         while (remove_count > 0u)
             remove_delayed_ack_at(impl, remove_indexes[--remove_count]);
+        libospf_free(remove_indexes);
+        libospf_free(headers);
     }
 
     return LIBOSPF_OK;
@@ -3188,10 +3214,16 @@ libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
         for (i = 0; i < impl->neighbor_count; i++) {
             ospf_neighbor_t *neighbor = &impl->neighbors[i];
             ospf_interface_t *iface = find_interface(impl, neighbor->if_id);
+            int queued;
 
             if (iface == NULL || neighbor->state < LIBOSPF_NEIGHBOR_EXCHANGE)
                 continue;
-            rc = queue_retransmission_update(impl, iface, neighbor, now_ms);
+            do {
+                rc = queue_retransmission_update(impl, iface, neighbor,
+                                                 now_ms, &queued);
+                if (rc != LIBOSPF_OK)
+                    break;
+            } while (queued);
             if (rc != LIBOSPF_OK)
                 break;
         }

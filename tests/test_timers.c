@@ -208,6 +208,43 @@ static void build_ls_request_pair(uint8_t *buf, size_t buf_len,
     libospf_packet_destroy(&pkt);
 }
 
+static void build_ls_request(uint8_t *buf, size_t buf_len, size_t *written,
+                             const libospf_lsa_t *lsa)
+{
+    libospf_packet_t pkt;
+    libospf_ls_request_entry_t request;
+
+    memset(&request, 0, sizeof(request));
+    request.type = LIBOSPF_LSA_ROUTER;
+    request.id = lsa->id;
+    request.adv_router = lsa->adv_router;
+
+    libospf_packet_init(&pkt);
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_LS_REQ;
+    pkt.raw_type = LIBOSPF_PACKET_LS_REQ;
+    pkt.header.router_id = 0x01010101u;
+    pkt.header.area_id = 0;
+    pkt.body.ls_req.request_count = 1;
+    pkt.body.ls_req.requests = &request;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, buf, buf_len, written));
+
+    pkt.body.ls_req.request_count = 0;
+    pkt.body.ls_req.requests = NULL;
+    libospf_packet_destroy(&pkt);
+}
+
+static void assert_ipv4_addr(const libospf_addr_t *addr, uint8_t a, uint8_t b,
+                             uint8_t c, uint8_t d)
+{
+    TEST_ASSERT_EQ_INT(LIBOSPF_ADDR_FAMILY_IPV4, addr->family);
+    TEST_ASSERT_EQ_INT(a, addr->bytes.ipv4[0]);
+    TEST_ASSERT_EQ_INT(b, addr->bytes.ipv4[1]);
+    TEST_ASSERT_EQ_INT(c, addr->bytes.ipv4[2]);
+    TEST_ASSERT_EQ_INT(d, addr->bytes.ipv4[3]);
+}
+
 static void build_ls_ack(uint8_t *buf, size_t buf_len, size_t *written,
                          const libospf_lsa_t *lsa)
 {
@@ -495,6 +532,85 @@ static void test_tick_retransmits_only_unacked_ls_request_response_lsa(void)
 
     libospf_packet_destroy(&pkt);
     libospf_outgoing_destroy(&out);
+    first.body = NULL;
+    first.body_len = 0;
+    second.body = NULL;
+    second.body_len = 0;
+    libospf_lsa_destroy(&first);
+    libospf_lsa_destroy(&second);
+    libospf_engine_destroy(&engine);
+}
+
+static void test_tick_retransmits_ls_request_responses_by_destination(void)
+{
+    libospf_engine_t engine;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_lsa_t first;
+    libospf_lsa_t second;
+    uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u + 24u + 24u];
+    uint8_t first_request[LIBOSPF_OSPFV2_HEADER_LEN + 12u];
+    uint8_t second_request[LIBOSPF_OSPFV2_HEADER_LEN + 12u];
+    size_t update_len = 0;
+    size_t first_request_len = 0;
+    size_t second_request_len = 0;
+    libospf_outgoing_t first_out;
+    libospf_outgoing_t second_out;
+    libospf_outgoing_t extra_out;
+
+    init_engine(&engine, 0x02020202u);
+    add_v2_interface(&engine, &if_id, 10000, 40000);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+
+    build_router_lsa_with_id(&first, 0x01010101u);
+    build_router_lsa_with_id(&second, 0x02020202u);
+    build_ls_update_pair(update, sizeof(update), &update_len, &first, &second);
+    build_ls_request(first_request, sizeof(first_request), &first_request_len,
+                     &first);
+    build_ls_request(second_request, sizeof(second_request),
+                     &second_request_len, &second);
+
+    init_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+    drain_events(&engine);
+    while (libospf_engine_pop_outgoing(&engine, &extra_out) == LIBOSPF_OK)
+        libospf_outgoing_destroy(&extra_out);
+
+    meta.src.bytes.ipv4[3] = 2;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   first_request,
+                                                   first_request_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &extra_out));
+    libospf_outgoing_destroy(&extra_out);
+
+    meta.src.bytes.ipv4[3] = 3;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   second_request,
+                                                   second_request_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &extra_out));
+    libospf_outgoing_destroy(&extra_out);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 5000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &first_out));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &second_out));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine, &extra_out));
+    assert_ipv4_addr(&first_out.dst, 192, 0, 2, 2);
+    assert_ipv4_addr(&second_out.dst, 192, 0, 2, 3);
+
+    libospf_outgoing_destroy(&second_out);
+    libospf_outgoing_destroy(&first_out);
     first.body = NULL;
     first.body_len = 0;
     second.body = NULL;
@@ -832,6 +948,8 @@ int main(void)
          test_tick_neighbor_dead_deadline_transitions_down},
         {"tick retransmits only unacked LSRequest response LSA",
          test_tick_retransmits_only_unacked_ls_request_response_lsa},
+        {"tick retransmits LSRequest responses by destination",
+         test_tick_retransmits_ls_request_responses_by_destination},
         {"tick sends due delayed LSAck", test_tick_sends_due_delayed_lsa_ack},
         {"tick groups due delayed LSAcks",
          test_tick_groups_due_delayed_lsa_acks},

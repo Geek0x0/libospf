@@ -189,6 +189,7 @@ static libospf_err_t feed_hello(libospf_engine_t *engine,
     pkt.header.router_id = router_id;
     pkt.header.area_id = 0u;
     pkt.body.hello.hello_interval = 10u;
+    pkt.body.hello.options = 0x02u;
     pkt.body.hello.dead_interval = 40u;
     pkt.body.hello.neighbor_count = 1u;
     pkt.body.hello.neighbors = neighbors;

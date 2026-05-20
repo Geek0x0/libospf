@@ -143,6 +143,7 @@ static void build_v2_hello(uint8_t *buf, size_t buf_len, size_t *written)
     pkt.header.router_id = 0x01010101u;
     pkt.body.hello.network_mask = 0xffffff00u;
     pkt.body.hello.hello_interval = 10u;
+    pkt.body.hello.options = 0x02u;
     pkt.body.hello.dead_interval = 40u;
     pkt.body.hello.neighbor_count = 1u;
     pkt.body.hello.neighbors = &neighbor;

@@ -461,7 +461,7 @@ libospf_err_t ospf_neighbor_on_hello(ospf_engine_impl_t *impl,
 
     if (!virtual_link_neighbor_allowed(impl, iface->id,
                                        pkt->header.router_id))
-        return LIBOSPF_OK;
+        return LIBOSPF_ERR_NOT_FOUND;
 
     neighbor = find_neighbor(impl, iface->id, pkt->header.router_id);
     if (neighbor == NULL) {

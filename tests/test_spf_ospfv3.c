@@ -1645,7 +1645,7 @@ static void test_spf_v3_rejects_external_lsa_with_extra_bytes(void)
 {
     libospf_lsa_t external_lsa;
     uint8_t prefix[16] = {0};
-    uint8_t external_body[13];
+    uint8_t external_body[17] = {0};
     const libospf_lsa_t *items[1];
 
     set_v6(prefix, 0x2001u, 0x0db8u, 0x99u, 0u, 0u, 0u, 0u, 0u);

@@ -38,6 +38,89 @@ static void spf_ipv4_set(libospf_addr_t *addr, uint32_t value)
     addr->bytes.ipv4[3] = (uint8_t)value;
 }
 
+static libospf_err_t spf_heap_push(ospf_spf_heap_t *heap, size_t vertex,
+                                   uint32_t distance)
+{
+    size_t index;
+
+    if (heap == NULL)
+        return LIBOSPF_ERR_INVALID;
+    if (heap->count == heap->capacity) {
+        size_t capacity = heap->capacity == 0u ? 16u : heap->capacity * 2u;
+        ospf_spf_heap_node_t *nodes;
+
+        if (capacity < heap->capacity)
+            return LIBOSPF_ERR_NOMEM;
+        nodes = libospf_realloc(heap->nodes, capacity * sizeof(*nodes));
+        if (nodes == NULL)
+            return LIBOSPF_ERR_NOMEM;
+        heap->nodes = nodes;
+        heap->capacity = capacity;
+    }
+
+    index = heap->count++;
+    while (index > 0u) {
+        size_t parent = (index - 1u) / 2u;
+
+        if (heap->nodes[parent].distance < distance ||
+            (heap->nodes[parent].distance == distance &&
+             heap->nodes[parent].vertex <= vertex))
+            break;
+        heap->nodes[index] = heap->nodes[parent];
+        index = parent;
+    }
+    heap->nodes[index].vertex = vertex;
+    heap->nodes[index].distance = distance;
+    return LIBOSPF_OK;
+}
+
+static int spf_heap_pop(ospf_spf_heap_t *heap, size_t *vertex,
+                        uint32_t *distance)
+{
+    ospf_spf_heap_node_t root;
+    ospf_spf_heap_node_t last;
+    size_t index = 0u;
+
+    if (heap == NULL || vertex == NULL || distance == NULL ||
+        heap->count == 0u)
+        return 0;
+
+    root = heap->nodes[0];
+    last = heap->nodes[--heap->count];
+    while (index * 2u + 1u < heap->count) {
+        size_t child = index * 2u + 1u;
+        size_t right = child + 1u;
+
+        if (right < heap->count &&
+            (heap->nodes[right].distance < heap->nodes[child].distance ||
+             (heap->nodes[right].distance == heap->nodes[child].distance &&
+              heap->nodes[right].vertex < heap->nodes[child].vertex)))
+            child = right;
+        if (last.distance < heap->nodes[child].distance ||
+            (last.distance == heap->nodes[child].distance &&
+             last.vertex <= heap->nodes[child].vertex))
+            break;
+        heap->nodes[index] = heap->nodes[child];
+        index = child;
+    }
+    if (heap->count != 0u)
+        heap->nodes[index] = last;
+
+    *vertex = root.vertex;
+    *distance = root.distance;
+    return 1;
+}
+
+static void spf_heap_destroy(ospf_spf_heap_t *heap)
+{
+    if (heap == NULL)
+        return;
+    libospf_free(heap->nodes);
+    heap->nodes = NULL;
+    heap->count = 0u;
+    heap->capacity = 0u;
+}
+
 static int spf_mask_prefix_len(uint32_t mask, uint8_t *prefix_len)
 {
     uint8_t len = 0;
@@ -358,10 +441,12 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                       size_t *network_parent, uint32_t *router_first_hop,
                       uint32_t *network_first_hop)
 {
+    ospf_spf_heap_t heap = {0};
     int *done;
     size_t total = router_count + network_count;
     size_t root;
     size_t i;
+    libospf_err_t rc;
 
     root = spf_router_index_lookup(router_index, router_count, root_router_id);
     for (i = 0; i < router_count; i++)
@@ -385,27 +470,18 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
         return LIBOSPF_ERR_NOMEM;
 
     router_distances[root] = 0u;
+    rc = spf_heap_push(&heap, root, 0u);
+    if (rc != LIBOSPF_OK)
+        goto done;
     for (;;) {
-        size_t v = total;
-        uint32_t best = UINT32_MAX;
+        size_t v;
+        uint32_t best;
 
-        for (i = 0; i < router_count; i++) {
-            if (!done[i] && router_distances[i] < best) {
-                best = router_distances[i];
-                v = i;
-            }
-        }
-        for (i = 0; i < network_count; i++) {
-            size_t index = router_count + i;
-
-            if (!done[index] && network_distances[i] < best) {
-                best = network_distances[i];
-                v = index;
-            }
-        }
-
-        if (v == total)
+        if (!spf_heap_pop(&heap, &v, &best))
             break;
+
+        if (done[v])
+            continue;
 
         done[v] = 1;
 
@@ -416,8 +492,8 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
 
             if (lsa->body == NULL ||
                 lsa->body_len < OSPF_V2_ROUTER_LSA_BASE_LEN) {
-                libospf_free(done);
-                return LIBOSPF_ERR_BAD_LEN;
+                rc = LIBOSPF_ERR_BAD_LEN;
+                goto done;
             }
 
             links = spf_get_u16(lsa->body + 2);
@@ -428,8 +504,8 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                     spf_router_lsa_next_link(lsa, &offset, &link);
 
                 if (err != LIBOSPF_OK) {
-                    libospf_free(done);
-                    return err;
+                    rc = err;
+                    goto done;
                 }
 
                 metric = spf_get_u16(link + 10);
@@ -445,19 +521,24 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                     err = spf_router_lsa_find_p2p_link_data(
                         routers[w], lsa->id, &reverse, &reverse_link_data);
                     if (err != LIBOSPF_OK) {
-                        libospf_free(done);
-                        return err;
+                        rc = err;
+                        goto done;
                     }
                     if (!reverse)
                         continue;
 
                     if (UINT32_MAX - best >= metric &&
                         best + metric < router_distances[w]) {
-                        router_distances[w] = best + metric;
+                        uint32_t candidate = best + metric;
+
+                        router_distances[w] = candidate;
                         router_parent[w] = v;
                         router_first_hop[w] =
                             v == root ? spf_get_u32(link + 4)
                                       : router_first_hop[v];
+                        rc = spf_heap_push(&heap, w, candidate);
+                        if (rc != LIBOSPF_OK)
+                            goto done;
                     }
                 } else if (link[8] == OSPF_V2_ROUTER_LINK_TYPE_TRANSIT) {
                     size_t w = spf_network_index_lookup(
@@ -470,26 +551,32 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                     err = spf_network_lsa_has_attached_router(
                         networks[w], lsa->id, &attached);
                     if (err != LIBOSPF_OK) {
-                        libospf_free(done);
-                        return err;
+                        rc = err;
+                        goto done;
                     }
                     if (!attached)
                         continue;
 
                     if (UINT32_MAX - best >= metric &&
                         best + metric < network_distances[w]) {
-                        network_distances[w] = best + metric;
+                        uint32_t candidate = best + metric;
+
+                        network_distances[w] = candidate;
                         network_parent[w] = v;
                         network_first_hop[w] =
                             v == root ? spf_get_u32(link)
                                       : router_first_hop[v];
+                        rc = spf_heap_push(&heap, router_count + w,
+                                           candidate);
+                        if (rc != LIBOSPF_OK)
+                            goto done;
                     }
                 }
             }
 
             if (spf_router_lsa_finish_links(lsa, offset) != LIBOSPF_OK) {
-                libospf_free(done);
-                return LIBOSPF_ERR_BAD_LEN;
+                rc = LIBOSPF_ERR_BAD_LEN;
+                goto done;
             }
         } else {
             size_t n = v - router_count;
@@ -499,8 +586,8 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
             if (lsa->body == NULL ||
                 lsa->body_len < OSPF_V2_NETWORK_LSA_BASE_LEN ||
                 ((lsa->body_len - OSPF_V2_NETWORK_LSA_BASE_LEN) % 4u) != 0u) {
-                libospf_free(done);
-                return LIBOSPF_ERR_BAD_LEN;
+                rc = LIBOSPF_ERR_BAD_LEN;
+                goto done;
             }
 
             for (offset = OSPF_V2_NETWORK_LSA_BASE_LEN;
@@ -518,8 +605,8 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                 err = spf_router_lsa_find_transit_link_data(
                     routers[w], lsa->id, &reverse, &reverse_link_data);
                 if (err != LIBOSPF_OK) {
-                    libospf_free(done);
-                    return err;
+                    rc = err;
+                    goto done;
                 }
                 if (reverse && best < router_distances[w]) {
                     router_distances[w] = best;
@@ -527,13 +614,19 @@ spf_compute_distances(const libospf_lsa_t **routers, size_t router_count,
                     router_first_hop[w] =
                         network_parent[n] == root ? reverse_link_data
                                                   : network_first_hop[n];
+                    rc = spf_heap_push(&heap, w, best);
+                    if (rc != LIBOSPF_OK)
+                        goto done;
                 }
             }
         }
     }
 
+    rc = LIBOSPF_OK;
+done:
+    spf_heap_destroy(&heap);
     libospf_free(done);
-    return LIBOSPF_OK;
+    return rc;
 }
 
 static libospf_err_t spf_count_router_routes(const libospf_lsa_t *lsa,

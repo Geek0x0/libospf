@@ -1684,6 +1684,49 @@ static void test_spf_v2_large_chain_completes_and_finds_last_stub(void)
     destroy_generated_snapshot(&snapshot);
 }
 
+static void test_spf_v2_large_chain_allocation_failure_does_not_emit_routes(void)
+{
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    unsigned int fail_offset;
+
+    for (fail_offset = 0; fail_offset < 10u; fail_offset++) {
+        libospf_spf_context_t ctx = {0};
+        libospf_spf_config_t cfg;
+        libospf_lsdb_snapshot_t snapshot;
+        libospf_route_t route = {0};
+
+        build_v2_chain_snapshot(256u, &snapshot);
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.version = LIBOSPF_VERSION_2;
+        cfg.router_id = 1u;
+        alloc_tracker_reset(&tracker);
+        set_test_allocator(&tracker, &allocator);
+
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_init(&ctx, &cfg));
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                           libospf_spf_load_lsdb_snapshot(&ctx, &snapshot));
+
+        tracker.fail_after = tracker.allocs + fail_offset;
+        TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM, libospf_spf_run(&ctx));
+        TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                           libospf_spf_pop_route(&ctx, &route));
+
+        libospf_spf_destroy(&ctx);
+        libospf_allocator_reset();
+        destroy_generated_snapshot(&snapshot);
+    }
+}
+
+static void test_spf_internal_heap_type_initializes_empty(void)
+{
+    ospf_spf_heap_t heap = {0};
+
+    TEST_ASSERT(heap.nodes == NULL);
+    TEST_ASSERT_EQ_SIZE(0, heap.count);
+    TEST_ASSERT_EQ_SIZE(0, heap.capacity);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -1752,6 +1795,10 @@ int main(void)
          test_spf_v2_run_allocation_failure_does_not_emit_routes},
         {"spf v2 large chain completes and finds last stub",
          test_spf_v2_large_chain_completes_and_finds_last_stub},
+        {"spf v2 large chain allocation failure does not emit routes",
+         test_spf_v2_large_chain_allocation_failure_does_not_emit_routes},
+        {"spf internal heap type initializes empty",
+         test_spf_internal_heap_type_initializes_empty},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

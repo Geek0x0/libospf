@@ -11,6 +11,17 @@ typedef struct ospf_spf_router_reachability {
     uint32_t first_hop;
 } ospf_spf_router_reachability_t;
 
+typedef struct ospf_spf_heap_node {
+    size_t vertex;
+    uint32_t distance;
+} ospf_spf_heap_node_t;
+
+typedef struct ospf_spf_heap {
+    ospf_spf_heap_node_t *nodes;
+    size_t count;
+    size_t capacity;
+} ospf_spf_heap_t;
+
 libospf_err_t ospf_spf_run_v2(ospf_spf_impl_t *impl);
 libospf_err_t ospf_spf_run_v3(ospf_spf_impl_t *impl);
 const libospf_spf_config_t *ospf_spf_config(const ospf_spf_impl_t *impl);

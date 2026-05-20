@@ -6,11 +6,40 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define TEST_V3_ROUTER_LSA_BASE_LEN 4u
+#define TEST_V3_NETWORK_LSA_BASE_LEN 4u
+#define TEST_V3_LINK_LSA_BASE_LEN 24u
+#define TEST_V3_INTRA_AREA_PREFIX_LSA_BASE_LEN 12u
+#define TEST_V3_EXTERNAL_LSA_MIN_BODY_LEN 8u
+
 static const uint8_t router_lsa_v3[24] = {
     0x00, 0x01, 0x20, 0x01, 0x00, 0x00, 0x00, 0x01,
     0x02, 0x02, 0x02, 0x02, 0x80, 0x00, 0x00, 0x01,
     0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00
 };
+
+static void __attribute__((unused)) init_v3_lsa_with_body(libospf_lsa_t *lsa,
+                                  libospf_lsa_type_t type,
+                                  libospf_lsa_scope_t scope,
+                                  uint16_t raw_type, uint8_t *body,
+                                  size_t body_len)
+{
+    uint16_t checksum = 0;
+
+    libospf_lsa_init(lsa);
+    lsa->version = LIBOSPF_VERSION_3;
+    lsa->type = type;
+    lsa->scope = scope;
+    lsa->raw_type = raw_type;
+    lsa->id = 0;
+    lsa->adv_router = 0x01010101u;
+    lsa->sequence = 0x80000001u;
+    lsa->body = body;
+    lsa->body_len = body_len;
+    lsa->length = 20u + body_len;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsa_checksum(lsa, &checksum));
+    lsa->checksum = checksum;
+}
 
 static void *always_fail_malloc(void *ctx, size_t size)
 {
@@ -375,6 +404,100 @@ static void test_validate_v3_length_scope_and_checksum(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_validate_v3_router_lsa_rejects_partial_link(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_ROUTER_LSA_BASE_LEN + 1u] = {0};
+
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_ROUTER,
+                          LIBOSPF_LSA_SCOPE_AREA, 0x2001u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
+static void test_validate_v3_network_lsa_rejects_partial_attached_router(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_NETWORK_LSA_BASE_LEN + 1u] = {0};
+
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_NETWORK,
+                          LIBOSPF_LSA_SCOPE_AREA, 0x2002u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
+static void test_validate_v3_link_lsa_rejects_bad_prefix_count(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_LINK_LSA_BASE_LEN] = {0};
+
+    body[23] = 1u;
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_LINK,
+                          LIBOSPF_LSA_SCOPE_LINK, 0x0008u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
+static void test_validate_v3_intra_area_prefix_lsa_rejects_bad_ref_type(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_INTRA_AREA_PREFIX_LSA_BASE_LEN] = {0};
+
+    body[2] = 0x20u;
+    body[3] = 0x03u;
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_INTRA_AREA_PREFIX,
+                          LIBOSPF_LSA_SCOPE_AREA, 0x2009u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
+static void test_validate_v3_external_lsa_rejects_truncated_forwarding_addr(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t body[TEST_V3_EXTERNAL_LSA_MIN_BODY_LEN] = {0};
+
+    body[0] = 0x20u;
+    init_v3_lsa_with_body(&lsa, LIBOSPF_LSA_V3_AS_EXTERNAL,
+                          LIBOSPF_LSA_SCOPE_AS, 0x4005u, body,
+                          sizeof(body));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH |
+                                                LIBOSPF_LSA_VALIDATE_CHECKSUM |
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.body = NULL;
+}
+
 static void test_validate_v3_rejects_reserved_scope_bits(void)
 {
     uint8_t reserved_scope_lsa[sizeof(router_lsa_v3)];
@@ -697,6 +820,16 @@ int main(void)
          test_unknown_function_raw_type_roundtrip},
         {"validate v3 length scope and checksum",
          test_validate_v3_length_scope_and_checksum},
+        {"validate v3 Router-LSA rejects partial link",
+         test_validate_v3_router_lsa_rejects_partial_link},
+        {"validate v3 Network-LSA rejects partial attached router",
+         test_validate_v3_network_lsa_rejects_partial_attached_router},
+        {"validate v3 Link-LSA rejects bad prefix count",
+         test_validate_v3_link_lsa_rejects_bad_prefix_count},
+        {"validate v3 Intra-Area-Prefix-LSA rejects bad ref type",
+         test_validate_v3_intra_area_prefix_lsa_rejects_bad_ref_type},
+        {"validate v3 External-LSA rejects truncated forwarding addr",
+         test_validate_v3_external_lsa_rejects_truncated_forwarding_addr},
         {"validate v3 rejects reserved scope bits",
          test_validate_v3_rejects_reserved_scope_bits},
         {"v3 lsa write encodes scope for known types",

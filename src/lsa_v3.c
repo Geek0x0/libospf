@@ -14,6 +14,17 @@
 #define OSPF_V3_LSA_VALIDATE_KNOWN_FLAGS                                      \
     (LIBOSPF_LSA_VALIDATE_LENGTH | LIBOSPF_LSA_VALIDATE_CHECKSUM |             \
      LIBOSPF_LSA_VALIDATE_SCOPE)
+#define OSPF_V3_ROUTER_LSA_BASE_LEN 4u
+#define OSPF_V3_ROUTER_LSA_LINK_LEN 16u
+#define OSPF_V3_NETWORK_LSA_BASE_LEN 4u
+#define OSPF_V3_LINK_LSA_BASE_LEN 24u
+#define OSPF_V3_INTRA_AREA_PREFIX_LSA_BASE_LEN 12u
+#define OSPF_V3_INTER_AREA_PREFIX_LSA_MIN_BODY_LEN 8u
+#define OSPF_V3_INTER_AREA_ROUTER_LSA_BODY_LEN 12u
+#define OSPF_V3_EXTERNAL_LSA_MIN_BODY_LEN 8u
+#define OSPF_V3_PREFIX_ENTRY_BASE_LEN 4u
+#define OSPF_V3_EXTERNAL_FORWARDING_ADDR_FLAG 0x20u
+#define OSPF_V3_EXTERNAL_TAG_FLAG 0x10u
 
 libospf_err_t ospf_lsa_checksum_v3(const libospf_lsa_t *lsa,
                                    uint16_t *checksum);
@@ -126,6 +137,144 @@ static int scope_valid(const libospf_lsa_t *lsa)
     case LIBOSPF_LSA_UNKNOWN:
     default:
         return 1;
+    }
+}
+
+static uint16_t v3_get_u16(const uint8_t *p)
+{
+    return ((uint16_t)p[0] << 8) | p[1];
+}
+
+static uint32_t v3_get_u32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | p[3];
+}
+
+static libospf_err_t v3_prefix_bytes(uint8_t prefix_len, size_t *bytes)
+{
+    if (bytes == NULL)
+        return LIBOSPF_ERR_INVALID;
+    if (prefix_len > 128u)
+        return LIBOSPF_ERR_BAD_LEN;
+    *bytes = (((size_t)prefix_len + 31u) / 32u) * 4u;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t v3_prefix_entry_next(const uint8_t *body,
+                                          size_t body_len, size_t *offset)
+{
+    size_t prefix_bytes;
+    libospf_err_t rc;
+
+    if (body == NULL || offset == NULL)
+        return LIBOSPF_ERR_INVALID;
+    if (*offset > body_len ||
+        body_len - *offset < OSPF_V3_PREFIX_ENTRY_BASE_LEN)
+        return LIBOSPF_ERR_BAD_LEN;
+    rc = v3_prefix_bytes(body[*offset], &prefix_bytes);
+    if (rc != LIBOSPF_OK)
+        return rc;
+    if (body_len - *offset < OSPF_V3_PREFIX_ENTRY_BASE_LEN + prefix_bytes)
+        return LIBOSPF_ERR_BAD_LEN;
+    *offset += OSPF_V3_PREFIX_ENTRY_BASE_LEN + prefix_bytes;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t v3_lsa_body_validate(const libospf_lsa_t *lsa)
+{
+    size_t offset;
+    uint16_t count16;
+    uint32_t count32;
+
+    if (lsa->body_len != 0u && lsa->body == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    switch (lsa->type) {
+    case LIBOSPF_LSA_ROUTER:
+        if (lsa->body_len < OSPF_V3_ROUTER_LSA_BASE_LEN)
+            return LIBOSPF_ERR_BAD_LEN;
+        return ((lsa->body_len - OSPF_V3_ROUTER_LSA_BASE_LEN) %
+                OSPF_V3_ROUTER_LSA_LINK_LEN) == 0u
+                   ? LIBOSPF_OK
+                   : LIBOSPF_ERR_BAD_LEN;
+
+    case LIBOSPF_LSA_NETWORK:
+        if (lsa->body_len < OSPF_V3_NETWORK_LSA_BASE_LEN)
+            return LIBOSPF_ERR_BAD_LEN;
+        return ((lsa->body_len - OSPF_V3_NETWORK_LSA_BASE_LEN) % 4u) == 0u
+                   ? LIBOSPF_OK
+                   : LIBOSPF_ERR_BAD_LEN;
+
+    case LIBOSPF_LSA_V3_LINK:
+        if (lsa->body_len < OSPF_V3_LINK_LSA_BASE_LEN)
+            return LIBOSPF_ERR_BAD_LEN;
+        count32 = v3_get_u32(lsa->body + 20u);
+        offset = OSPF_V3_LINK_LSA_BASE_LEN;
+        for (uint32_t i = 0; i < count32; i++) {
+            libospf_err_t rc = v3_prefix_entry_next(lsa->body, lsa->body_len,
+                                                    &offset);
+            if (rc != LIBOSPF_OK)
+                return rc;
+        }
+        return offset == lsa->body_len ? LIBOSPF_OK : LIBOSPF_ERR_BAD_LEN;
+
+    case LIBOSPF_LSA_V3_INTRA_AREA_PREFIX:
+        if (lsa->body_len < OSPF_V3_INTRA_AREA_PREFIX_LSA_BASE_LEN)
+            return LIBOSPF_ERR_BAD_LEN;
+        count16 = v3_get_u16(lsa->body);
+        if (v3_get_u16(lsa->body + 2u) != 0x2001u &&
+            v3_get_u16(lsa->body + 2u) != 0x2002u)
+            return LIBOSPF_ERR_INVALID;
+        offset = OSPF_V3_INTRA_AREA_PREFIX_LSA_BASE_LEN;
+        for (uint16_t i = 0; i < count16; i++) {
+            libospf_err_t rc = v3_prefix_entry_next(lsa->body, lsa->body_len,
+                                                    &offset);
+            if (rc != LIBOSPF_OK)
+                return rc;
+        }
+        return offset == lsa->body_len ? LIBOSPF_OK : LIBOSPF_ERR_BAD_LEN;
+
+    case LIBOSPF_LSA_V3_INTER_AREA_PREFIX:
+        if (lsa->body_len < OSPF_V3_INTER_AREA_PREFIX_LSA_MIN_BODY_LEN)
+            return LIBOSPF_ERR_BAD_LEN;
+        offset = 4u;
+        return v3_prefix_entry_next(lsa->body, lsa->body_len, &offset) ==
+                           LIBOSPF_OK &&
+                       offset == lsa->body_len
+                   ? LIBOSPF_OK
+                   : LIBOSPF_ERR_BAD_LEN;
+
+    case LIBOSPF_LSA_V3_INTER_AREA_ROUTER:
+        return lsa->body_len == OSPF_V3_INTER_AREA_ROUTER_LSA_BODY_LEN
+                   ? LIBOSPF_OK
+                   : LIBOSPF_ERR_BAD_LEN;
+
+    case LIBOSPF_LSA_V3_AS_EXTERNAL:
+    case LIBOSPF_LSA_V3_NSSA: {
+        uint8_t flags;
+        size_t prefix_bytes;
+        libospf_err_t rc;
+
+        if (lsa->body_len < OSPF_V3_EXTERNAL_LSA_MIN_BODY_LEN)
+            return LIBOSPF_ERR_BAD_LEN;
+        flags = lsa->body[0];
+        rc = v3_prefix_bytes(lsa->body[4], &prefix_bytes);
+        if (rc != LIBOSPF_OK)
+            return rc;
+        offset = OSPF_V3_EXTERNAL_LSA_MIN_BODY_LEN + prefix_bytes;
+        if ((flags & OSPF_V3_EXTERNAL_FORWARDING_ADDR_FLAG) != 0u)
+            offset += 16u;
+        if ((flags & OSPF_V3_EXTERNAL_TAG_FLAG) != 0u)
+            offset += 4u;
+        if (offset > lsa->body_len)
+            return LIBOSPF_ERR_BAD_LEN;
+        return offset == lsa->body_len ? LIBOSPF_OK : LIBOSPF_ERR_BAD_LEN;
+    }
+
+    case LIBOSPF_LSA_UNKNOWN:
+    default:
+        return LIBOSPF_OK;
     }
 }
 
@@ -272,6 +421,12 @@ libospf_err_t ospf_lsa_validate_v3(const libospf_lsa_t *lsa,
 
         if (lsa->length != wire_len)
             return LIBOSPF_ERR_BAD_LEN;
+
+        {
+            libospf_err_t body_rc = v3_lsa_body_validate(lsa);
+            if (body_rc != LIBOSPF_OK)
+                return body_rc;
+        }
     }
 
     if ((flags & LIBOSPF_LSA_VALIDATE_SCOPE) != 0 && !scope_valid(lsa))

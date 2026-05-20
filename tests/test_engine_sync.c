@@ -1,4 +1,5 @@
 #include <libospf/area.h>
+#include <libospf/alloc.h>
 #include <libospf/engine.h>
 #include <libospf/lsa.h>
 #include <libospf/packet.h>
@@ -144,8 +145,11 @@ static void set_lsa_sequence(libospf_lsa_t *lsa, uint32_t sequence)
 static void build_v3_router_lsa(libospf_lsa_t *lsa)
 {
     uint16_t checksum = 0;
+    uint8_t *body;
 
     libospf_lsa_init(lsa);
+    body = libospf_calloc(1u, 4u);
+    TEST_ASSERT(body != NULL);
     lsa->version = LIBOSPF_VERSION_3;
     lsa->type = LIBOSPF_LSA_ROUTER;
     lsa->raw_type = 0x2001u;
@@ -154,7 +158,9 @@ static void build_v3_router_lsa(libospf_lsa_t *lsa)
     lsa->id = 0;
     lsa->adv_router = 0x01010101u;
     lsa->sequence = 0x80000001u;
-    lsa->length = 20;
+    lsa->length = 24;
+    lsa->body = body;
+    lsa->body_len = 4u;
 
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsa_checksum(lsa, &checksum));
     lsa->checksum = checksum;
@@ -163,8 +169,11 @@ static void build_v3_router_lsa(libospf_lsa_t *lsa)
 static void build_v3_external_lsa(libospf_lsa_t *lsa)
 {
     uint16_t checksum = 0;
+    uint8_t *body;
 
     libospf_lsa_init(lsa);
+    body = libospf_calloc(1u, 8u);
+    TEST_ASSERT(body != NULL);
     lsa->version = LIBOSPF_VERSION_3;
     lsa->type = LIBOSPF_LSA_AS_EXTERNAL;
     lsa->raw_type = 0x4005u;
@@ -173,7 +182,9 @@ static void build_v3_external_lsa(libospf_lsa_t *lsa)
     lsa->id = 0xcb007100u;
     lsa->adv_router = 0x01010101u;
     lsa->sequence = 0x80000001u;
-    lsa->length = 20;
+    lsa->length = 28;
+    lsa->body = body;
+    lsa->body_len = 8u;
 
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsa_checksum(lsa, &checksum));
     lsa->checksum = checksum;
@@ -520,7 +531,7 @@ static void build_v3_ls_update(uint8_t *buf, size_t buf_len, size_t *written,
 {
     libospf_packet_t pkt;
     libospf_packet_io_context_t ctx;
-    uint8_t raw_body[4u + 36u];
+    uint8_t raw_body[256];
     size_t lsa_len = 0;
 
     memset(raw_body, 0, sizeof(raw_body));
@@ -2160,7 +2171,7 @@ static void test_ospfv3_ls_update_floods_new_lsa_to_other_area_interface(void)
     libospf_if_id_t flood_if_id = 0;
     libospf_rx_meta_t meta;
     libospf_lsa_t lsa;
-    uint8_t update[LIBOSPF_OSPFV3_HEADER_LEN + 4u + 20u];
+    uint8_t update[LIBOSPF_OSPFV3_HEADER_LEN + 4u + 28u];
     size_t update_len = 0;
     libospf_event_t event;
     libospf_outgoing_t first_out;
@@ -2255,6 +2266,70 @@ static void test_ospfv3_ls_update_floods_new_lsa_to_other_area_interface(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_ospfv3_ls_update_rejects_malformed_link_lsa(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_lsa_t lsa;
+    libospf_lsdb_snapshot_t snapshot;
+    uint8_t body[24] = {0};
+    uint8_t update[LIBOSPF_OSPFV3_HEADER_LEN + 4u + 44u];
+    size_t update_len = 0;
+    uint16_t checksum = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_3;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_3;
+    if_cfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    if_cfg.area_id = 0;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    set_link_local_tx_src(&if_cfg.tx_src, 2);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+    advance_test_neighbor_full(&engine, if_id);
+
+    body[23] = 1u;
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_V3_LINK;
+    lsa.raw_type = 0x0008u;
+    lsa.scope = LIBOSPF_LSA_SCOPE_LINK;
+    lsa.age = 1;
+    lsa.id = if_cfg.interface_id;
+    lsa.adv_router = 0x01010101u;
+    lsa.sequence = 0x80000001u;
+    lsa.length = 20u + sizeof(body);
+    lsa.body = body;
+    lsa.body_len = sizeof(body);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsa_checksum(&lsa, &checksum));
+    lsa.checksum = checksum;
+
+    init_meta_v3(&meta);
+    build_v3_ls_update(update, sizeof(update), &update_len, &meta, &lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_lsdb_snapshot(&engine, &snapshot));
+    TEST_ASSERT_EQ_SIZE(0u, snapshot.count);
+    libospf_lsdb_snapshot_destroy(&snapshot);
+
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+    libospf_engine_destroy(&engine);
+}
+
 static void test_ospfv3_as_external_ls_update_uses_as_scope(void)
 {
     libospf_engine_t engine;
@@ -2268,7 +2343,7 @@ static void test_ospfv3_as_external_ls_update_uses_as_scope(void)
     const libospf_lsa_t *stored;
     libospf_rx_meta_t meta;
     libospf_lsa_t lsa;
-    uint8_t update[LIBOSPF_OSPFV3_HEADER_LEN + 4u + 20u];
+    uint8_t update[LIBOSPF_OSPFV3_HEADER_LEN + 4u + 28u];
     uint8_t request[LIBOSPF_OSPFV3_HEADER_LEN + 12u];
     size_t update_len = 0;
     size_t request_len = 0;
@@ -5714,7 +5789,7 @@ static void test_ospfv3_ls_request_returns_requested_lsa(void)
     libospf_if_id_t if_id = 0;
     libospf_rx_meta_t meta;
     libospf_lsa_t lsa;
-    uint8_t update[LIBOSPF_OSPFV3_HEADER_LEN + 4u + 20u];
+    uint8_t update[LIBOSPF_OSPFV3_HEADER_LEN + 4u + 28u];
     uint8_t request[LIBOSPF_OSPFV3_HEADER_LEN + 12u];
     size_t update_len = 0;
     size_t request_len = 0;
@@ -5900,6 +5975,8 @@ int main(void)
          test_ospfv2_ls_update_floods_new_lsa_to_other_area_interface},
         {"OSPFv3 LSUpdate floods new LSA to other area interface",
          test_ospfv3_ls_update_floods_new_lsa_to_other_area_interface},
+        {"OSPFv3 LSUpdate rejects malformed Link-LSA",
+         test_ospfv3_ls_update_rejects_malformed_link_lsa},
         {"OSPFv3 AS-external LSUpdate uses AS scope",
          test_ospfv3_as_external_ls_update_uses_as_scope},
         {"OSPFv2 MinLSArrival suppresses fast replay",

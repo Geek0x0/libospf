@@ -74,6 +74,21 @@ process management, CLI/configuration integration, and kernel route
 installation. The FRR integration scripts are optional harnesses; in
 unprivileged environments they skip instead of proving live interoperability.
 
+### Receive Path Contract
+
+Applications feed already-demultiplexed OSPF datagrams with
+`libospf_engine_feed_datagram()`. The `libospf_rx_meta_t` argument must contain
+the packet source, destination, and observed IPv4 TTL or IPv6 Hop Limit.
+libospf rejects packets whose TTL/Hop Limit is not 1 and rejects OSPFv3 packets
+whose source address is not link-local.
+
+### Non-Goals
+
+libospf does not implement CLI/vtysh, configuration persistence, zebra
+integration, kernel route installation, daemon supervision, YANG/northbound
+management, or FRR private management frameworks. Applications own those
+responsibilities and consume libospf events/routes/outgoing packets.
+
 ## Extension Scope
 
 Opaque LSA registration and TE TLV helpers are available as protocol

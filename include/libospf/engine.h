@@ -86,6 +86,10 @@ LIBOSPF_API libospf_err_t
 libospf_engine_add_interface(libospf_engine_t *engine,
                              const libospf_interface_config_t *cfg,
                              libospf_if_id_t *if_id);
+/* Feed one already-demultiplexed OSPF datagram received on if_id. The caller
+ * owns socket demultiplexing and must supply valid libospf_rx_meta_t source,
+ * destination, and observed TTL/Hop Limit metadata.
+ */
 LIBOSPF_API libospf_err_t
 libospf_engine_feed_datagram(libospf_engine_t *engine, libospf_if_id_t if_id,
                              const libospf_rx_meta_t *meta,

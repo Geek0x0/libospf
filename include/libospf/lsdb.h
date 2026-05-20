@@ -70,6 +70,9 @@ LIBOSPF_API libospf_err_t
 libospf_lsdb_snapshot_filtered(const libospf_lsdb_t *db,
                                const libospf_lsdb_filter_t *filter,
                                libospf_lsdb_snapshot_t *snapshot);
+/* Destroys snapshot container storage. Snapshot items are borrowed DB-owned
+ * LSA pointers and must not be freed by callers.
+ */
 LIBOSPF_API void
 libospf_lsdb_snapshot_destroy(libospf_lsdb_snapshot_t *snapshot);
 

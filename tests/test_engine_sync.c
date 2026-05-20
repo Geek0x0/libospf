@@ -3215,6 +3215,63 @@ static void test_ospfv2_ls_update_flushes_max_sequence_self_lsa(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_ospfv3_self_originated_router_lsa_fights_back(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_lsa_t lsa;
+    libospf_lsdb_snapshot_t snapshot;
+    uint8_t update[LIBOSPF_OSPFV3_HEADER_LEN + 4u + 28u];
+    size_t update_len = 0;
+    int found_higher = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_3;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_3;
+    if_cfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    if_cfg.area_id = 0;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    set_link_local_tx_src(&if_cfg.tx_src, 2);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+    advance_test_neighbor_full(&engine, if_id);
+
+    init_meta_v3(&meta);
+    build_v3_router_lsa(&lsa);
+    set_lsa_adv_router(&lsa, cfg.router_id);
+    set_lsa_sequence(&lsa, 0x80000005u);
+    build_v3_ls_update(update, sizeof(update), &update_len, &meta, &lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+    libospf_lsa_destroy(&lsa);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_lsdb_snapshot(&engine, &snapshot));
+    for (size_t i = 0; i < snapshot.count; i++) {
+        const libospf_lsa_t *item = snapshot.items[i];
+
+        if (item->version == LIBOSPF_VERSION_3 &&
+            item->type == LIBOSPF_LSA_ROUTER &&
+            item->adv_router == cfg.router_id &&
+            item->sequence == 0x80000006u)
+            found_higher = 1;
+    }
+    TEST_ASSERT(found_higher);
+    libospf_lsdb_snapshot_destroy(&snapshot);
+    libospf_engine_destroy(&engine);
+}
+
 static void test_ospfv2_db_desc_initial_slave_negotiation(void)
 {
     libospf_engine_t engine;
@@ -6103,6 +6160,8 @@ int main(void)
          test_ospfv2_ls_update_fights_back_self_originated_lsa},
         {"OSPFv2 LSUpdate flushes max sequence self LSA",
          test_ospfv2_ls_update_flushes_max_sequence_self_lsa},
+        {"OSPFv3 self-originated Router-LSA fights back",
+         test_ospfv3_self_originated_router_lsa_fights_back},
         {"OSPFv2 DBDesc initial slave negotiation",
          test_ospfv2_db_desc_initial_slave_negotiation},
         {"OSPFv2 DBDesc initial master waits for exchange done",

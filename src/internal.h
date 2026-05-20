@@ -474,6 +474,12 @@ libospf_err_t ospf_origin_fight_back_v2_self_lsa(
 libospf_err_t ospf_origin_flush_received_v2_self_lsa(
     ospf_engine_impl_t *impl, const ospf_interface_t *iface,
     const libospf_lsa_t *received);
+libospf_err_t ospf_origin_fight_back_v3_self_lsa(
+    ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    const libospf_lsa_t *received);
+libospf_err_t ospf_origin_flush_received_v3_self_lsa(
+    ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    const libospf_lsa_t *received);
 ospf_self_lsa_t *ospf_origin_find_self_lsa(ospf_engine_impl_t *impl,
                                            libospf_lsa_scope_t scope,
                                            uint32_t area_id,

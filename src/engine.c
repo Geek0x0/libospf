@@ -2090,13 +2090,19 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
                 goto done;
         }
         if (decision.fight_back) {
-            rc = ospf_origin_fight_back_v2_self_lsa(impl, iface, lsa);
+            if (lsa->version == LIBOSPF_VERSION_3)
+                rc = ospf_origin_fight_back_v3_self_lsa(impl, iface, lsa);
+            else
+                rc = ospf_origin_fight_back_v2_self_lsa(impl, iface, lsa);
             if (rc != LIBOSPF_OK)
                 goto done;
             continue;
         }
         if (decision.flush_self) {
-            rc = ospf_origin_flush_received_v2_self_lsa(impl, iface, lsa);
+            if (lsa->version == LIBOSPF_VERSION_3)
+                rc = ospf_origin_flush_received_v3_self_lsa(impl, iface, lsa);
+            else
+                rc = ospf_origin_flush_received_v2_self_lsa(impl, iface, lsa);
             if (rc != LIBOSPF_OK)
                 goto done;
             continue;

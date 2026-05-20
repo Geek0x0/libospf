@@ -2704,6 +2704,78 @@ libospf_err_t ospf_origin_flush_received_v2_self_lsa(
     return rc;
 }
 
+libospf_err_t ospf_origin_fight_back_v3_self_lsa(
+    ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    const libospf_lsa_t *received)
+{
+    libospf_lsa_t lsa;
+    uint32_t sequence;
+    libospf_err_t rc = LIBOSPF_OK;
+
+    if (impl == NULL || iface == NULL || received == NULL)
+        return LIBOSPF_ERR_INVALID;
+    if (received->version != LIBOSPF_VERSION_3 ||
+        received->adv_router != impl->config.router_id ||
+        received->sequence == OSPF_V2_ROUTER_LSA_MAX_SEQUENCE)
+        return LIBOSPF_OK;
+
+    sequence = received->sequence + 1u;
+    libospf_lsa_init(&lsa);
+    if (received->type == LIBOSPF_LSA_ROUTER) {
+        rc = ospf_origin_build_v3_router_lsa(
+            impl->config.router_id, iface, impl->neighbors,
+            impl->neighbor_count, &lsa);
+    } else if (received->type == LIBOSPF_LSA_NETWORK) {
+        rc = ospf_origin_build_v3_network_lsa(impl->config.router_id, iface,
+                                             NULL, 0u, &lsa);
+    } else if (received->type == LIBOSPF_LSA_V3_LINK) {
+        if (iface->config.tx_src.family != LIBOSPF_ADDR_FAMILY_IPV6)
+            rc = LIBOSPF_ERR_INVALID;
+        else
+            rc = ospf_origin_build_v3_link_lsa(
+                impl->config.router_id, iface->config.interface_id,
+                iface->config.priority, 0u, iface->config.tx_src.bytes.ipv6,
+                NULL, 0u, &lsa);
+    } else if (received->type == LIBOSPF_LSA_V3_INTRA_AREA_PREFIX) {
+        rc = ospf_origin_build_v3_intra_area_prefix_lsa_for_iface(
+            impl->config.router_id, iface,
+            (uint16_t)(OSPF_V3_LSA_SCOPE_AREA | LIBOSPF_LSA_ROUTER), 0u,
+            impl->config.router_id, &lsa);
+    } else {
+        return LIBOSPF_OK;
+    }
+
+    if (rc == LIBOSPF_OK)
+        rc = install_event_and_flood_with_sequence(impl, iface, &lsa,
+                                                  sequence, 1);
+    libospf_lsa_destroy(&lsa);
+    return rc;
+}
+
+libospf_err_t ospf_origin_flush_received_v3_self_lsa(
+    ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    const libospf_lsa_t *received)
+{
+    libospf_lsa_t lsa;
+    libospf_err_t rc;
+
+    if (impl == NULL || iface == NULL || received == NULL)
+        return LIBOSPF_ERR_INVALID;
+    if (received->version != LIBOSPF_VERSION_3 ||
+        received->adv_router != impl->config.router_id)
+        return LIBOSPF_OK;
+
+    libospf_lsa_init(&lsa);
+    rc = lsa_copy(&lsa, received);
+    if (rc == LIBOSPF_OK) {
+        lsa.age = OSPF_V2_LSA_MAX_AGE;
+        rc = install_event_and_flood_with_sequence(impl, iface, &lsa,
+                                                  received->sequence, 1);
+    }
+    libospf_lsa_destroy(&lsa);
+    return rc;
+}
+
 static libospf_err_t refresh_v3_link_lsas(ospf_engine_impl_t *impl)
 {
     libospf_err_t rc;

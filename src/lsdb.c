@@ -194,6 +194,7 @@ libospf_err_t libospf_lsdb_install(libospf_lsdb_t *db,
 {
     ospf_lsdb_impl_t *impl;
     libospf_lsa_t clone;
+    libospf_lsa_freshness_t freshness;
     size_t index;
     libospf_err_t rc;
 
@@ -208,7 +209,12 @@ libospf_err_t libospf_lsdb_install(libospf_lsdb_t *db,
     if (index < impl->count) {
         libospf_lsa_t *existing = &impl->items[index];
 
-        if (!ospf_lsa_newer_than_existing(lsa, existing)) {
+        rc = libospf_lsa_compare_freshness(lsa, existing, &freshness);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            return rc;
+        }
+        if (freshness != LIBOSPF_LSA_NEWER) {
             ospf_lock_unlock(&impl->lock);
             return LIBOSPF_OK;
         }

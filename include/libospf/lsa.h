@@ -11,14 +11,19 @@ typedef enum libospf_lsa_type {
     LIBOSPF_LSA_ROUTER = 1,
     LIBOSPF_LSA_NETWORK = 2,
     LIBOSPF_LSA_SUMMARY = 3,
+    LIBOSPF_LSA_V3_INTER_AREA_PREFIX = 3,
     LIBOSPF_LSA_ASBR_SUMMARY = 4,
+    LIBOSPF_LSA_V3_INTER_AREA_ROUTER = 4,
     LIBOSPF_LSA_AS_EXTERNAL = 5,
+    LIBOSPF_LSA_V3_AS_EXTERNAL = 5,
     LIBOSPF_LSA_NSSA = 7,
+    LIBOSPF_LSA_V3_NSSA = 7,
     LIBOSPF_LSA_V3_LINK = 8,
     LIBOSPF_LSA_V3_INTRA_AREA_PREFIX = 9,
     LIBOSPF_LSA_OPAQUE_LINK = 9,
     LIBOSPF_LSA_OPAQUE_AREA = 10,
-    LIBOSPF_LSA_OPAQUE_AS = 11
+    LIBOSPF_LSA_OPAQUE_AS = 11,
+    LIBOSPF_LSA_V3_GRACE = 11
 } libospf_lsa_type_t;
 
 typedef enum libospf_lsa_scope {
@@ -32,6 +37,12 @@ typedef enum libospf_lsa_validate_flags {
     LIBOSPF_LSA_VALIDATE_CHECKSUM = 1u << 1,
     LIBOSPF_LSA_VALIDATE_SCOPE = 1u << 2
 } libospf_lsa_validate_flags_t;
+
+typedef enum libospf_lsa_freshness {
+    LIBOSPF_LSA_OLDER = -1,
+    LIBOSPF_LSA_SAME = 0,
+    LIBOSPF_LSA_NEWER = 1
+} libospf_lsa_freshness_t;
 
 typedef struct libospf_lsa {
     libospf_version_t version;
@@ -62,5 +73,9 @@ LIBOSPF_API libospf_err_t libospf_lsa_validate(const libospf_lsa_t *lsa,
                                                unsigned int flags);
 LIBOSPF_API libospf_err_t libospf_lsa_checksum(const libospf_lsa_t *lsa,
                                                uint16_t *checksum);
+LIBOSPF_API libospf_err_t
+libospf_lsa_compare_freshness(const libospf_lsa_t *candidate,
+                              const libospf_lsa_t *current,
+                              libospf_lsa_freshness_t *result);
 
 #endif

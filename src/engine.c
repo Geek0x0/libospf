@@ -7,6 +7,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#define OSPF_DEFAULT_MIN_LS_ARRIVAL_MS 1000u
+#define OSPF_DELAYED_ACK_MS 1000u
+#define OSPF_LSA_HEADER_LEN 20u
+
 static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
 {
     if (UINT64_MAX - a < b)
@@ -81,6 +85,14 @@ static int interface_config_valid(const libospf_interface_config_t *cfg)
         !valid_interface_type(cfg->type))
         return 0;
 
+    if (cfg->cost > UINT16_MAX)
+        return 0;
+    if (cfg->ipv6_prefix.family != 0 &&
+        cfg->ipv6_prefix.family != LIBOSPF_ADDR_FAMILY_IPV6)
+        return 0;
+    if (cfg->ipv6_prefix_len > 128u)
+        return 0;
+
     if (cfg->version == LIBOSPF_VERSION_3)
         return valid_ospfv3_tx_src(&cfg->tx_src);
 
@@ -100,6 +112,43 @@ static ospf_interface_t *find_interface(ospf_engine_impl_t *impl,
     return NULL;
 }
 
+static ospf_neighbor_t *find_neighbor(ospf_engine_impl_t *impl,
+                                      libospf_if_id_t if_id,
+                                      uint32_t router_id)
+{
+    size_t i;
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        if (impl->neighbors[i].if_id == if_id &&
+            impl->neighbors[i].router_id == router_id)
+            return &impl->neighbors[i];
+    }
+
+    return NULL;
+}
+
+static libospf_lsdb_t *engine_lsdb_for_lsa(ospf_engine_impl_t *impl,
+                                           const ospf_interface_t *iface,
+                                           const libospf_lsa_t *lsa)
+{
+    ospf_area_t *area;
+
+    if (impl == NULL || lsa == NULL)
+        return NULL;
+    if (lsa->scope == LIBOSPF_LSA_SCOPE_AS)
+        return &impl->as_lsdb;
+    if (lsa->scope == LIBOSPF_LSA_SCOPE_LINK && iface != NULL)
+        return &((ospf_interface_t *)iface)->link_lsdb;
+    if (iface == NULL)
+        return NULL;
+
+    area = ospf_area_find(impl, iface->config.area_id);
+    if (area == NULL && !impl->area_registry_active)
+        area = ospf_area_ensure(impl, iface->config.area_id,
+                                LIBOSPF_AREA_NORMAL);
+    return area != NULL ? &area->lsdb : NULL;
+}
+
 static int neighbor_state_at_least(const ospf_engine_impl_t *impl,
                                    libospf_if_id_t if_id, uint32_t router_id,
                                    libospf_neighbor_state_t state)
@@ -114,6 +163,223 @@ static int neighbor_state_at_least(const ospf_engine_impl_t *impl,
     }
 
     return 0;
+}
+
+static void arrival_owner_for_lsa(const ospf_interface_t *iface,
+                                  const libospf_lsa_t *lsa,
+                                  uint32_t *area_id, libospf_if_id_t *if_id)
+{
+    *area_id = 0;
+    *if_id = 0;
+    if (lsa->scope == LIBOSPF_LSA_SCOPE_AREA && iface != NULL)
+        *area_id = iface->config.area_id;
+    if (lsa->scope == LIBOSPF_LSA_SCOPE_LINK && iface != NULL)
+        *if_id = iface->id;
+}
+
+static int lsa_arrival_entry_matches(const ospf_lsa_arrival_entry_t *entry,
+                                     const libospf_lsa_t *lsa,
+                                     uint32_t area_id,
+                                     libospf_if_id_t if_id)
+{
+    return entry->scope == lsa->scope && entry->area_id == area_id &&
+           entry->if_id == if_id && entry->key.raw_type == lsa->raw_type &&
+           entry->key.id == lsa->id &&
+           entry->key.adv_router == lsa->adv_router;
+}
+
+static ospf_lsa_arrival_entry_t *find_lsa_arrival_entry(
+    ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    const libospf_lsa_t *lsa)
+{
+    uint32_t area_id;
+    libospf_if_id_t if_id;
+    size_t i;
+
+    arrival_owner_for_lsa(iface, lsa, &area_id, &if_id);
+    for (i = 0; i < impl->lsa_arrival_count; i++) {
+        if (lsa_arrival_entry_matches(&impl->lsa_arrivals[i], lsa, area_id,
+                                      if_id))
+            return &impl->lsa_arrivals[i];
+    }
+
+    return NULL;
+}
+
+static libospf_err_t ensure_lsa_arrival_capacity(ospf_engine_impl_t *impl)
+{
+    ospf_lsa_arrival_entry_t *grown;
+    size_t new_capacity;
+
+    if (impl->lsa_arrival_count < impl->lsa_arrival_capacity)
+        return LIBOSPF_OK;
+
+    if (impl->lsa_arrival_capacity == 0) {
+        new_capacity = 16;
+    } else {
+        if (impl->lsa_arrival_capacity > SIZE_MAX / 2u)
+            return LIBOSPF_ERR_NOMEM;
+        new_capacity = impl->lsa_arrival_capacity * 2u;
+    }
+    if (new_capacity > SIZE_MAX / sizeof(*impl->lsa_arrivals))
+        return LIBOSPF_ERR_NOMEM;
+
+    grown = libospf_realloc(impl->lsa_arrivals,
+                            new_capacity * sizeof(*impl->lsa_arrivals));
+    if (grown == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    impl->lsa_arrivals = grown;
+    impl->lsa_arrival_capacity = new_capacity;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t record_lsa_arrival(ospf_engine_impl_t *impl,
+                                        const ospf_interface_t *iface,
+                                        const libospf_lsa_t *lsa)
+{
+    ospf_lsa_arrival_entry_t *entry;
+    uint32_t area_id;
+    libospf_if_id_t if_id;
+    libospf_err_t rc;
+
+    entry = find_lsa_arrival_entry(impl, iface, lsa);
+    if (entry == NULL) {
+        rc = ensure_lsa_arrival_capacity(impl);
+        if (rc != LIBOSPF_OK)
+            return rc;
+
+        entry = &impl->lsa_arrivals[impl->lsa_arrival_count++];
+        memset(entry, 0, sizeof(*entry));
+        arrival_owner_for_lsa(iface, lsa, &area_id, &if_id);
+        entry->scope = lsa->scope;
+        entry->area_id = area_id;
+        entry->if_id = if_id;
+        entry->key.raw_type = lsa->raw_type;
+        entry->key.id = lsa->id;
+        entry->key.adv_router = lsa->adv_router;
+    }
+
+    entry->last_arrival_ms = impl->now_ms;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t prepare_lsa_arrival_record(ospf_engine_impl_t *impl,
+                                                const ospf_interface_t *iface,
+                                                const libospf_lsa_t *lsa)
+{
+    if (find_lsa_arrival_entry(impl, iface, lsa) != NULL)
+        return LIBOSPF_OK;
+
+    return ensure_lsa_arrival_capacity(impl);
+}
+
+static int ospf_addr_active_equal(const libospf_addr_t *a,
+                                  const libospf_addr_t *b)
+{
+    if (a == NULL || b == NULL || a->family != b->family)
+        return 0;
+
+    if (a->family == LIBOSPF_ADDR_FAMILY_IPV4)
+        return memcmp(a->bytes.ipv4, b->bytes.ipv4, sizeof(a->bytes.ipv4)) ==
+               0;
+    if (a->family == LIBOSPF_ADDR_FAMILY_IPV6)
+        return memcmp(a->bytes.ipv6, b->bytes.ipv6, sizeof(a->bytes.ipv6)) ==
+               0;
+
+    return 0;
+}
+
+static int delayed_ack_entry_matches(const ospf_delayed_ack_entry_t *entry,
+                                     libospf_if_id_t if_id,
+                                     uint32_t router_id,
+                                     const libospf_addr_t *dst,
+                                     uint8_t instance_id,
+                                     const libospf_lsa_t *lsa)
+{
+    uint32_t raw_type = lsa->raw_type != 0 ? lsa->raw_type : (uint32_t)lsa->type;
+    uint32_t entry_raw_type = entry->header.raw_type != 0
+                                  ? entry->header.raw_type
+                                  : (uint32_t)entry->header.type;
+
+    return entry->if_id == if_id && entry->router_id == router_id &&
+           entry->instance_id == instance_id &&
+           ospf_addr_active_equal(&entry->dst, dst) &&
+           entry->header.scope == lsa->scope && entry_raw_type == raw_type &&
+           entry->header.id == lsa->id &&
+           entry->header.adv_router == lsa->adv_router;
+}
+
+static libospf_err_t ensure_delayed_ack_capacity(ospf_engine_impl_t *impl)
+{
+    ospf_delayed_ack_entry_t *grown;
+    size_t new_capacity;
+
+    if (impl->delayed_ack_count < impl->delayed_ack_capacity)
+        return LIBOSPF_OK;
+
+    if (impl->delayed_ack_capacity == 0) {
+        new_capacity = 8;
+    } else {
+        if (impl->delayed_ack_capacity > SIZE_MAX / 2u)
+            return LIBOSPF_ERR_NOMEM;
+        new_capacity = impl->delayed_ack_capacity * 2u;
+    }
+    if (new_capacity > SIZE_MAX / sizeof(*impl->delayed_acks))
+        return LIBOSPF_ERR_NOMEM;
+
+    grown = libospf_realloc(impl->delayed_acks,
+                            new_capacity * sizeof(*impl->delayed_acks));
+    if (grown == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    impl->delayed_acks = grown;
+    impl->delayed_ack_capacity = new_capacity;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t queue_delayed_lsa_ack(ospf_engine_impl_t *impl,
+                                           const ospf_interface_t *iface,
+                                           const libospf_rx_meta_t *meta,
+                                           const libospf_packet_t *pkt,
+                                           const libospf_lsa_t *lsa)
+{
+    ospf_delayed_ack_entry_t *entry;
+    size_t i;
+
+    for (i = 0; i < impl->delayed_ack_count; i++) {
+        entry = &impl->delayed_acks[i];
+        if (!delayed_ack_entry_matches(entry, iface->id, pkt->header.router_id,
+                                       &meta->src, pkt->header.instance_id,
+                                       lsa))
+            continue;
+        return LIBOSPF_OK;
+    }
+
+    if (ensure_delayed_ack_capacity(impl) != LIBOSPF_OK)
+        return LIBOSPF_ERR_NOMEM;
+
+    entry = &impl->delayed_acks[impl->delayed_ack_count++];
+    memset(entry, 0, sizeof(*entry));
+    entry->if_id = iface->id;
+    entry->router_id = pkt->header.router_id;
+    entry->deadline_ms = saturating_add_u64(impl->now_ms, OSPF_DELAYED_ACK_MS);
+    entry->dst = meta->src;
+    entry->instance_id = pkt->header.instance_id;
+    entry->header = *lsa;
+    entry->header.body = NULL;
+    entry->header.body_len = 0;
+    return LIBOSPF_OK;
+}
+
+static void remove_delayed_ack_at(ospf_engine_impl_t *impl, size_t index)
+{
+    if (index + 1u < impl->delayed_ack_count) {
+        memmove(&impl->delayed_acks[index], &impl->delayed_acks[index + 1u],
+                (impl->delayed_ack_count - index - 1u) *
+                    sizeof(*impl->delayed_acks));
+    }
+    impl->delayed_ack_count--;
 }
 
 static libospf_err_t ensure_interface_capacity(ospf_engine_impl_t *impl)
@@ -414,10 +680,32 @@ static void advance_deadline_past(uint64_t *deadline, uint64_t interval,
     }
 }
 
-static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
-                                  const ospf_interface_t *iface,
-                                  const libospf_rx_meta_t *meta,
-                                  const libospf_packet_t *update)
+static libospf_err_t handle_neighbor_full_drop_side_effects(
+    ospf_engine_impl_t *impl, ospf_interface_t *iface,
+    libospf_neighbor_state_t old_state, const ospf_neighbor_t *neighbor)
+{
+    if (iface == NULL || neighbor == NULL ||
+        old_state < LIBOSPF_NEIGHBOR_FULL ||
+        neighbor->state >= LIBOSPF_NEIGHBOR_FULL)
+        return LIBOSPF_OK;
+
+    if (iface->config.version == LIBOSPF_VERSION_2 &&
+        iface->config.type == LIBOSPF_IF_BROADCAST &&
+        iface->state == LIBOSPF_INTERFACE_DR)
+        return ospf_origin_refresh_v2_network_lsa_with_retry(impl, iface);
+
+    if (iface->config.version == LIBOSPF_VERSION_3)
+        return ospf_origin_refresh_self_lsas(impl);
+
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t queue_lsa_ack_headers(ospf_engine_impl_t *impl,
+                                           const ospf_interface_t *iface,
+                                           const libospf_addr_t *dst,
+                                           uint8_t instance_id,
+                                           const libospf_lsa_t *headers,
+                                           size_t header_count)
 {
     libospf_packet_t ack;
     libospf_packet_io_context_t ctx;
@@ -425,24 +713,27 @@ static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
     size_t written = 0;
     libospf_err_t rc;
 
+    if (header_count > UINT32_MAX)
+        return LIBOSPF_ERR_INVALID;
+
     memset(&out, 0, sizeof(out));
     memset(&ctx, 0, sizeof(ctx));
     libospf_packet_init(&ack);
-    ack.version = update->version;
+    ack.version = iface->config.version;
     ack.type = LIBOSPF_PACKET_LS_ACK;
     ack.raw_type = LIBOSPF_PACKET_LS_ACK;
     ack.header.router_id = impl->config.router_id;
     ack.header.area_id = iface->config.area_id;
-    ack.header.instance_id = update->header.instance_id;
-    ack.body.ls_ack.lsa_count = update->body.ls_update.lsa_count;
-    ack.body.ls_ack.headers = update->body.ls_update.lsas;
+    ack.header.instance_id = instance_id;
+    ack.body.ls_ack.lsa_count = (uint32_t)header_count;
+    ack.body.ls_ack.headers = (libospf_lsa_t *)headers;
 
     out.if_id = iface->id;
-    out.dst = meta->src;
+    out.dst = *dst;
     out.ttl = 1;
-    if (update->version == LIBOSPF_VERSION_3) {
+    if (iface->config.version == LIBOSPF_VERSION_3) {
         ctx.src = iface->config.tx_src;
-        ctx.dst = meta->src;
+        ctx.dst = *dst;
     }
     out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
     if (out.data == NULL) {
@@ -451,7 +742,7 @@ static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
         return LIBOSPF_ERR_NOMEM;
     }
 
-    if (update->version == LIBOSPF_VERSION_3)
+    if (iface->config.version == LIBOSPF_VERSION_3)
         rc = libospf_packet_write_with_context(&ack, &ctx, out.data,
                                                LIBOSPF_MAX_PACKET_LEN,
                                                &written);
@@ -471,6 +762,17 @@ static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
     if (rc != LIBOSPF_OK)
         libospf_outgoing_destroy(&out);
     return rc;
+}
+
+static libospf_err_t queue_ls_ack(ospf_engine_impl_t *impl,
+                                  const ospf_interface_t *iface,
+                                  const libospf_rx_meta_t *meta,
+                                  const libospf_packet_t *update)
+{
+    return queue_lsa_ack_headers(impl, iface, &meta->src,
+                                 update->header.instance_id,
+                                 update->body.ls_update.lsas,
+                                 update->body.ls_update.lsa_count);
 }
 
 static libospf_lsa_scope_t v2_lsa_scope_from_request_type(uint32_t raw_type)
@@ -516,10 +818,29 @@ static libospf_lsa_type_t lsa_type_from_request_type(
 
     if (version == LIBOSPF_VERSION_3) {
         function = raw_type & 0x1fffu;
-    } else {
-        function = raw_type;
+        switch (function) {
+        case LIBOSPF_LSA_ROUTER:
+            return LIBOSPF_LSA_ROUTER;
+        case LIBOSPF_LSA_NETWORK:
+            return LIBOSPF_LSA_NETWORK;
+        case LIBOSPF_LSA_SUMMARY:
+            return LIBOSPF_LSA_SUMMARY;
+        case LIBOSPF_LSA_ASBR_SUMMARY:
+            return LIBOSPF_LSA_ASBR_SUMMARY;
+        case LIBOSPF_LSA_AS_EXTERNAL:
+            return LIBOSPF_LSA_AS_EXTERNAL;
+        case LIBOSPF_LSA_NSSA:
+            return LIBOSPF_LSA_NSSA;
+        case LIBOSPF_LSA_V3_LINK:
+            return LIBOSPF_LSA_V3_LINK;
+        case LIBOSPF_LSA_V3_INTRA_AREA_PREFIX:
+            return LIBOSPF_LSA_V3_INTRA_AREA_PREFIX;
+        default:
+            return LIBOSPF_LSA_UNKNOWN;
+        }
     }
 
+    function = raw_type;
     switch (function) {
     case LIBOSPF_LSA_ROUTER:
         return LIBOSPF_LSA_ROUTER;
@@ -578,15 +899,15 @@ static libospf_err_t queue_ls_update_response(
         const libospf_ls_request_entry_t *entry;
         const libospf_lsa_t *lsa;
         libospf_lsa_t requested;
-        libospf_lsa_scope_t scope;
+        libospf_lsdb_t *lsdb;
 
         entry = &request->body.ls_req.requests[i];
         init_lsa_header_from_request_type(&requested, request->version,
                                           entry->type);
         if (!ospf_area_lsa_allowed(area, &requested))
             continue;
-        scope = lsa_scope_from_request_type(request->version, entry->type);
-        lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, entry->type,
+        lsdb = engine_lsdb_for_lsa(impl, iface, &requested);
+        lsa = libospf_lsdb_lookup_raw_type(lsdb, requested.scope, entry->type,
                                            entry->id, entry->adv_router);
         if (lsa == NULL) {
             (void)ospf_neighbor_restart_exchange(impl, iface->id,
@@ -614,7 +935,7 @@ static libospf_err_t queue_ls_update_response(
         const libospf_ls_request_entry_t *entry;
         const libospf_lsa_t *lsa;
         libospf_lsa_t requested;
-        libospf_lsa_scope_t scope;
+        libospf_lsdb_t *lsdb;
         size_t lsa_len = 0;
 
         entry = &request->body.ls_req.requests[i];
@@ -622,8 +943,8 @@ static libospf_err_t queue_ls_update_response(
                                           entry->type);
         if (!ospf_area_lsa_allowed(area, &requested))
             continue;
-        scope = lsa_scope_from_request_type(request->version, entry->type);
-        lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, entry->type,
+        lsdb = engine_lsdb_for_lsa(impl, iface, &requested);
+        lsa = libospf_lsdb_lookup_raw_type(lsdb, requested.scope, entry->type,
                                            entry->id, entry->adv_router);
         rc = libospf_lsa_write(lsa, raw_body + offset,
                                raw_body_len - offset, &lsa_len);
@@ -688,15 +1009,15 @@ static libospf_err_t queue_ls_update_response(
         const libospf_ls_request_entry_t *entry;
         const libospf_lsa_t *lsa;
         libospf_lsa_t requested;
-        libospf_lsa_scope_t scope;
+        libospf_lsdb_t *lsdb;
 
         entry = &request->body.ls_req.requests[i];
         init_lsa_header_from_request_type(&requested, request->version,
                                           entry->type);
         if (!ospf_area_lsa_allowed(area, &requested))
             continue;
-        scope = lsa_scope_from_request_type(request->version, entry->type);
-        lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, entry->type,
+        lsdb = engine_lsdb_for_lsa(impl, iface, &requested);
+        lsa = libospf_lsdb_lookup_raw_type(lsdb, requested.scope, entry->type,
                                            entry->id, entry->adv_router);
         rc = ospf_neighbor_record_retransmission(
             impl, iface->id, request->header.router_id, lsa, &out.dst,
@@ -846,6 +1167,124 @@ static libospf_err_t queue_initial_db_desc(ospf_engine_impl_t *impl,
     return rc;
 }
 
+static libospf_err_t reserve_initial_db_desc(
+    ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    const libospf_rx_meta_t *meta, uint32_t sequence,
+    ospf_pending_outgoing_t *pending)
+{
+    libospf_packet_t packet;
+    libospf_packet_io_context_t ctx;
+    size_t written = 0;
+    libospf_err_t rc;
+
+    if (impl == NULL || iface == NULL || meta == NULL || pending == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    memset(pending, 0, sizeof(*pending));
+    memset(&ctx, 0, sizeof(ctx));
+    pending->out = libospf_calloc(1u, sizeof(*pending->out));
+    if (pending->out == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    libospf_packet_init(&packet);
+    packet.version = iface->config.version;
+    packet.type = LIBOSPF_PACKET_DB_DESC;
+    packet.raw_type = LIBOSPF_PACKET_DB_DESC;
+    packet.header.router_id = impl->config.router_id;
+    packet.header.area_id = iface->config.area_id;
+    packet.header.instance_id = iface->config.instance_id;
+    packet.body.db_desc.interface_mtu = iface->config.mtu;
+    packet.body.db_desc.options = 0x02u;
+    packet.body.db_desc.flags = 0x07u;
+    packet.body.db_desc.sequence = sequence;
+
+    pending->out->if_id = iface->id;
+    pending->out->dst = meta->src;
+    pending->out->ttl = 1;
+    if (iface->config.version == LIBOSPF_VERSION_3) {
+        ctx.src = iface->config.tx_src;
+        ctx.dst = meta->src;
+    }
+
+    pending->out->data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
+    if (pending->out->data == NULL) {
+        libospf_packet_destroy(&packet);
+        ospf_engine_abort_pending_outgoing(pending);
+        return LIBOSPF_ERR_NOMEM;
+    }
+
+    if (iface->config.version == LIBOSPF_VERSION_3)
+        rc = libospf_packet_write_with_context(&packet, &ctx,
+                                               pending->out->data,
+                                               LIBOSPF_MAX_PACKET_LEN,
+                                               &written);
+    else
+        rc = libospf_packet_write(&packet, pending->out->data,
+                                  LIBOSPF_MAX_PACKET_LEN, &written);
+    libospf_packet_destroy(&packet);
+    if (rc != LIBOSPF_OK) {
+        ospf_engine_abort_pending_outgoing(pending);
+        return rc;
+    }
+
+    pending->out->len = written;
+    rc = ospf_queue_reserve_push(impl->outgoing, pending->out,
+                                 &pending->node);
+    if (rc != LIBOSPF_OK) {
+        ospf_engine_abort_pending_outgoing(pending);
+        return rc;
+    }
+
+    return LIBOSPF_OK;
+}
+
+void ospf_engine_abort_pending_outgoing(ospf_pending_outgoing_t *pending)
+{
+    if (pending == NULL)
+        return;
+
+    ospf_queue_abort_reserved_push(&pending->node);
+    if (pending->out != NULL) {
+        libospf_outgoing_destroy(pending->out);
+        libospf_free(pending->out);
+        pending->out = NULL;
+    }
+}
+
+void ospf_engine_commit_pending_outgoing(ospf_engine_impl_t *impl,
+                                         ospf_pending_outgoing_t *pending)
+{
+    if (impl == NULL || pending == NULL || pending->out == NULL)
+        return;
+
+    ospf_queue_commit_reserved_push(impl->outgoing, &pending->node);
+    pending->out = NULL;
+}
+
+libospf_err_t ospf_engine_reserve_initial_db_desc_to_neighbor(
+    ospf_engine_impl_t *impl, const ospf_interface_t *iface,
+    const ospf_neighbor_t *neighbor, uint32_t sequence,
+    ospf_pending_outgoing_t *pending)
+{
+    libospf_rx_meta_t meta;
+
+    if (impl == NULL || iface == NULL || neighbor == NULL || pending == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    memset(&meta, 0, sizeof(meta));
+    if (iface->config.version == LIBOSPF_VERSION_2) {
+        meta.src.family = LIBOSPF_ADDR_FAMILY_IPV4;
+        meta.src.bytes.ipv4[0] = (uint8_t)(neighbor->ipv4_addr >> 24);
+        meta.src.bytes.ipv4[1] = (uint8_t)(neighbor->ipv4_addr >> 16);
+        meta.src.bytes.ipv4[2] = (uint8_t)(neighbor->ipv4_addr >> 8);
+        meta.src.bytes.ipv4[3] = (uint8_t)neighbor->ipv4_addr;
+    } else {
+        return LIBOSPF_ERR_INVALID;
+    }
+
+    return reserve_initial_db_desc(impl, iface, &meta, sequence, pending);
+}
+
 static uint32_t lsa_header_raw_type(libospf_version_t version,
                                     const uint8_t *header)
 {
@@ -896,12 +1335,10 @@ static libospf_err_t queue_ls_request_for_missing_headers(
         uint32_t adv_router = ospf_get_u32(header + 8);
         const libospf_lsa_t *existing;
         libospf_lsa_t advertised;
-        libospf_lsa_scope_t scope =
-            lsa_scope_from_request_type(db_desc->version, raw_type);
+        libospf_lsa_freshness_t freshness;
+        libospf_lsdb_t *lsdb;
         int added = 0;
 
-        existing = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope, raw_type,
-                                                id, adv_router);
         memset(&advertised, 0, sizeof(advertised));
         advertised.age = ospf_get_u16(header);
         advertised.options = header[2];
@@ -920,9 +1357,19 @@ static libospf_err_t queue_ls_request_for_missing_headers(
         if (!ospf_area_lsa_allowed(area, &advertised))
             continue;
 
-        if (existing != NULL &&
-            !ospf_lsa_newer_than_existing(&advertised, existing))
-            continue;
+        lsdb = engine_lsdb_for_lsa(impl, iface, &advertised);
+        existing = libospf_lsdb_lookup_raw_type(
+            lsdb, advertised.scope, raw_type, id, adv_router);
+        if (existing != NULL) {
+            rc = libospf_lsa_compare_freshness(&advertised, existing,
+                                               &freshness);
+            if (rc != LIBOSPF_OK) {
+                libospf_free(requests);
+                return rc;
+            }
+            if (freshness != LIBOSPF_LSA_NEWER)
+                continue;
+        }
 
         rc = ospf_neighbor_record_request(impl, iface->id,
                                           db_desc->header.router_id, raw_type,
@@ -1026,6 +1473,20 @@ static libospf_err_t refresh_v2_self_lsas_on_full(ospf_engine_impl_t *impl,
     return LIBOSPF_OK;
 }
 
+static int neighbor_has_pending_requests(const ospf_engine_impl_t *impl,
+                                         libospf_if_id_t if_id,
+                                         uint32_t router_id)
+{
+    for (size_t i = 0; i < impl->neighbor_count; i++) {
+        const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+
+        if (neighbor->if_id == if_id && neighbor->router_id == router_id)
+            return neighbor->request_count != 0;
+    }
+
+    return 0;
+}
+
 static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
                                     const ospf_interface_t *iface,
                                     const libospf_rx_meta_t *meta,
@@ -1037,6 +1498,7 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
     int was_exstart = 0;
     int accepted_new = 0;
     int queue_slave_ack = 0;
+    int pending_requests = 0;
     uint32_t master_sequence = 0;
 
     if (iface->config.mtu != 0 &&
@@ -1097,13 +1559,22 @@ static libospf_err_t handle_db_desc(ospf_engine_impl_t *impl,
 
     if (accepted_new && (pkt->body.db_desc.flags & 0x02u) == 0 &&
         (!is_master || !was_exstart)) {
+        pending_requests = has_requests ||
+                           neighbor_has_pending_requests(
+                               impl, iface->id, pkt->header.router_id);
         rc = ospf_neighbor_on_exchange_done(impl, iface->id,
                                             pkt->header.router_id,
                                             has_requests);
         if (rc != LIBOSPF_OK)
             return rc;
-        if (!has_requests && interface_refreshes_v2_self_lsas_on_full(iface)) {
+        if (!pending_requests &&
+            interface_refreshes_v2_self_lsas_on_full(iface)) {
             rc = refresh_v2_self_lsas_on_full(impl, iface);
+            if (rc != LIBOSPF_OK)
+                return rc;
+        }
+        if (!pending_requests && iface->config.version == LIBOSPF_VERSION_3) {
+            rc = ospf_origin_refresh_self_lsas(impl);
             if (rc != LIBOSPF_OK)
                 return rc;
         }
@@ -1247,7 +1718,9 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
 {
     size_t i;
     libospf_err_t rc;
-    int ack_direct;
+    libospf_lsa_t *direct_ack_headers = NULL;
+    size_t direct_ack_count = 0;
+    size_t delayed_ack_count_before = 0;
 
     if (!neighbor_allows_database_exchange(impl, iface->id,
                                            pkt->header.router_id)) {
@@ -1270,12 +1743,24 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
         }
     }
 
-    ack_direct = pkt->body.ls_update.lsa_count == 0;
+    if (pkt->body.ls_update.lsa_count == 0u)
+        return queue_ls_ack(impl, iface, meta, pkt);
+
+    direct_ack_headers = libospf_calloc(pkt->body.ls_update.lsa_count,
+                                        sizeof(*direct_ack_headers));
+    if (direct_ack_headers == NULL)
+        return LIBOSPF_ERR_NOMEM;
+    delayed_ack_count_before = impl->delayed_ack_count;
+
     for (i = 0; i < pkt->body.ls_update.lsa_count; i++) {
         const libospf_lsa_t *lsa = &pkt->body.ls_update.lsas[i];
         const ospf_area_t *area;
         const libospf_lsa_t *existing;
+        libospf_lsdb_t *lsdb;
         ospf_flood_decision_t decision;
+        ospf_lsa_arrival_t arrival;
+        ospf_lsa_arrival_entry_t *arrival_entry;
+        int record_arrival;
         int neighbor_was_loading;
 
         area = ospf_area_find_const(impl, iface->config.area_id);
@@ -1283,46 +1768,118 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
             rc = enqueue_lsa_event(impl, LIBOSPF_EVENT_LSA_IGNORED,
                                    iface->id, lsa);
             if (rc != LIBOSPF_OK)
-                return rc;
-            ack_direct = 1;
+                goto done;
+            direct_ack_headers[direct_ack_count++] = *lsa;
             continue;
+        }
+        lsdb = engine_lsdb_for_lsa(impl, iface, lsa);
+        if (lsdb == NULL) {
+            rc = LIBOSPF_ERR_INVALID;
+            goto done;
         }
 
         existing = NULL;
+        record_arrival = lsa->adv_router != impl->config.router_id;
         if (lsa->adv_router == impl->config.router_id) {
             rc = ospf_flood_decide_self_originated(impl->config.router_id, lsa,
                                                    &decision);
         } else {
-            existing = libospf_lsdb_lookup(&impl->lsdb, lsa->scope, lsa->type,
+            memset(&arrival, 0, sizeof(arrival));
+            arrival_entry = find_lsa_arrival_entry(impl, iface, lsa);
+            if (arrival_entry != NULL) {
+                arrival.valid = 1;
+                arrival.last_arrival_ms = arrival_entry->last_arrival_ms;
+                arrival.now_ms = impl->now_ms;
+                arrival.min_ls_arrival_ms = OSPF_DEFAULT_MIN_LS_ARRIVAL_MS;
+            }
+            existing = libospf_lsdb_lookup(lsdb, lsa->scope, lsa->type,
                                            lsa->id, lsa->adv_router);
-            rc = ospf_flood_decide_received_lsa(existing, lsa, &decision);
+            rc = prepare_lsa_arrival_record(impl, iface, lsa);
+            if (rc != LIBOSPF_OK)
+                goto done;
+            if (existing != NULL && ospf_neighbor_has_retransmission(
+                                        impl, iface->id, pkt->header.router_id,
+                                        lsa)) {
+                rc = ospf_flood_decide_retransmitted_lsa(existing, lsa,
+                                                         &decision);
+                if (rc == LIBOSPF_OK && !decision.implicit_ack)
+                    rc = ospf_flood_decide_received_lsa_with_arrival(
+                        existing, lsa, &arrival, &decision);
+            } else {
+                rc = ospf_flood_decide_received_lsa_with_arrival(
+                    existing, lsa, &arrival, &decision);
+            }
         }
         if (rc != LIBOSPF_OK)
-            return rc;
-        if (decision.ack_direct)
-            ack_direct = 1;
+            goto done;
+        if (decision.ack_action == OSPF_LSA_ACK_DIRECT) {
+            direct_ack_headers[direct_ack_count++] = *lsa;
+        } else if (decision.ack_action == OSPF_LSA_ACK_DELAYED) {
+            rc = queue_delayed_lsa_ack(impl, iface, meta, pkt, lsa);
+            if (rc != LIBOSPF_OK)
+                goto done;
+        }
+        if (decision.implicit_ack) {
+            rc = ospf_neighbor_on_lsa_ack(impl, iface->id,
+                                          pkt->header.router_id, lsa);
+            if (rc != LIBOSPF_OK && rc != LIBOSPF_ERR_NOT_FOUND)
+                goto done;
+        }
+        if (decision.fight_back) {
+            rc = ospf_origin_fight_back_v2_self_lsa(impl, iface, lsa);
+            if (rc != LIBOSPF_OK)
+                goto done;
+            continue;
+        }
+        if (decision.flush_self) {
+            rc = ospf_origin_flush_received_v2_self_lsa(impl, iface, lsa);
+            if (rc != LIBOSPF_OK)
+                goto done;
+            continue;
+        }
 
         if (!decision.install) {
             rc = enqueue_lsa_event(impl, decision.event_type, iface->id, lsa);
             if (rc != LIBOSPF_OK)
-                return rc;
+                goto done;
+            if (record_arrival) {
+                rc = record_lsa_arrival(impl, iface, lsa);
+                if (rc != LIBOSPF_OK)
+                    goto done;
+            }
             continue;
         }
 
         if (decision.install) {
-            rc = libospf_lsdb_install(&impl->lsdb, lsa);
+            rc = libospf_lsdb_install(lsdb, lsa);
             if (rc != LIBOSPF_OK)
-                return rc;
+                goto done;
+            if (area != NULL && area->type == LIBOSPF_AREA_NSSA &&
+                lsa->version == LIBOSPF_VERSION_2 &&
+                lsa->scope == LIBOSPF_LSA_SCOPE_AREA &&
+                (lsa->type == LIBOSPF_LSA_ROUTER ||
+                 lsa->type == LIBOSPF_LSA_NSSA)) {
+                rc = ospf_area_refresh_nssa_translator(
+                    impl, iface->config.area_id);
+                if (rc != LIBOSPF_OK)
+                    goto done;
+            }
 
             rc = enqueue_lsa_event(impl, decision.event_type, iface->id, lsa);
             if (rc != LIBOSPF_OK)
-                return rc;
+                goto done;
         }
 
         if (decision.flood_same_area) {
             rc = queue_lsa_flood_to_other_interfaces(impl, iface, lsa);
             if (rc != LIBOSPF_OK)
-                return rc;
+                goto done;
+        }
+
+        if (record_arrival) {
+            rc = record_lsa_arrival(impl, iface, lsa);
+            if (rc != LIBOSPF_OK)
+                goto done;
         }
 
         neighbor_was_loading =
@@ -1331,21 +1888,31 @@ static libospf_err_t handle_ls_update(ospf_engine_impl_t *impl,
         rc = ospf_neighbor_on_lsa_received(impl, iface->id,
                                            pkt->header.router_id, lsa);
         if (rc != LIBOSPF_OK)
-            return rc;
+            goto done;
         if (neighbor_was_loading &&
             interface_refreshes_v2_self_lsas_on_full(iface) &&
             neighbor_state_at_least(impl, iface->id, pkt->header.router_id,
                                     LIBOSPF_NEIGHBOR_FULL)) {
             rc = refresh_v2_self_lsas_on_full(impl, iface);
             if (rc != LIBOSPF_OK)
-                return rc;
+                goto done;
         }
     }
 
-    if (ack_direct)
-        return queue_ls_ack(impl, iface, meta, pkt);
+    if (direct_ack_count != 0u) {
+        rc = queue_lsa_ack_headers(impl, iface, &meta->src,
+                                   pkt->header.instance_id,
+                                   direct_ack_headers, direct_ack_count);
+    } else {
+        rc = LIBOSPF_OK;
+    }
 
-    return LIBOSPF_OK;
+done:
+    while (rc != LIBOSPF_OK &&
+           impl->delayed_ack_count > delayed_ack_count_before)
+        remove_delayed_ack_at(impl, impl->delayed_ack_count - 1u);
+    libospf_free(direct_ack_headers);
+    return rc;
 }
 
 static libospf_err_t handle_ls_ack(ospf_engine_impl_t *impl,
@@ -1390,6 +1957,8 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
     for (size_t i = 0; i < neighbor->retrans_count; i++) {
         const ospf_retrans_entry_t *entry = &neighbor->retransmissions[i];
         const libospf_lsa_t *lsa;
+        libospf_lsa_t key_lsa;
+        libospf_lsdb_t *lsdb;
         libospf_lsa_scope_t scope;
 
         if (entry->next_rxmt_ms > now_ms)
@@ -1397,7 +1966,10 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
 
         scope = lsa_scope_from_request_type(iface->config.version,
                                             entry->key.raw_type);
-        lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope,
+        memset(&key_lsa, 0, sizeof(key_lsa));
+        key_lsa.scope = scope;
+        lsdb = engine_lsdb_for_lsa(impl, iface, &key_lsa);
+        lsa = libospf_lsdb_lookup_raw_type(lsdb, scope,
                                            entry->key.raw_type, entry->key.id,
                                            entry->key.adv_router);
         if (lsa == NULL)
@@ -1420,6 +1992,8 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
     for (size_t i = 0; i < neighbor->retrans_count; i++) {
         ospf_retrans_entry_t *entry = &neighbor->retransmissions[i];
         const libospf_lsa_t *lsa;
+        libospf_lsa_t key_lsa;
+        libospf_lsdb_t *lsdb;
         libospf_lsa_scope_t scope;
         size_t lsa_len = 0;
 
@@ -1428,7 +2002,10 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
 
         scope = lsa_scope_from_request_type(iface->config.version,
                                             entry->key.raw_type);
-        lsa = libospf_lsdb_lookup_raw_type(&impl->lsdb, scope,
+        memset(&key_lsa, 0, sizeof(key_lsa));
+        key_lsa.scope = scope;
+        lsdb = engine_lsdb_for_lsa(impl, iface, &key_lsa);
+        lsa = libospf_lsdb_lookup_raw_type(lsdb, scope,
                                            entry->key.raw_type, entry->key.id,
                                            entry->key.adv_router);
         if (lsa == NULL)
@@ -1496,6 +2073,69 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
     if (rc != LIBOSPF_OK)
         libospf_outgoing_destroy(&out);
     return rc;
+}
+
+static size_t lsa_ack_max_header_count(libospf_version_t version)
+{
+    size_t header_len = version == LIBOSPF_VERSION_3 ? LIBOSPF_OSPFV3_HEADER_LEN
+                                                     : LIBOSPF_OSPFV2_HEADER_LEN;
+
+    return (LIBOSPF_MAX_PACKET_LEN - header_len) / OSPF_LSA_HEADER_LEN;
+}
+
+static libospf_err_t flush_due_delayed_acks(ospf_engine_impl_t *impl,
+                                             uint64_t now_ms)
+{
+    size_t i = 0;
+
+    while (i < impl->delayed_ack_count) {
+        ospf_delayed_ack_entry_t *entry = &impl->delayed_acks[i];
+        ospf_interface_t *iface;
+        libospf_lsa_t headers[LIBOSPF_MAX_PACKET_LEN / OSPF_LSA_HEADER_LEN];
+        size_t remove_indexes[LIBOSPF_MAX_PACKET_LEN / OSPF_LSA_HEADER_LEN];
+        size_t max_header_count;
+        size_t header_count = 0;
+        size_t remove_count = 0;
+        size_t j;
+        libospf_err_t rc;
+
+        if (entry->deadline_ms > now_ms) {
+            i++;
+            continue;
+        }
+
+        iface = find_interface(impl, entry->if_id);
+        if (iface == NULL) {
+            remove_delayed_ack_at(impl, i);
+            continue;
+        }
+        max_header_count = lsa_ack_max_header_count(iface->config.version);
+
+        headers[header_count++] = entry->header;
+        remove_indexes[remove_count++] = i;
+        for (j = i + 1u; j < impl->delayed_ack_count; j++) {
+            ospf_delayed_ack_entry_t *candidate = &impl->delayed_acks[j];
+
+            if (candidate->deadline_ms <= now_ms &&
+                candidate->if_id == entry->if_id &&
+                candidate->router_id == entry->router_id &&
+                candidate->instance_id == entry->instance_id &&
+                ospf_addr_active_equal(&candidate->dst, &entry->dst) &&
+                header_count < max_header_count) {
+                headers[header_count++] = candidate->header;
+                remove_indexes[remove_count++] = j;
+            }
+        }
+
+        rc = queue_lsa_ack_headers(impl, iface, &entry->dst, entry->instance_id,
+                                   headers, header_count);
+        if (rc != LIBOSPF_OK)
+            return rc;
+        while (remove_count > 0u)
+            remove_delayed_ack_at(impl, remove_indexes[--remove_count]);
+    }
+
+    return LIBOSPF_OK;
 }
 
 static uint32_t interval_ms_to_seconds(uint64_t interval_ms)
@@ -1596,7 +2236,7 @@ libospf_err_t libospf_engine_init(libospf_engine_t *engine,
     if (impl == NULL)
         return LIBOSPF_ERR_NOMEM;
 
-    if (libospf_lsdb_init(&impl->lsdb) != LIBOSPF_OK) {
+    if (libospf_lsdb_init(&impl->as_lsdb) != LIBOSPF_OK) {
         libospf_free(impl);
         return LIBOSPF_ERR_NOMEM;
     }
@@ -1605,7 +2245,7 @@ libospf_err_t libospf_engine_init(libospf_engine_t *engine,
     impl->outgoing = ospf_queue_new(free_outgoing_item);
     if (impl->events == NULL || impl->outgoing == NULL ||
         ospf_lock_init(&impl->lock) != 0) {
-        libospf_lsdb_destroy(&impl->lsdb);
+        libospf_lsdb_destroy(&impl->as_lsdb);
         ospf_queue_free(impl->events);
         ospf_queue_free(impl->outgoing);
         libospf_free(impl);
@@ -1629,14 +2269,26 @@ void libospf_engine_destroy(libospf_engine_t *engine)
 
     impl = engine->impl;
     ospf_lock_destroy(&impl->lock);
-    libospf_lsdb_destroy(&impl->lsdb);
+    libospf_lsdb_destroy(&impl->as_lsdb);
     ospf_queue_free(impl->events);
     ospf_queue_free(impl->outgoing);
+    for (i = 0; i < impl->area_count; i++) {
+        libospf_free(impl->areas[i].nssa_translated_type5s);
+        if (impl->areas[i].lsdb_initialized)
+            libospf_lsdb_destroy(&impl->areas[i].lsdb);
+    }
+    for (i = 0; i < impl->interface_count; i++) {
+        if (impl->interfaces[i].link_lsdb_initialized)
+            libospf_lsdb_destroy(&impl->interfaces[i].link_lsdb);
+    }
     for (i = 0; i < impl->neighbor_count; i++) {
         libospf_free(impl->neighbors[i].requests);
         libospf_free(impl->neighbors[i].retransmissions);
     }
     libospf_free(impl->neighbors);
+    libospf_free(impl->lsa_arrivals);
+    libospf_free(impl->self_lsas);
+    libospf_free(impl->delayed_acks);
     libospf_free(impl->virtual_links);
     libospf_free(impl->areas);
     libospf_free(impl->interfaces);
@@ -1683,10 +2335,28 @@ libospf_engine_add_interface(libospf_engine_t *engine,
 
     iface = &impl->interfaces[impl->interface_count++];
     memset(iface, 0, sizeof(*iface));
+    rc = libospf_lsdb_init(&iface->link_lsdb);
+    if (rc != LIBOSPF_OK) {
+        impl->interface_count--;
+        ospf_lock_unlock(&impl->lock);
+        return rc;
+    }
+    iface->link_lsdb_initialized = 1;
     iface->id = impl->next_if_id++;
     iface->config = *cfg;
+    if (!impl->area_registry_active &&
+        ospf_area_ensure(impl, cfg->area_id, LIBOSPF_AREA_NORMAL) == NULL) {
+        libospf_lsdb_destroy(&iface->link_lsdb);
+        iface->link_lsdb_initialized = 0;
+        impl->interface_count--;
+        impl->next_if_id = iface->id;
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_NOMEM;
+    }
     rc = ospf_interface_enter_initial_state(impl, iface);
     if (rc != LIBOSPF_OK) {
+        libospf_lsdb_destroy(&iface->link_lsdb);
+        iface->link_lsdb_initialized = 0;
         impl->interface_count--;
         impl->next_if_id = iface->id;
         ospf_lock_unlock(&impl->lock);
@@ -1698,6 +2368,13 @@ libospf_engine_add_interface(libospf_engine_t *engine,
         iface->waiting_deadline_ms =
             saturating_add_u64(impl->now_ms, cfg->dead_interval_ms);
     *if_id = iface->id;
+    if (cfg->version == LIBOSPF_VERSION_3) {
+        rc = ospf_origin_refresh_v3_router_lsa(impl);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            return rc;
+        }
+    }
     ospf_lock_unlock(&impl->lock);
 
     return LIBOSPF_OK;
@@ -1842,10 +2519,13 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
     if (pkt.type == LIBOSPF_PACKET_HELLO) {
         ospf_interface_t *current_iface = find_interface(impl, if_id);
         int adjacency_started = 0;
+        int adjacency_db_desc_reserved = 0;
         int was_two_way_or_higher = 0;
         int was_full = 0;
+        ospf_pending_outgoing_t pending_db_desc;
         uint32_t dd_sequence;
 
+        memset(&pending_db_desc, 0, sizeof(pending_db_desc));
         if (current_iface == NULL) {
             ospf_lock_unlock(&impl->lock);
             libospf_packet_destroy(&pkt);
@@ -1878,11 +2558,25 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
                 return rc;
             }
         }
-        if (current_iface->config.version == LIBOSPF_VERSION_2 &&
-            current_iface->config.type == LIBOSPF_IF_BROADCAST &&
-            (pkt.body.hello.designated_router != 0u ||
+        if (current_iface->config.version == LIBOSPF_VERSION_3 && was_full &&
+            !neighbor_state_at_least(impl, current_iface->id,
+                                     pkt.header.router_id,
+                                     LIBOSPF_NEIGHBOR_FULL)) {
+            rc = ospf_origin_refresh_self_lsas(impl);
+            if (rc != LIBOSPF_OK) {
+                ospf_lock_unlock(&impl->lock);
+                libospf_packet_destroy(&pkt);
+                return rc;
+            }
+        }
+        if ((current_iface->config.version == LIBOSPF_VERSION_2 ||
+             current_iface->config.version == LIBOSPF_VERSION_3) &&
+            (current_iface->config.type == LIBOSPF_IF_BROADCAST ||
+             current_iface->config.type == LIBOSPF_IF_NBMA) &&
+            (current_iface->state != LIBOSPF_INTERFACE_WAITING ||
+             pkt.body.hello.designated_router != 0u ||
              pkt.body.hello.backup_designated_router != 0u)) {
-            rc = ospf_interface_on_backup_seen(impl, current_iface);
+            rc = ospf_interface_recalculate_dr(impl, current_iface);
             if (rc != LIBOSPF_OK) {
                 ospf_lock_unlock(&impl->lock);
                 libospf_packet_destroy(&pkt);
@@ -1894,22 +2588,41 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
         if (dd_sequence == 0u)
             dd_sequence = 1u;
         if (!was_two_way_or_higher) {
+            if (current_iface->config.type == LIBOSPF_IF_POINT_TO_POINT ||
+                current_iface->config.type == LIBOSPF_IF_VIRTUAL_LINK) {
+                rc = reserve_initial_db_desc(impl, current_iface, meta,
+                                             dd_sequence, &pending_db_desc);
+                if (rc != LIBOSPF_OK) {
+                    ospf_lock_unlock(&impl->lock);
+                    libospf_packet_destroy(&pkt);
+                    return rc;
+                }
+                adjacency_db_desc_reserved = 1;
+            }
             rc = ospf_neighbor_maybe_start_adjacency(
                 impl, current_iface, pkt.header.router_id, dd_sequence,
                 &adjacency_started);
             if (rc != LIBOSPF_OK) {
+                ospf_engine_abort_pending_outgoing(&pending_db_desc);
                 ospf_lock_unlock(&impl->lock);
                 libospf_packet_destroy(&pkt);
                 return rc;
             }
         }
         if (adjacency_started) {
-            rc = queue_initial_db_desc(impl, current_iface, meta, dd_sequence);
-            if (rc != LIBOSPF_OK) {
-                ospf_lock_unlock(&impl->lock);
-                libospf_packet_destroy(&pkt);
-                return rc;
+            if (!adjacency_db_desc_reserved) {
+                rc = queue_initial_db_desc(impl, current_iface, meta,
+                                           dd_sequence);
+                if (rc != LIBOSPF_OK) {
+                    ospf_lock_unlock(&impl->lock);
+                    libospf_packet_destroy(&pkt);
+                    return rc;
+                }
+            } else {
+                ospf_engine_commit_pending_outgoing(impl, &pending_db_desc);
             }
+        } else {
+            ospf_engine_abort_pending_outgoing(&pending_db_desc);
         }
     } else if (pkt.type == LIBOSPF_PACKET_LS_UPDATE) {
         rc = handle_ls_update(impl, &iface_snapshot, meta, &pkt);
@@ -1962,6 +2675,8 @@ libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
     ospf_lock_lock(&impl->lock);
     impl->now_ms = now_ms;
     rc = ospf_origin_retry_pending_v2_network_lsas(impl);
+    if (rc == LIBOSPF_OK)
+        rc = ospf_origin_refresh_due_self_lsas(impl, now_ms);
     if (rc == LIBOSPF_OK) {
         for (i = 0; i < impl->interface_count; i++) {
             ospf_interface_t *iface = &impl->interfaces[i];
@@ -1997,19 +2712,14 @@ libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
             rc = ospf_neighbor_on_deadline(impl, neighbor, now_ms);
             if (rc != LIBOSPF_OK)
                 break;
-            if (iface != NULL &&
-                iface->config.version == LIBOSPF_VERSION_2 &&
-                iface->config.type == LIBOSPF_IF_BROADCAST &&
-                iface->state == LIBOSPF_INTERFACE_DR &&
-                old_state >= LIBOSPF_NEIGHBOR_FULL &&
-                neighbor->state < LIBOSPF_NEIGHBOR_FULL) {
-                rc = ospf_origin_refresh_v2_network_lsa_with_retry(impl,
-                                                                   iface);
-                if (rc != LIBOSPF_OK)
-                    break;
-            }
+            rc = handle_neighbor_full_drop_side_effects(impl, iface,
+                                                        old_state, neighbor);
+            if (rc != LIBOSPF_OK)
+                break;
         }
     }
+    if (rc == LIBOSPF_OK)
+        rc = flush_due_delayed_acks(impl, now_ms);
     if (rc == LIBOSPF_OK) {
         for (i = 0; i < impl->neighbor_count; i++) {
             ospf_neighbor_t *neighbor = &impl->neighbors[i];
@@ -2073,6 +2783,24 @@ libospf_err_t libospf_engine_next_deadline(const libospf_engine_t *engine,
             }
         }
     }
+    for (i = 0; i < impl->delayed_ack_count; i++) {
+        uint64_t candidate = impl->delayed_acks[i].deadline_ms;
+
+        if (!found || candidate < earliest) {
+            earliest = candidate;
+            found = 1;
+        }
+    }
+    for (i = 0; i < impl->self_lsa_count; i++) {
+        uint64_t candidate = impl->self_lsas[i].refresh_deadline_ms;
+
+        if (candidate == 0u)
+            continue;
+        if (!found || candidate < earliest) {
+            earliest = candidate;
+            found = 1;
+        }
+    }
 
     if (!found) {
         ospf_lock_unlock(&impl->lock);
@@ -2085,20 +2813,185 @@ libospf_err_t libospf_engine_next_deadline(const libospf_engine_t *engine,
 }
 
 libospf_err_t
-libospf_engine_lsdb_snapshot(const libospf_engine_t *engine,
-                             libospf_lsdb_snapshot_t *snapshot)
+libospf_engine_neighbor_liveness(libospf_engine_t *engine,
+                                 libospf_if_id_t if_id, uint32_t router_id,
+                                 libospf_neighbor_liveness_t liveness)
 {
     ospf_engine_impl_t *impl;
-    libospf_err_t rc;
+    ospf_neighbor_t *neighbor;
+    ospf_interface_t *iface;
+    libospf_neighbor_state_t old_state;
+    libospf_err_t rc = LIBOSPF_OK;
 
-    if (engine == NULL || engine->impl == NULL || snapshot == NULL)
+    if (engine == NULL || engine->impl == NULL ||
+        (liveness != LIBOSPF_NEIGHBOR_LIVENESS_UP &&
+         liveness != LIBOSPF_NEIGHBOR_LIVENESS_DOWN))
         return LIBOSPF_ERR_INVALID;
 
     impl = engine->impl;
     ospf_lock_lock(&impl->lock);
-    rc = libospf_lsdb_snapshot(&impl->lsdb, snapshot);
+    neighbor = find_neighbor(impl, if_id, router_id);
+    if (neighbor == NULL) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_NOT_FOUND;
+    }
+
+    if (liveness == LIBOSPF_NEIGHBOR_LIVENESS_DOWN) {
+        iface = find_interface(impl, if_id);
+        old_state = neighbor->state;
+        neighbor->dead_deadline_ms = impl->now_ms;
+        rc = ospf_neighbor_on_deadline(impl, neighbor, impl->now_ms);
+        if (rc == LIBOSPF_OK)
+            rc = handle_neighbor_full_drop_side_effects(impl, iface,
+                                                        old_state, neighbor);
+    }
+
     ospf_lock_unlock(&impl->lock);
     return rc;
+}
+
+static libospf_err_t
+engine_lsdb_snapshot_filtered(const libospf_engine_t *engine,
+                              const libospf_lsdb_filter_t *filter,
+                              libospf_lsdb_snapshot_t *snapshot);
+
+libospf_err_t
+libospf_engine_lsdb_snapshot(const libospf_engine_t *engine,
+                             libospf_lsdb_snapshot_t *snapshot)
+{
+    return engine_lsdb_snapshot_filtered(engine, NULL, snapshot);
+}
+
+static int engine_snapshot_include_area(
+    const libospf_lsdb_filter_t *filter, const ospf_area_t *area)
+{
+    if (filter == NULL)
+        return 1;
+    if (filter->match_area_id && filter->area_id != area->id)
+        return 0;
+    if (filter->match_if_id)
+        return 0;
+    return 1;
+}
+
+static int engine_snapshot_include_link(
+    const libospf_lsdb_filter_t *filter, const ospf_interface_t *iface)
+{
+    if (filter == NULL)
+        return 1;
+    if (filter->match_area_id && filter->area_id != iface->config.area_id)
+        return 0;
+    if (filter->match_if_id && filter->if_id != iface->id)
+        return 0;
+    return 1;
+}
+
+static int engine_snapshot_include_as(const libospf_lsdb_filter_t *filter)
+{
+    if (filter == NULL)
+        return 1;
+    return !filter->match_area_id && !filter->match_if_id;
+}
+
+static libospf_err_t
+engine_snapshot_append(libospf_lsdb_snapshot_t *dst,
+                       libospf_lsdb_snapshot_t *src)
+{
+    const libospf_lsa_t **items;
+    size_t new_count;
+    size_t i;
+
+    if (src->count == 0) {
+        libospf_free(src->items);
+        src->items = NULL;
+        return LIBOSPF_OK;
+    }
+
+    new_count = dst->count + src->count;
+    if (new_count < dst->count)
+        return LIBOSPF_ERR_NOMEM;
+    items = libospf_realloc(dst->items, new_count * sizeof(*items));
+    if (items == NULL)
+        return LIBOSPF_ERR_NOMEM;
+
+    dst->items = items;
+    for (i = 0; i < src->count; i++)
+        dst->items[dst->count + i] = src->items[i];
+    dst->count = new_count;
+    libospf_free(src->items);
+    src->items = NULL;
+    src->count = 0;
+    return LIBOSPF_OK;
+}
+
+static libospf_err_t
+engine_snapshot_append_lsdb(libospf_lsdb_snapshot_t *dst,
+                            const libospf_lsdb_t *lsdb,
+                            const libospf_lsdb_filter_t *filter)
+{
+    libospf_lsdb_snapshot_t partial = {0};
+    libospf_err_t rc;
+
+    rc = libospf_lsdb_snapshot_filtered(lsdb, filter, &partial);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    rc = engine_snapshot_append(dst, &partial);
+    if (rc != LIBOSPF_OK)
+        libospf_lsdb_snapshot_destroy(&partial);
+    return rc;
+}
+
+static libospf_err_t
+engine_lsdb_snapshot_filtered(const libospf_engine_t *engine,
+                              const libospf_lsdb_filter_t *filter,
+                              libospf_lsdb_snapshot_t *snapshot)
+{
+    ospf_engine_impl_t *impl;
+    libospf_err_t rc;
+    size_t i;
+
+    if (engine == NULL || engine->impl == NULL || snapshot == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    snapshot->items = NULL;
+    snapshot->count = 0;
+    impl = engine->impl;
+
+    ospf_lock_lock(&impl->lock);
+    for (i = 0; i < impl->area_count; i++) {
+        if (!engine_snapshot_include_area(filter, &impl->areas[i]))
+            continue;
+        rc = engine_snapshot_append_lsdb(snapshot, &impl->areas[i].lsdb,
+                                        filter);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            libospf_lsdb_snapshot_destroy(snapshot);
+            return rc;
+        }
+    }
+    for (i = 0; i < impl->interface_count; i++) {
+        if (!engine_snapshot_include_link(filter, &impl->interfaces[i]))
+            continue;
+        rc = engine_snapshot_append_lsdb(snapshot,
+                                        &impl->interfaces[i].link_lsdb,
+                                        filter);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            libospf_lsdb_snapshot_destroy(snapshot);
+            return rc;
+        }
+    }
+    if (engine_snapshot_include_as(filter)) {
+        rc = engine_snapshot_append_lsdb(snapshot, &impl->as_lsdb, filter);
+        if (rc != LIBOSPF_OK) {
+            ospf_lock_unlock(&impl->lock);
+            libospf_lsdb_snapshot_destroy(snapshot);
+            return rc;
+        }
+    }
+    ospf_lock_unlock(&impl->lock);
+    return LIBOSPF_OK;
 }
 
 libospf_err_t libospf_engine_pop_event(libospf_engine_t *engine,
@@ -2160,5 +3053,106 @@ libospf_engine_test_neighbor_advance(libospf_engine_t *engine,
                                      libospf_neighbor_state_t target)
 {
     return ospf_neighbor_test_advance(engine, if_id, router_id, target);
+}
+
+libospf_err_t
+libospf_engine_test_install_lsa(libospf_engine_t *engine,
+                                libospf_if_id_t if_id,
+                                const libospf_lsa_t *lsa)
+{
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    libospf_lsdb_t *lsdb;
+    libospf_err_t rc;
+
+    if (engine == NULL || engine->impl == NULL || lsa == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    impl = engine->impl;
+    ospf_lock_lock(&impl->lock);
+    iface = find_interface(impl, if_id);
+    if (iface == NULL) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_NOT_FOUND;
+    }
+    lsdb = engine_lsdb_for_lsa(impl, iface, lsa);
+    if (lsdb == NULL) {
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_INVALID;
+    }
+    rc = libospf_lsdb_install(lsdb, lsa);
+    if (rc == LIBOSPF_OK && lsa->version == LIBOSPF_VERSION_2 &&
+        lsa->scope == LIBOSPF_LSA_SCOPE_AREA &&
+        (lsa->type == LIBOSPF_LSA_ROUTER || lsa->type == LIBOSPF_LSA_NSSA))
+        rc = ospf_area_refresh_nssa_translator(impl, iface->config.area_id);
+    ospf_lock_unlock(&impl->lock);
+    return rc;
+}
+
+libospf_err_t
+libospf_engine_test_schedule_lsa_refresh(libospf_engine_t *engine,
+                                         uint64_t now_ms, uint64_t delay_ms)
+{
+    ospf_engine_impl_t *impl;
+    ospf_self_lsa_t *grown;
+    ospf_self_lsa_t *entry;
+    uint64_t deadline;
+    size_t new_capacity;
+
+    if (engine == NULL || engine->impl == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    impl = engine->impl;
+    ospf_lock_lock(&impl->lock);
+    impl->now_ms = now_ms;
+    entry = ospf_origin_find_self_lsa(impl, LIBOSPF_LSA_SCOPE_AREA, 0, 0,
+                                      LIBOSPF_LSA_ROUTER,
+                                      impl->config.router_id,
+                                      impl->config.router_id);
+    if (entry == NULL) {
+        if (impl->self_lsa_count == impl->self_lsa_capacity) {
+            if (impl->self_lsa_capacity == 0u) {
+                new_capacity = 8u;
+            } else {
+                if (impl->self_lsa_capacity > SIZE_MAX / 2u) {
+                    ospf_lock_unlock(&impl->lock);
+                    return LIBOSPF_ERR_NOMEM;
+                }
+                new_capacity = impl->self_lsa_capacity * 2u;
+            }
+            if (new_capacity > SIZE_MAX / sizeof(*impl->self_lsas)) {
+                ospf_lock_unlock(&impl->lock);
+                return LIBOSPF_ERR_NOMEM;
+            }
+            grown = libospf_realloc(
+                impl->self_lsas, new_capacity * sizeof(*impl->self_lsas));
+            if (grown == NULL) {
+                ospf_lock_unlock(&impl->lock);
+                return LIBOSPF_ERR_NOMEM;
+            }
+            impl->self_lsas = grown;
+            impl->self_lsa_capacity = new_capacity;
+        }
+        entry = &impl->self_lsas[impl->self_lsa_count++];
+        memset(entry, 0, sizeof(*entry));
+        entry->scope = LIBOSPF_LSA_SCOPE_AREA;
+        entry->key.raw_type = LIBOSPF_LSA_ROUTER;
+        entry->key.id = impl->config.router_id;
+        entry->key.adv_router = impl->config.router_id;
+    }
+
+    deadline = saturating_add_u64(now_ms, delay_ms);
+    entry->last_originated_ms = now_ms;
+    entry->refresh_deadline_ms = deadline;
+    ospf_lock_unlock(&impl->lock);
+    return LIBOSPF_OK;
+}
+
+libospf_err_t
+libospf_engine_lsdb_snapshot_filtered(
+    const libospf_engine_t *engine, const libospf_lsdb_filter_t *filter,
+    libospf_lsdb_snapshot_t *snapshot)
+{
+    return engine_lsdb_snapshot_filtered(engine, filter, snapshot);
 }
 #endif

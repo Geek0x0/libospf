@@ -142,6 +142,80 @@ static int neighbor_declares_self_bdr(const ospf_neighbor_t *neighbor)
             neighbor->backup_designated_router == neighbor->ipv4_addr);
 }
 
+static uint32_t adjacency_dd_sequence(const ospf_engine_impl_t *impl,
+                                      const ospf_neighbor_t *neighbor)
+{
+    uint32_t sequence =
+        (uint32_t)(impl->now_ms + impl->config.router_id +
+                   neighbor->router_id);
+
+    return sequence == 0u ? 1u : sequence;
+}
+
+static libospf_err_t recalculate_broadcast_adjacencies(ospf_engine_impl_t *impl,
+                                                       ospf_interface_t *iface)
+{
+    size_t i;
+    int full_neighbor_dropped = 0;
+
+    if ((iface->config.version != LIBOSPF_VERSION_2 &&
+         iface->config.version != LIBOSPF_VERSION_3) ||
+        (iface->config.type != LIBOSPF_IF_BROADCAST &&
+         iface->config.type != LIBOSPF_IF_NBMA))
+        return LIBOSPF_OK;
+
+    for (i = 0; i < impl->neighbor_count; i++) {
+        ospf_neighbor_t *neighbor = &impl->neighbors[i];
+        ospf_pending_outgoing_t pending;
+        libospf_neighbor_state_t old_state;
+        uint32_t sequence;
+        int started = 0;
+        libospf_err_t rc;
+
+        if (neighbor->if_id != iface->id)
+            continue;
+
+        memset(&pending, 0, sizeof(pending));
+        old_state = neighbor->state;
+        sequence = adjacency_dd_sequence(impl, neighbor);
+        if (neighbor->state == LIBOSPF_NEIGHBOR_TWO_WAY &&
+            ospf_neighbor_should_be_adjacent(impl, iface, neighbor) &&
+            iface->config.version == LIBOSPF_VERSION_2) {
+            rc = ospf_engine_reserve_initial_db_desc_to_neighbor(
+                impl, iface, neighbor, sequence, &pending);
+            if (rc != LIBOSPF_OK)
+                return rc;
+        }
+        rc = ospf_neighbor_recalculate_adjacency(impl, iface, neighbor,
+                                                 sequence, &started);
+        if (rc != LIBOSPF_OK) {
+            ospf_engine_abort_pending_outgoing(&pending);
+            return rc;
+        }
+        if (started) {
+            ospf_engine_commit_pending_outgoing(impl, &pending);
+        } else {
+            ospf_engine_abort_pending_outgoing(&pending);
+        }
+        if (old_state >= LIBOSPF_NEIGHBOR_FULL &&
+            neighbor->state < LIBOSPF_NEIGHBOR_FULL)
+            full_neighbor_dropped = 1;
+    }
+
+    if (full_neighbor_dropped && iface->state == LIBOSPF_INTERFACE_DR) {
+        libospf_err_t rc;
+
+        if (iface->config.version == LIBOSPF_VERSION_2)
+            rc = ospf_origin_refresh_v2_network_lsa_with_retry(impl, iface);
+        else
+            rc = ospf_origin_refresh_v3_network_lsa(impl, iface);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+
+    return LIBOSPF_OK;
+}
+
 libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
                                             ospf_interface_t *iface)
 {
@@ -244,7 +318,8 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
         return rc;
     }
     if (iface->config.version == LIBOSPF_VERSION_2 &&
-        iface->config.type == LIBOSPF_IF_BROADCAST) {
+        (iface->config.type == LIBOSPF_IF_BROADCAST ||
+         iface->config.type == LIBOSPF_IF_NBMA)) {
         if (old_state == LIBOSPF_INTERFACE_DR &&
             iface->state != LIBOSPF_INTERFACE_DR) {
             iface->pending_v2_network_lsa_refresh = 0;
@@ -259,8 +334,23 @@ libospf_err_t ospf_interface_recalculate_dr(ospf_engine_impl_t *impl,
                 return rc;
         }
     }
+    if (iface->config.version == LIBOSPF_VERSION_3 &&
+        (iface->config.type == LIBOSPF_IF_BROADCAST ||
+         iface->config.type == LIBOSPF_IF_NBMA)) {
+        if (old_state == LIBOSPF_INTERFACE_DR &&
+            iface->state != LIBOSPF_INTERFACE_DR) {
+            rc = ospf_origin_flush_v3_network_lsa(impl, iface);
+            if (rc != LIBOSPF_OK)
+                return rc;
+        } else if (old_state != LIBOSPF_INTERFACE_DR &&
+                   iface->state == LIBOSPF_INTERFACE_DR) {
+            rc = ospf_origin_refresh_v3_network_lsa(impl, iface);
+            if (rc != LIBOSPF_OK)
+                return rc;
+        }
+    }
 
-    return LIBOSPF_OK;
+    return recalculate_broadcast_adjacencies(impl, iface);
 }
 
 libospf_err_t ospf_interface_on_wait_timer(ospf_engine_impl_t *impl,
@@ -337,10 +427,26 @@ libospf_err_t ospf_interface_add_virtual_link(
 
     iface = &impl->interfaces[impl->interface_count++];
     memset(iface, 0, sizeof(*iface));
+    rc = libospf_lsdb_init(&iface->link_lsdb);
+    if (rc != LIBOSPF_OK) {
+        impl->interface_count--;
+        return rc;
+    }
+    iface->link_lsdb_initialized = 1;
     iface->id = impl->next_if_id++;
     iface->config = if_cfg;
+    if (!impl->area_registry_active &&
+        ospf_area_ensure(impl, if_cfg.area_id, LIBOSPF_AREA_NORMAL) == NULL) {
+        libospf_lsdb_destroy(&iface->link_lsdb);
+        iface->link_lsdb_initialized = 0;
+        impl->interface_count--;
+        impl->next_if_id = iface->id;
+        return LIBOSPF_ERR_NOMEM;
+    }
     rc = ospf_interface_enter_initial_state(impl, iface);
     if (rc != LIBOSPF_OK) {
+        libospf_lsdb_destroy(&iface->link_lsdb);
+        iface->link_lsdb_initialized = 0;
         impl->interface_count--;
         impl->next_if_id = iface->id;
         return rc;
@@ -363,7 +469,23 @@ libospf_err_t ospf_interface_remove(ospf_engine_impl_t *impl,
             libospf_interface_state_t old_state = impl->interfaces[i].state;
             pending_interface_event_t pending;
             libospf_err_t rc;
+            int was_v3 = impl->interfaces[i].config.version ==
+                         LIBOSPF_VERSION_3;
 
+            if (impl->interfaces[i].config.version == LIBOSPF_VERSION_3 &&
+                (impl->interfaces[i].config.type == LIBOSPF_IF_BROADCAST ||
+                 impl->interfaces[i].config.type == LIBOSPF_IF_NBMA)) {
+                rc = ospf_origin_flush_v3_network_lsa(impl,
+                                                      &impl->interfaces[i]);
+                if (rc != LIBOSPF_OK)
+                    return rc;
+            }
+            if (impl->interfaces[i].config.version == LIBOSPF_VERSION_3) {
+                rc = ospf_origin_flush_v3_intra_area_prefix_lsa(
+                    impl, &impl->interfaces[i]);
+                if (rc != LIBOSPF_OK)
+                    return rc;
+            }
             rc = reserve_interface_state_event(impl, &impl->interfaces[i],
                                                old_state,
                                                LIBOSPF_INTERFACE_DOWN,
@@ -379,12 +501,18 @@ libospf_err_t ospf_interface_remove(ospf_engine_impl_t *impl,
 
             impl->interfaces[i].state = LIBOSPF_INTERFACE_DOWN;
             commit_pending_interface_event(impl, &pending);
+            if (impl->interfaces[i].link_lsdb_initialized) {
+                libospf_lsdb_destroy(&impl->interfaces[i].link_lsdb);
+                impl->interfaces[i].link_lsdb_initialized = 0;
+            }
             if (i + 1u < impl->interface_count) {
                 memmove(&impl->interfaces[i], &impl->interfaces[i + 1u],
                         (impl->interface_count - i - 1u) *
                             sizeof(*impl->interfaces));
             }
             impl->interface_count--;
+            if (was_v3)
+                return ospf_origin_refresh_v3_router_lsa(impl);
             return LIBOSPF_OK;
         }
     }

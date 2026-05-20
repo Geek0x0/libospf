@@ -25,18 +25,20 @@ static libospf_lsa_type_t lsa_type_from_function(uint16_t function)
         return LIBOSPF_LSA_ROUTER;
     case LIBOSPF_LSA_NETWORK:
         return LIBOSPF_LSA_NETWORK;
-    case LIBOSPF_LSA_SUMMARY:
-        return LIBOSPF_LSA_SUMMARY;
-    case LIBOSPF_LSA_ASBR_SUMMARY:
-        return LIBOSPF_LSA_ASBR_SUMMARY;
-    case LIBOSPF_LSA_AS_EXTERNAL:
-        return LIBOSPF_LSA_AS_EXTERNAL;
-    case LIBOSPF_LSA_NSSA:
-        return LIBOSPF_LSA_NSSA;
+    case LIBOSPF_LSA_V3_INTER_AREA_PREFIX:
+        return LIBOSPF_LSA_V3_INTER_AREA_PREFIX;
+    case LIBOSPF_LSA_V3_INTER_AREA_ROUTER:
+        return LIBOSPF_LSA_V3_INTER_AREA_ROUTER;
+    case LIBOSPF_LSA_V3_AS_EXTERNAL:
+        return LIBOSPF_LSA_V3_AS_EXTERNAL;
+    case LIBOSPF_LSA_V3_NSSA:
+        return LIBOSPF_LSA_V3_NSSA;
     case LIBOSPF_LSA_V3_LINK:
         return LIBOSPF_LSA_V3_LINK;
     case LIBOSPF_LSA_V3_INTRA_AREA_PREFIX:
         return LIBOSPF_LSA_V3_INTRA_AREA_PREFIX;
+    case LIBOSPF_LSA_V3_GRACE:
+        return LIBOSPF_LSA_V3_GRACE;
     default:
         return LIBOSPF_LSA_UNKNOWN;
     }
@@ -47,12 +49,13 @@ static uint16_t lsa_function_from_type(libospf_lsa_type_t type)
     switch (type) {
     case LIBOSPF_LSA_ROUTER:
     case LIBOSPF_LSA_NETWORK:
-    case LIBOSPF_LSA_SUMMARY:
-    case LIBOSPF_LSA_ASBR_SUMMARY:
-    case LIBOSPF_LSA_AS_EXTERNAL:
-    case LIBOSPF_LSA_NSSA:
+    case LIBOSPF_LSA_V3_INTER_AREA_PREFIX:
+    case LIBOSPF_LSA_V3_INTER_AREA_ROUTER:
+    case LIBOSPF_LSA_V3_AS_EXTERNAL:
+    case LIBOSPF_LSA_V3_NSSA:
     case LIBOSPF_LSA_V3_LINK:
     case LIBOSPF_LSA_V3_INTRA_AREA_PREFIX:
+    case LIBOSPF_LSA_V3_GRACE:
         return (uint16_t)type;
     case LIBOSPF_LSA_UNKNOWN:
     default:
@@ -109,14 +112,15 @@ static int scope_valid(const libospf_lsa_t *lsa)
 
     switch (lsa->type) {
     case LIBOSPF_LSA_V3_LINK:
+    case LIBOSPF_LSA_V3_GRACE:
         return lsa->scope == LIBOSPF_LSA_SCOPE_LINK;
-    case LIBOSPF_LSA_AS_EXTERNAL:
+    case LIBOSPF_LSA_V3_AS_EXTERNAL:
         return lsa->scope == LIBOSPF_LSA_SCOPE_AS;
     case LIBOSPF_LSA_ROUTER:
     case LIBOSPF_LSA_NETWORK:
-    case LIBOSPF_LSA_SUMMARY:
-    case LIBOSPF_LSA_ASBR_SUMMARY:
-    case LIBOSPF_LSA_NSSA:
+    case LIBOSPF_LSA_V3_INTER_AREA_PREFIX:
+    case LIBOSPF_LSA_V3_INTER_AREA_ROUTER:
+    case LIBOSPF_LSA_V3_NSSA:
     case LIBOSPF_LSA_V3_INTRA_AREA_PREFIX:
         return lsa->scope == LIBOSPF_LSA_SCOPE_AREA;
     case LIBOSPF_LSA_UNKNOWN:

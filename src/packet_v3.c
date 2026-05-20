@@ -229,6 +229,8 @@ static libospf_err_t parse_v3_db_desc(libospf_packet_t *pkt,
     extra_len = body_len - OSPF_V3_DB_DESC_BODY_LEN;
     if (extra_len == 0)
         return LIBOSPF_OK;
+    if (extra_len % OSPF_V3_LSA_HEADER_LEN != 0)
+        return LIBOSPF_ERR_BAD_LEN;
 
     return ospf_memdup(&pkt->raw_body, &pkt->raw_body_len,
                        body + OSPF_V3_DB_DESC_BODY_LEN, extra_len);
@@ -756,6 +758,8 @@ ospf_packet_write_v3_with_context(const libospf_packet_t *pkt,
             return LIBOSPF_ERR_INVALID;
         if (pkt->raw_body_len != 0 && pkt->raw_body == NULL)
             return LIBOSPF_ERR_INVALID;
+        if (pkt->raw_body_len % OSPF_V3_LSA_HEADER_LEN != 0)
+            return LIBOSPF_ERR_BAD_LEN;
     } else if (pkt->type == LIBOSPF_PACKET_LS_REQ) {
         if (pkt->raw_body_len != 0 && pkt->raw_body == NULL)
             return LIBOSPF_ERR_INVALID;

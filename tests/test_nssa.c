@@ -319,6 +319,7 @@ static libospf_err_t pop_route_for_prefix(libospf_spf_context_t *spf,
         if (route->prefix.family == LIBOSPF_ADDR_FAMILY_IPV4 &&
             get_u32(route->prefix.bytes.ipv4) == prefix)
             return LIBOSPF_OK;
+        libospf_route_destroy(route);
     }
 
     return err;
@@ -432,6 +433,7 @@ static void test_nssa_ls_request_does_not_send_forbidden_type5(void)
     libospf_packet_t packet;
     size_t consumed = 0;
     ospf_engine_impl_t *impl;
+    ospf_area_t *area;
 
     make_external_lsa(&type5, LIBOSPF_LSA_AS_EXTERNAL, 0xcb007a00u,
                       0x02020202u, 0xffffff00u, 20u, 0, type5_body,
@@ -452,8 +454,12 @@ static void test_nssa_ls_request_does_not_send_forbidden_type5(void)
                            &engine, if_id, 0x02020202u,
                            LIBOSPF_NEIGHBOR_FULL));
     impl = (ospf_engine_impl_t *)engine.impl;
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&impl->lsdb, &type5));
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&impl->lsdb, &type7));
+    area = ospf_area_find(impl, 1u);
+    TEST_ASSERT(area != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(&impl->as_lsdb, &type5));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(&area->lsdb, &type7));
     drain_events(&engine);
 
     build_ls_request(request, sizeof(request), &request_len, 1u, 0x02020202u,
@@ -591,7 +597,7 @@ static void test_spf_v2_nssa_type7_adds_nssa_external_route(void)
     uint8_t asbr_body[16];
     uint8_t nssa_body[16];
     const libospf_lsa_t *items[3];
-    libospf_route_t route;
+    libospf_route_t route = {0};
 
     make_router_lsa_p2p(&root_lsa, valid_spf_cfg.router_id, 0x02020202u,
                         0x0a000001u, 7u, root_body, sizeof(root_body));
@@ -611,6 +617,7 @@ static void test_spf_v2_nssa_type7_adds_nssa_external_route(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_ROUTE_PATH_NSSA_EXTERNAL, route.path_type);
     TEST_ASSERT_EQ_INT(0x02020202u, route.adv_router);
 
+    libospf_route_destroy(&route);
     libospf_spf_destroy(&spf);
 }
 
@@ -626,7 +633,7 @@ static void test_spf_v2_nssa_type7_requires_area_reachable_asbr(void)
     uint8_t asbr_summary_body[8];
     uint8_t nssa_body[16];
     const libospf_lsa_t *items[4];
-    libospf_route_t route;
+    libospf_route_t route = {0};
 
     make_router_lsa_p2p(&root_lsa, valid_spf_cfg.router_id, 0x03030303u,
                         0x0a000001u, 7u, root_body, sizeof(root_body));
@@ -646,6 +653,7 @@ static void test_spf_v2_nssa_type7_requires_area_reachable_asbr(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        pop_route_for_prefix(&spf, 0xcb007900u, &route));
 
+    libospf_route_destroy(&route);
     libospf_spf_destroy(&spf);
 }
 
@@ -663,7 +671,7 @@ static void test_spf_v2_nssa_type7_type1_beats_type2(void)
     uint8_t e1_nssa_body[16];
     uint8_t e2_nssa_body[16];
     const libospf_lsa_t *items[5];
-    libospf_route_t route;
+    libospf_route_t route = {0};
 
     make_router_lsa_p2p(&root_lsa, valid_spf_cfg.router_id, 0x02020202u,
                         0x0a000001u, 7u, root_body, sizeof(root_body));
@@ -699,6 +707,7 @@ static void test_spf_v2_nssa_type7_type1_beats_type2(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_ROUTE_PATH_NSSA_EXTERNAL, route.path_type);
     TEST_ASSERT_EQ_INT(0x02020202u, route.adv_router);
 
+    libospf_route_destroy(&route);
     libospf_spf_destroy(&spf);
 }
 
@@ -742,6 +751,339 @@ static void test_nssa_translation_elects_highest_router_id(void)
                                  nssa_lsa.body_len));
 
     libospf_lsa_destroy(&translated);
+}
+
+static void test_nssa_translator_candidate_requires_highest_router_id(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = {
+        .version_mode = LIBOSPF_ENGINE_VERSION_2,
+        .router_id = 0x01010101u,
+    };
+    libospf_interface_config_t ifcfg = make_p2p_ifcfg(1u);
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_area_t *area;
+    libospf_lsa_t higher_router;
+    libospf_lsa_t nssa_lsa;
+    uint8_t higher_router_body[16];
+    uint8_t nssa_body[16];
+    const libospf_lsa_t *translated;
+
+    make_router_lsa_p2p(&higher_router, 0x04040404u, 0x01010101u, 0x0a000006u,
+                        10u, higher_router_body, sizeof(higher_router_body));
+    make_external_lsa(&nssa_lsa, LIBOSPF_LSA_NSSA, 0xcb007400u,
+                      0x02020202u, 0xffffff00u, 30u, 1, nssa_body,
+                      sizeof(nssa_body));
+    finish_lsa_checksum(&higher_router);
+    finish_lsa_checksum(&nssa_lsa);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 1u,
+                                               LIBOSPF_AREA_NSSA));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    impl = (ospf_engine_impl_t *)engine.impl;
+    area = ospf_area_find(impl, 1u);
+    TEST_ASSERT(area != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(&area->lsdb, &higher_router));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(&area->lsdb, &nssa_lsa));
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        libospf_engine_set_nssa_translator_role(
+            &engine, 1u, LIBOSPF_NSSA_TRANSLATOR_CANDIDATE));
+    translated = libospf_lsdb_lookup(&impl->as_lsdb, LIBOSPF_LSA_SCOPE_AS,
+                                     LIBOSPF_LSA_AS_EXTERNAL, 0xcb007400u,
+                                     0x01010101u);
+    TEST_ASSERT(translated == NULL);
+
+    nssa_lsa.body = NULL;
+    nssa_lsa.body_len = 0;
+    higher_router.body = NULL;
+    higher_router.body_len = 0;
+    libospf_engine_destroy(&engine);
+}
+
+static void test_nssa_translator_always_overrides_higher_router_id(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = {
+        .version_mode = LIBOSPF_ENGINE_VERSION_2,
+        .router_id = 0x01010101u,
+    };
+    libospf_interface_config_t ifcfg = make_p2p_ifcfg(1u);
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_area_t *area;
+    libospf_lsa_t higher_router;
+    libospf_lsa_t nssa_lsa;
+    uint8_t higher_router_body[16];
+    uint8_t nssa_body[16];
+    const libospf_lsa_t *translated;
+
+    make_router_lsa_p2p(&higher_router, 0x04040404u, 0x01010101u, 0x0a000006u,
+                        10u, higher_router_body, sizeof(higher_router_body));
+    make_external_lsa(&nssa_lsa, LIBOSPF_LSA_NSSA, 0xcb007500u,
+                      0x02020202u, 0xffffff00u, 30u, 1, nssa_body,
+                      sizeof(nssa_body));
+    finish_lsa_checksum(&higher_router);
+    finish_lsa_checksum(&nssa_lsa);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 1u,
+                                               LIBOSPF_AREA_NSSA));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    impl = (ospf_engine_impl_t *)engine.impl;
+    area = ospf_area_find(impl, 1u);
+    TEST_ASSERT(area != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(&area->lsdb, &higher_router));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(&area->lsdb, &nssa_lsa));
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        libospf_engine_set_nssa_translator_role(
+            &engine, 1u, LIBOSPF_NSSA_TRANSLATOR_ALWAYS));
+    translated = libospf_lsdb_lookup(&impl->as_lsdb, LIBOSPF_LSA_SCOPE_AS,
+                                     LIBOSPF_LSA_AS_EXTERNAL, 0xcb007500u,
+                                     0x01010101u);
+    TEST_ASSERT(translated != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_AS_EXTERNAL, translated->type);
+    TEST_ASSERT_EQ_INT(0x02u, translated->options);
+    TEST_ASSERT_EQ_SIZE(nssa_lsa.body_len, translated->body_len);
+    TEST_ASSERT_EQ_INT(0, memcmp(nssa_lsa.body, translated->body,
+                                 nssa_lsa.body_len));
+
+    nssa_lsa.body = NULL;
+    nssa_lsa.body_len = 0;
+    higher_router.body = NULL;
+    higher_router.body_len = 0;
+    libospf_engine_destroy(&engine);
+}
+
+static void test_nssa_active_translator_translates_later_type7(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = {
+        .version_mode = LIBOSPF_ENGINE_VERSION_2,
+        .router_id = 0x01010101u,
+    };
+    libospf_interface_config_t ifcfg = make_p2p_ifcfg(1u);
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    libospf_lsa_t nssa_lsa;
+    uint8_t nssa_body[16];
+    const libospf_lsa_t *translated;
+
+    make_external_lsa(&nssa_lsa, LIBOSPF_LSA_NSSA, 0xcb007700u,
+                      0x02020202u, 0xffffff00u, 30u, 1, nssa_body,
+                      sizeof(nssa_body));
+    finish_lsa_checksum(&nssa_lsa);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 1u,
+                                               LIBOSPF_AREA_NSSA));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        libospf_engine_set_nssa_translator_role(
+            &engine, 1u, LIBOSPF_NSSA_TRANSLATOR_ALWAYS));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_install_lsa(&engine, if_id,
+                                                       &nssa_lsa));
+
+    impl = (ospf_engine_impl_t *)engine.impl;
+    translated = libospf_lsdb_lookup(&impl->as_lsdb, LIBOSPF_LSA_SCOPE_AS,
+                                     LIBOSPF_LSA_AS_EXTERNAL, 0xcb007700u,
+                                     0x01010101u);
+    TEST_ASSERT(translated != NULL);
+    TEST_ASSERT_EQ_INT(0x02u, translated->options);
+
+    nssa_lsa.body = NULL;
+    nssa_lsa.body_len = 0;
+    libospf_engine_destroy(&engine);
+}
+
+static void test_nssa_candidate_flushes_when_higher_router_arrives(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = {
+        .version_mode = LIBOSPF_ENGINE_VERSION_2,
+        .router_id = 0x01010101u,
+    };
+    libospf_interface_config_t ifcfg = make_p2p_ifcfg(1u);
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_area_t *area;
+    libospf_lsa_t nssa_lsa;
+    libospf_lsa_t higher_router;
+    uint8_t nssa_body[16];
+    uint8_t higher_router_body[16];
+    const libospf_lsa_t *translated;
+
+    make_external_lsa(&nssa_lsa, LIBOSPF_LSA_NSSA, 0xcb007800u,
+                      0x02020202u, 0xffffff00u, 30u, 1, nssa_body,
+                      sizeof(nssa_body));
+    make_router_lsa_p2p(&higher_router, 0x04040404u, 0x01010101u,
+                        0x0a000006u, 10u, higher_router_body,
+                        sizeof(higher_router_body));
+    finish_lsa_checksum(&nssa_lsa);
+    finish_lsa_checksum(&higher_router);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 1u,
+                                               LIBOSPF_AREA_NSSA));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    impl = (ospf_engine_impl_t *)engine.impl;
+    area = ospf_area_find(impl, 1u);
+    TEST_ASSERT(area != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(&area->lsdb, &nssa_lsa));
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        libospf_engine_set_nssa_translator_role(
+            &engine, 1u, LIBOSPF_NSSA_TRANSLATOR_CANDIDATE));
+
+    translated = libospf_lsdb_lookup(&impl->as_lsdb, LIBOSPF_LSA_SCOPE_AS,
+                                     LIBOSPF_LSA_AS_EXTERNAL, 0xcb007800u,
+                                     0x01010101u);
+    TEST_ASSERT(translated != NULL);
+    TEST_ASSERT(translated->age != 3600u);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_install_lsa(&engine, if_id,
+                                                       &higher_router));
+    translated = libospf_lsdb_lookup(&impl->as_lsdb, LIBOSPF_LSA_SCOPE_AS,
+                                     LIBOSPF_LSA_AS_EXTERNAL, 0xcb007800u,
+                                     0x01010101u);
+    TEST_ASSERT(translated != NULL);
+    TEST_ASSERT_EQ_INT(3600u, translated->age);
+
+    nssa_lsa.body = NULL;
+    nssa_lsa.body_len = 0;
+    higher_router.body = NULL;
+    higher_router.body_len = 0;
+    libospf_engine_destroy(&engine);
+}
+
+static void test_nssa_candidate_ignores_maxage_higher_router_lsa(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = {
+        .version_mode = LIBOSPF_ENGINE_VERSION_2,
+        .router_id = 0x01010101u,
+    };
+    libospf_interface_config_t ifcfg = make_p2p_ifcfg(1u);
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_area_t *area;
+    libospf_lsa_t nssa_lsa;
+    libospf_lsa_t higher_router;
+    uint8_t nssa_body[16];
+    uint8_t higher_router_body[16];
+    const libospf_lsa_t *translated;
+
+    make_external_lsa(&nssa_lsa, LIBOSPF_LSA_NSSA, 0xcb007a00u,
+                      0x02020202u, 0xffffff00u, 30u, 1, nssa_body,
+                      sizeof(nssa_body));
+    make_router_lsa_p2p(&higher_router, 0x04040404u, 0x01010101u,
+                        0x0a000006u, 10u, higher_router_body,
+                        sizeof(higher_router_body));
+    higher_router.age = 3600u;
+    finish_lsa_checksum(&nssa_lsa);
+    finish_lsa_checksum(&higher_router);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 1u,
+                                               LIBOSPF_AREA_NSSA));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    impl = (ospf_engine_impl_t *)engine.impl;
+    area = ospf_area_find(impl, 1u);
+    TEST_ASSERT(area != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(&area->lsdb, &higher_router));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(&area->lsdb, &nssa_lsa));
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        libospf_engine_set_nssa_translator_role(
+            &engine, 1u, LIBOSPF_NSSA_TRANSLATOR_CANDIDATE));
+
+    translated = libospf_lsdb_lookup(&impl->as_lsdb, LIBOSPF_LSA_SCOPE_AS,
+                                     LIBOSPF_LSA_AS_EXTERNAL, 0xcb007a00u,
+                                     0x01010101u);
+    TEST_ASSERT(translated != NULL);
+    TEST_ASSERT(translated->age != 3600u);
+
+    nssa_lsa.body = NULL;
+    nssa_lsa.body_len = 0;
+    higher_router.body = NULL;
+    higher_router.body_len = 0;
+    libospf_engine_destroy(&engine);
+}
+
+static void test_nssa_translator_disable_flushes_translated_type5(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = {
+        .version_mode = LIBOSPF_ENGINE_VERSION_2,
+        .router_id = 0x01010101u,
+    };
+    libospf_interface_config_t ifcfg = make_p2p_ifcfg(1u);
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_area_t *area;
+    libospf_lsa_t nssa_lsa;
+    uint8_t nssa_body[16];
+    const libospf_lsa_t *translated;
+
+    make_external_lsa(&nssa_lsa, LIBOSPF_LSA_NSSA, 0xcb007600u,
+                      0x02020202u, 0xffffff00u, 30u, 1, nssa_body,
+                      sizeof(nssa_body));
+    finish_lsa_checksum(&nssa_lsa);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 1u,
+                                               LIBOSPF_AREA_NSSA));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+    impl = (ospf_engine_impl_t *)engine.impl;
+    area = ospf_area_find(impl, 1u);
+    TEST_ASSERT(area != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(&area->lsdb, &nssa_lsa));
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        libospf_engine_set_nssa_translator_role(
+            &engine, 1u, LIBOSPF_NSSA_TRANSLATOR_ALWAYS));
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        libospf_engine_set_nssa_translator_role(
+            &engine, 1u, LIBOSPF_NSSA_TRANSLATOR_DISABLED));
+
+    translated = libospf_lsdb_lookup(&impl->as_lsdb, LIBOSPF_LSA_SCOPE_AS,
+                                     LIBOSPF_LSA_AS_EXTERNAL, 0xcb007600u,
+                                     0x01010101u);
+    TEST_ASSERT(translated != NULL);
+    TEST_ASSERT_EQ_INT(3600u, translated->age);
+
+    nssa_lsa.body = NULL;
+    nssa_lsa.body_len = 0;
+    libospf_engine_destroy(&engine);
 }
 
 static void test_nssa_translation_rejects_short_type7_body(void)
@@ -817,6 +1159,18 @@ int main(void)
          test_spf_v2_nssa_type7_type1_beats_type2},
         {"nssa translation elects highest router id",
          test_nssa_translation_elects_highest_router_id},
+        {"nssa translator candidate requires highest router id",
+         test_nssa_translator_candidate_requires_highest_router_id},
+        {"nssa translator always overrides higher router id",
+         test_nssa_translator_always_overrides_higher_router_id},
+        {"nssa active translator translates later type7",
+         test_nssa_active_translator_translates_later_type7},
+        {"nssa candidate flushes when higher router arrives",
+         test_nssa_candidate_flushes_when_higher_router_arrives},
+        {"nssa candidate ignores MaxAge higher router LSA",
+         test_nssa_candidate_ignores_maxage_higher_router_lsa},
+        {"nssa translator disable flushes translated type5",
+         test_nssa_translator_disable_flushes_translated_type5},
         {"nssa translation rejects short type7 body",
          test_nssa_translation_rejects_short_type7_body},
         {"nssa translation rejects partial tos type7 body",

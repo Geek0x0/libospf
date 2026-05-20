@@ -148,6 +148,52 @@ static void test_summary_types_parse_write_and_validate_area_scope(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_v3_inter_area_and_external_types_parse_write_validate(void)
+{
+    static const struct {
+        uint16_t raw_type;
+        libospf_lsa_type_t type;
+        libospf_lsa_scope_t scope;
+    } cases[] = {
+        {0x2003, LIBOSPF_LSA_V3_INTER_AREA_PREFIX, LIBOSPF_LSA_SCOPE_AREA},
+        {0x2004, LIBOSPF_LSA_V3_INTER_AREA_ROUTER, LIBOSPF_LSA_SCOPE_AREA},
+        {0x4005, LIBOSPF_LSA_V3_AS_EXTERNAL, LIBOSPF_LSA_SCOPE_AS},
+        {0x2007, LIBOSPF_LSA_V3_NSSA, LIBOSPF_LSA_SCOPE_AREA},
+    };
+    uint8_t lsa_buf[sizeof(router_lsa_v3)];
+    uint8_t out[sizeof(router_lsa_v3)];
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        libospf_lsa_t lsa;
+        size_t consumed = 0;
+        size_t written = 0;
+
+        memcpy(lsa_buf, router_lsa_v3, sizeof(lsa_buf));
+        lsa_buf[2] = (uint8_t)(cases[i].raw_type >> 8);
+        lsa_buf[3] = (uint8_t)cases[i].raw_type;
+
+        libospf_lsa_init(&lsa);
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                           libospf_lsa_parse(&lsa, LIBOSPF_VERSION_3,
+                                             LIBOSPF_LSA_SCOPE_LINK, lsa_buf,
+                                             sizeof(lsa_buf), &consumed));
+        TEST_ASSERT_EQ_SIZE(sizeof(lsa_buf), consumed);
+        TEST_ASSERT_EQ_INT(cases[i].type, lsa.type);
+        TEST_ASSERT_EQ_INT(cases[i].raw_type, lsa.raw_type);
+        TEST_ASSERT_EQ_INT(cases[i].scope, lsa.scope);
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                           libospf_lsa_validate(&lsa,
+                                                LIBOSPF_LSA_VALIDATE_SCOPE));
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                           libospf_lsa_write(&lsa, out, sizeof(out),
+                                             &written));
+        TEST_ASSERT_EQ_SIZE(sizeof(lsa_buf), written);
+        TEST_ASSERT_MEM_EQ(lsa_buf, out, written);
+        libospf_lsa_destroy(&lsa);
+    }
+}
+
 static void test_lsa_checksum_v3_canonicalizes_zero_high_byte(void)
 {
     uint8_t checksum_body[] = {0x30};
@@ -260,6 +306,304 @@ static void test_validate_v3_length_scope_and_checksum(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_validate_v3_rejects_reserved_scope_bits(void)
+{
+    uint8_t reserved_scope_lsa[sizeof(router_lsa_v3)];
+    libospf_lsa_t lsa;
+    size_t consumed = 0;
+
+    memcpy(reserved_scope_lsa, router_lsa_v3, sizeof(reserved_scope_lsa));
+    reserved_scope_lsa[2] = 0x60;
+    reserved_scope_lsa[3] = LIBOSPF_LSA_ROUTER;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_3,
+                                         LIBOSPF_LSA_SCOPE_AREA,
+                                         reserved_scope_lsa,
+                                         sizeof(reserved_scope_lsa), &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_ROUTER, lsa.type);
+    TEST_ASSERT_EQ_INT(0x6001, lsa.raw_type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_SCOPE));
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_v3_lsa_write_encodes_scope_for_known_types(void)
+{
+    static uint8_t body[] = {0x00, 0x01, 0x02, 0x03};
+    libospf_lsa_t lsa;
+    uint8_t out[sizeof(router_lsa_v3)];
+    size_t written = 0;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_V3_INTRA_AREA_PREFIX;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.age = 1;
+    lsa.id = 0x01020304u;
+    lsa.adv_router = 0x05060708u;
+    lsa.sequence = 0x80000001u;
+    lsa.length = sizeof(router_lsa_v3);
+    lsa.body_len = sizeof(body);
+    lsa.body = body;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_write(&lsa, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_SIZE(sizeof(out), written);
+    TEST_ASSERT_EQ_INT(0x20, out[2]);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_V3_INTRA_AREA_PREFIX, out[3]);
+    TEST_ASSERT_MEM_EQ(body, out + 20, sizeof(body));
+
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_v3_lsa_write_rejects_missing_body_and_oversized_body(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t out[sizeof(router_lsa_v3)];
+    size_t written = 99;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.body_len = 4;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_write(&lsa, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_SIZE(0, written);
+
+    lsa.body_len = UINT16_MAX;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH));
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_v3_lsa_write_preserves_matching_known_raw_type(void)
+{
+    static uint8_t body[] = {0x00, 0x01, 0x02, 0x03};
+    libospf_lsa_t lsa;
+    uint8_t out[sizeof(router_lsa_v3)];
+    size_t written = 0;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    lsa.raw_type = 0x2001;
+    lsa.scope = LIBOSPF_LSA_SCOPE_LINK;
+    lsa.age = 1;
+    lsa.id = 0x01020304u;
+    lsa.adv_router = 0x05060708u;
+    lsa.sequence = 0x80000001u;
+    lsa.length = sizeof(router_lsa_v3);
+    lsa.body = body;
+    lsa.body_len = sizeof(body);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_write(&lsa, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_SIZE(sizeof(out), written);
+    TEST_ASSERT_EQ_INT(0x20, out[2]);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_ROUTER, out[3]);
+
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_validate_v3_rejects_known_lsa_wrong_scopes(void)
+{
+    libospf_lsa_t lsa;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.length = 20;
+    lsa.type = LIBOSPF_LSA_AS_EXTERNAL;
+    lsa.raw_type = 0x2005;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.type = LIBOSPF_LSA_V3_LINK;
+    lsa.raw_type = 0x2008;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.type = LIBOSPF_LSA_NSSA;
+    lsa.raw_type = 0x4007;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AS;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_validate_v3_accepts_unknown_nonreserved_scope(void)
+{
+    libospf_lsa_t lsa;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_UNKNOWN;
+    lsa.raw_type = 0x407f;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AS;
+    lsa.length = 20;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_SCOPE));
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_parse_v3_rejects_shorter_than_header(void)
+{
+    libospf_lsa_t lsa;
+    size_t consumed = 123;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_3,
+                                         LIBOSPF_LSA_SCOPE_AREA, router_lsa_v3,
+                                         19, &consumed));
+    TEST_ASSERT_EQ_SIZE(0, consumed);
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_v3_lsa_public_api_rejects_null_arguments(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t out[sizeof(router_lsa_v3)];
+    uint16_t checksum = 0;
+    size_t consumed = 0;
+    size_t written = 0;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.length = 20;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_parse(NULL, LIBOSPF_VERSION_3,
+                                         LIBOSPF_LSA_SCOPE_AREA, router_lsa_v3,
+                                         sizeof(router_lsa_v3), &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_3,
+                                         LIBOSPF_LSA_SCOPE_AREA, NULL,
+                                         sizeof(router_lsa_v3), &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_3,
+                                         LIBOSPF_LSA_SCOPE_AREA, router_lsa_v3,
+                                         sizeof(router_lsa_v3), NULL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_write(NULL, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_write(&lsa, NULL, sizeof(out), &written));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_write(&lsa, out, sizeof(out), NULL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_validate(NULL,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID, libospf_lsa_checksum(NULL,
+                                                                 &checksum));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID, libospf_lsa_checksum(&lsa, NULL));
+
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_v3_lsa_write_rejects_small_output_buffer(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t out[sizeof(router_lsa_v3) - 1u];
+    size_t written = 0;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.length = sizeof(router_lsa_v3);
+    lsa.body = (uint8_t *)router_lsa_v3 + 20;
+    lsa.body_len = 4;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BUFFER,
+                       libospf_lsa_write(&lsa, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_SIZE(0, written);
+
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_validate_v3_length_rejects_mismatched_header_length(void)
+{
+    libospf_lsa_t lsa;
+    size_t consumed = 0;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_3,
+                                         LIBOSPF_LSA_SCOPE_AREA, router_lsa_v3,
+                                         sizeof(router_lsa_v3), &consumed));
+    lsa.length--;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_LENGTH));
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_v3_network_lsa_scope_validation_is_area_only(void)
+{
+    libospf_lsa_t lsa;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_NETWORK;
+    lsa.raw_type = 0x2002;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.length = 20;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_SCOPE));
+
+    lsa.scope = LIBOSPF_LSA_SCOPE_LINK;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsa_validate(&lsa,
+                                            LIBOSPF_LSA_VALIDATE_SCOPE));
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_v3_lsa_write_derives_as_scope_for_known_external_type(void)
+{
+    libospf_lsa_t lsa;
+    uint8_t out[sizeof(router_lsa_v3)];
+    size_t written = 0;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_AS_EXTERNAL;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AS;
+    lsa.age = 1;
+    lsa.id = 0x01020304u;
+    lsa.adv_router = 0x05060708u;
+    lsa.sequence = 0x80000001u;
+    lsa.length = 20;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_write(&lsa, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_SIZE(20, written);
+    TEST_ASSERT_EQ_INT(0x40, out[2]);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_AS_EXTERNAL, out[3]);
+
+    libospf_lsa_destroy(&lsa);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -272,6 +616,8 @@ int main(void)
          test_as_scope_external_derives_as_scope},
         {"summary types parse write and validate area scope",
          test_summary_types_parse_write_and_validate_area_scope},
+        {"v3 inter-area and external types parse write validate",
+         test_v3_inter_area_and_external_types_parse_write_validate},
         {"LSA checksum v3 canonicalizes zero high byte",
          test_lsa_checksum_v3_canonicalizes_zero_high_byte},
         {"parse rejects oversized declared length",
@@ -280,6 +626,30 @@ int main(void)
          test_unknown_function_raw_type_roundtrip},
         {"validate v3 length scope and checksum",
          test_validate_v3_length_scope_and_checksum},
+        {"validate v3 rejects reserved scope bits",
+         test_validate_v3_rejects_reserved_scope_bits},
+        {"v3 lsa write encodes scope for known types",
+         test_v3_lsa_write_encodes_scope_for_known_types},
+        {"v3 lsa write rejects missing body and oversized body",
+         test_v3_lsa_write_rejects_missing_body_and_oversized_body},
+        {"v3 lsa write preserves matching known raw type",
+         test_v3_lsa_write_preserves_matching_known_raw_type},
+        {"validate v3 rejects known lsa wrong scopes",
+         test_validate_v3_rejects_known_lsa_wrong_scopes},
+        {"validate v3 accepts unknown nonreserved scope",
+         test_validate_v3_accepts_unknown_nonreserved_scope},
+        {"parse v3 rejects shorter than header",
+         test_parse_v3_rejects_shorter_than_header},
+        {"v3 LSA public API rejects null arguments",
+         test_v3_lsa_public_api_rejects_null_arguments},
+        {"v3 LSA write rejects small output buffer",
+         test_v3_lsa_write_rejects_small_output_buffer},
+        {"validate v3 length rejects mismatched header length",
+         test_validate_v3_length_rejects_mismatched_header_length},
+        {"v3 Network-LSA scope validation is area only",
+         test_v3_network_lsa_scope_validation_is_area_only},
+        {"v3 LSA write derives AS scope for known external type",
+         test_v3_lsa_write_derives_as_scope_for_known_external_type},
     };
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));
 }

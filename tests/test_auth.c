@@ -391,6 +391,181 @@ static void test_ospfv3_external_security_bypasses_verifier(void)
     libospf_auth_keyring_destroy(&keyring);
 }
 
+static void test_keyring_null_lifecycle_and_lookup_are_safe(void)
+{
+    libospf_auth_keyring_init(NULL);
+    libospf_auth_keyring_destroy(NULL);
+    TEST_ASSERT(libospf_auth_keyring_lookup_key(NULL, 1) == NULL);
+    TEST_ASSERT(libospf_auth_keyring_lookup_algorithm(NULL, "md5") == NULL);
+}
+
+static void test_keyring_add_key_rejects_invalid_key_material(void)
+{
+    static const uint8_t secret[] = {'s'};
+    libospf_auth_keyring_t keyring;
+
+    libospf_auth_keyring_init(&keyring);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_auth_keyring_add_key(&keyring, 1, NULL, secret,
+                                                    sizeof(secret), 16));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_auth_keyring_add_key(&keyring, 1, "", secret,
+                                                    sizeof(secret), 16));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_auth_keyring_add_key(&keyring, 1, "md5", NULL,
+                                                    sizeof(secret), 16));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_auth_keyring_add_key(&keyring, 1, "md5", NULL, 0,
+                                                    0));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_auth_keyring_add_key(&keyring, 1,
+                                                    "123456789abcdef0", secret,
+                                                    sizeof(secret), 16));
+    TEST_ASSERT(libospf_auth_keyring_lookup_key(&keyring, 1) == NULL);
+    TEST_ASSERT(libospf_auth_keyring_lookup_algorithm(&keyring, "md5") == NULL);
+
+    libospf_auth_keyring_destroy(&keyring);
+}
+
+static void test_keyring_rejects_keys_after_capacity_is_full(void)
+{
+    static const uint8_t secret[] = {'s'};
+    libospf_auth_keyring_t keyring;
+
+    libospf_auth_keyring_init(&keyring);
+
+    for (uint8_t key_id = 0; key_id < LIBOSPF_AUTH_KEYRING_MAX_KEYS; key_id++) {
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                           libospf_auth_keyring_add_key(&keyring, key_id, "md5",
+                                                        secret, sizeof(secret),
+                                                        16));
+    }
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BUFFER,
+                       libospf_auth_keyring_add_key(&keyring, 99, "md5", secret,
+                                                    sizeof(secret), 16));
+    TEST_ASSERT(libospf_auth_keyring_lookup_key(&keyring, 0) != NULL);
+    TEST_ASSERT(libospf_auth_keyring_lookup_key(
+                    &keyring, LIBOSPF_AUTH_KEYRING_MAX_KEYS - 1u) != NULL);
+    TEST_ASSERT(libospf_auth_keyring_lookup_key(&keyring, 99) == NULL);
+
+    libospf_auth_keyring_destroy(&keyring);
+}
+
+static void test_sign_rejects_invalid_request_before_callback(void)
+{
+    static const uint8_t secret[] = {'k'};
+    static const uint8_t packet[] = {'p'};
+    uint8_t digest[16];
+    signer_ctx_t ctx = {0, LIBOSPF_OK};
+    libospf_auth_keyring_t keyring;
+    libospf_auth_digest_request_t req;
+
+    memset(&req, 0, sizeof(req));
+    req.version = LIBOSPF_VERSION_2;
+    req.packet = packet;
+    req.packet_len = sizeof(packet);
+    req.key_id = 1;
+    req.sequence = 1;
+    req.digest = digest;
+    req.digest_len = sizeof(digest);
+
+    libospf_auth_keyring_init(&keyring);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_add_key(&keyring, 1, "md5", secret,
+                                                    sizeof(secret),
+                                                    sizeof(digest)));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_set_signer(&keyring, signer, &ctx));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_auth_keyring_sign(&keyring, NULL));
+    req.packet = NULL;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_auth_keyring_sign(&keyring, &req));
+    req.packet = packet;
+    req.digest = NULL;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_auth_keyring_sign(&keyring, &req));
+    req.digest = digest;
+    TEST_ASSERT_EQ_INT(0, ctx.calls);
+
+    libospf_auth_keyring_destroy(&keyring);
+}
+
+static void test_sign_rejects_missing_signer_key_and_digest_mismatch(void)
+{
+    static const uint8_t secret[] = {'k'};
+    static const uint8_t packet[] = {'p'};
+    uint8_t digest[16];
+    signer_ctx_t ctx = {0, LIBOSPF_OK};
+    libospf_auth_keyring_t keyring;
+    libospf_auth_digest_request_t req;
+
+    memset(&req, 0, sizeof(req));
+    req.version = LIBOSPF_VERSION_2;
+    req.packet = packet;
+    req.packet_len = sizeof(packet);
+    req.key_id = 1;
+    req.sequence = 1;
+    req.digest = digest;
+    req.digest_len = sizeof(digest);
+
+    libospf_auth_keyring_init(&keyring);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_AUTH,
+                       libospf_auth_keyring_sign(&keyring, &req));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_set_signer(&keyring, signer, &ctx));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_auth_keyring_sign(&keyring, &req));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_add_key(&keyring, 1, "md5", secret,
+                                                    sizeof(secret), 8));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_auth_keyring_sign(&keyring, &req));
+    TEST_ASSERT_EQ_INT(0, ctx.calls);
+
+    libospf_auth_keyring_destroy(&keyring);
+}
+
+static void test_signer_failure_does_not_advance_sequence(void)
+{
+    static const uint8_t secret[] = {'k'};
+    static const uint8_t packet[] = {'p'};
+    uint8_t digest[16];
+    signer_ctx_t ctx = {0, LIBOSPF_ERR_AUTH};
+    libospf_auth_keyring_t keyring;
+    libospf_auth_digest_request_t req;
+
+    memset(&req, 0, sizeof(req));
+    req.version = LIBOSPF_VERSION_2;
+    req.packet = packet;
+    req.packet_len = sizeof(packet);
+    req.key_id = 1;
+    req.sequence = 1;
+    req.digest = digest;
+    req.digest_len = sizeof(digest);
+
+    libospf_auth_keyring_init(&keyring);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_add_key(&keyring, 1, "md5", secret,
+                                                    sizeof(secret),
+                                                    sizeof(digest)));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_set_signer(&keyring, signer, &ctx));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_AUTH,
+                       libospf_auth_keyring_sign(&keyring, &req));
+    TEST_ASSERT_EQ_INT(1, ctx.calls);
+    ctx.result = LIBOSPF_OK;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_auth_keyring_sign(&keyring, &req));
+    TEST_ASSERT_EQ_INT(2, ctx.calls);
+    TEST_ASSERT_EQ_INT(0xa5, digest[0]);
+
+    libospf_auth_keyring_destroy(&keyring);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -419,6 +594,18 @@ int main(void)
         {"verifier failure propagates", test_verifier_failure_propagates},
         {"ospfv3 external security bypasses verifier",
          test_ospfv3_external_security_bypasses_verifier},
+        {"keyring null lifecycle and lookup are safe",
+         test_keyring_null_lifecycle_and_lookup_are_safe},
+        {"keyring add key rejects invalid key material",
+         test_keyring_add_key_rejects_invalid_key_material},
+        {"keyring rejects keys after capacity is full",
+         test_keyring_rejects_keys_after_capacity_is_full},
+        {"sign rejects invalid request before callback",
+         test_sign_rejects_invalid_request_before_callback},
+        {"sign rejects missing signer key and digest mismatch",
+         test_sign_rejects_missing_signer_key_and_digest_mismatch},
+        {"signer failure does not advance sequence",
+         test_signer_failure_does_not_advance_sequence},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

@@ -130,6 +130,129 @@ static libospf_err_t te_payload_callback(void *arg, libospf_lsa_t *lsa)
     return libospf_te_lsa_set_payload(lsa, ctx->payload, ctx->payload_len);
 }
 
+static void test_link_tlv_allows_empty_value_and_parses_without_padding(void)
+{
+    uint8_t buf[4];
+    libospf_te_tlv_t tlv;
+    size_t offset = 0;
+    size_t written = 0;
+    const uint8_t expected[] = {0x00, 0x02, 0x00, 0x00};
+
+    memset(buf, 0xff, sizeof(buf));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_te_tlv_link(NULL, 0, buf, sizeof(buf),
+                                           &written));
+    TEST_ASSERT_EQ_SIZE(sizeof(expected), written);
+    TEST_ASSERT_MEM_EQ(expected, buf, sizeof(expected));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_te_tlv_parse(buf, written, &offset, &tlv));
+    TEST_ASSERT_EQ_INT(LIBOSPF_TE_TLV_LINK, tlv.type);
+    TEST_ASSERT_EQ_SIZE(0, tlv.length);
+    TEST_ASSERT_EQ_SIZE(4, tlv.wire_len);
+    TEST_ASSERT_EQ_SIZE(written, offset);
+}
+
+static void test_tlv_writer_rejects_invalid_arguments_and_short_buffer(void)
+{
+    uint8_t buf[8];
+    uint8_t short_buf[7];
+    size_t written = 99;
+    const uint8_t value[] = {0x00};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_tlv_router_address(0x0a000001u, NULL, 8,
+                                                     &written));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_tlv_router_address(0x0a000001u, buf,
+                                                     sizeof(buf), NULL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_tlv_link(NULL, 1, buf, sizeof(buf),
+                                           &written));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BUFFER,
+                       libospf_te_tlv_router_address(0x0a000001u, short_buf,
+                                                     sizeof(short_buf),
+                                                     &written));
+    TEST_ASSERT_EQ_SIZE(0, written);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_te_tlv_link(value, sizeof(value), buf,
+                                           sizeof(buf), &written));
+    TEST_ASSERT_EQ_SIZE(8, written);
+}
+
+static void test_parse_rejects_invalid_offsets_and_null_arguments(void)
+{
+    const uint8_t tlv[] = {0x00, 0x01, 0x00, 0x00};
+    libospf_te_tlv_t parsed;
+    size_t offset = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_tlv_parse(NULL, sizeof(tlv), &offset,
+                                            &parsed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_tlv_parse(tlv, sizeof(tlv), NULL, &parsed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_tlv_parse(tlv, sizeof(tlv), &offset, NULL));
+
+    offset = sizeof(tlv) + 1u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_te_tlv_parse(tlv, sizeof(tlv), &offset,
+                                            &parsed));
+    offset = sizeof(tlv) - 2u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_te_tlv_parse(tlv, sizeof(tlv), &offset,
+                                            &parsed));
+}
+
+static void test_te_lsa_payload_setter_handles_empty_and_invalid_payloads(void)
+{
+    const uint8_t payload[] = {0x00, 0x01, 0x00, 0x00};
+    libospf_lsa_t lsa;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_te_lsa_set_payload(&lsa, payload,
+                                                  sizeof(payload)));
+    TEST_ASSERT(lsa.body != NULL);
+    TEST_ASSERT_EQ_SIZE(sizeof(payload), lsa.body_len);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_te_lsa_set_payload(&lsa, NULL, 0));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0, lsa.body_len);
+    TEST_ASSERT_EQ_INT(20, lsa.length);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_lsa_set_payload(&lsa, NULL, 1));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_lsa_set_payload(NULL, payload,
+                                                  sizeof(payload)));
+
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_te_originate_rejects_invalid_instance_and_missing_output(void)
+{
+    libospf_opaque_registry_t registry;
+    libospf_lsa_t lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_opaque_registry_init(&registry));
+    libospf_lsa_init(&lsa);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_opaque_originate(&registry,
+                                                   LIBOSPF_LSA_SCOPE_AREA,
+                                                   0x01000000u, 0x80000001u,
+                                                   1u, 0x02u, &lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_opaque_originate(&registry,
+                                                   LIBOSPF_LSA_SCOPE_AREA, 1u,
+                                                   0x80000001u, 1u, 0x02u,
+                                                   NULL));
+
+    libospf_lsa_destroy(&lsa);
+    libospf_opaque_registry_destroy(&registry);
+}
+
 static void test_te_originate_helper_uses_opaque_registration(void)
 {
     const uint8_t payload[] = {0x00, 0x01, 0x00, 0x04,
@@ -189,7 +312,18 @@ static const test_case_t tests[] = {
     {"link TLV wraps padded subTLVs", test_link_tlv_wraps_padded_subtlvs},
     {"parse fixture iterates top-level TLVs",
      test_parse_fixture_iterates_top_level_tlvs},
-    {"parse rejects bad lengths", test_parse_rejects_truncated_and_nonzero_padding},
+    {"parse rejects bad lengths",
+     test_parse_rejects_truncated_and_nonzero_padding},
+    {"link TLV allows empty value and parses without padding",
+     test_link_tlv_allows_empty_value_and_parses_without_padding},
+    {"TLV writer rejects invalid arguments and short buffer",
+     test_tlv_writer_rejects_invalid_arguments_and_short_buffer},
+    {"parse rejects invalid offsets and null arguments",
+     test_parse_rejects_invalid_offsets_and_null_arguments},
+    {"TE LSA payload setter handles empty and invalid payloads",
+     test_te_lsa_payload_setter_handles_empty_and_invalid_payloads},
+    {"TE originate rejects invalid instance and missing output",
+     test_te_originate_rejects_invalid_instance_and_missing_output},
     {"TE originate helper uses opaque registration",
      test_te_originate_helper_uses_opaque_registration},
 };

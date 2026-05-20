@@ -479,6 +479,21 @@ static void test_snapshot_copies_lsas_and_destroy_resets_it(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_empty_snapshot_resets_output(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsdb_snapshot_t snapshot;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    memset(&snapshot, 0xff, sizeof(snapshot));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_snapshot(&db, &snapshot));
+    TEST_ASSERT(snapshot.items == NULL);
+    TEST_ASSERT_EQ_SIZE(0, snapshot.count);
+
+    libospf_lsdb_destroy(&db);
+}
+
 static void test_filtered_snapshot_returns_only_matching_scope(void)
 {
     libospf_lsdb_t db;
@@ -544,6 +559,103 @@ static void test_filtered_snapshot_matches_ospfv3_derived_raw_type(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_LSA_AS_EXTERNAL, snapshot.items[0]->type);
 
     libospf_lsdb_snapshot_destroy(&snapshot);
+    libospf_lsdb_destroy(&db);
+}
+
+static void test_install_rejects_lsa_with_missing_body_storage(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&lsa, 1, 2, 0x80000001u, 0x1111, NULL, 4);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID, libospf_lsdb_install(&db, &lsa));
+    TEST_ASSERT_EQ_SIZE(0, libospf_lsdb_count(&db));
+
+    libospf_lsdb_destroy(&db);
+}
+
+static void test_replacing_lsa_rejects_missing_body_storage(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t current;
+    libospf_lsa_t invalid_newer;
+    const libospf_lsa_t *found;
+    const uint8_t body[] = {0x01};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&current, 1, 2, 0x80000001u, 0x1111, body, sizeof(body));
+    make_lsa(&invalid_newer, 1, 2, 0x80000002u, 0x2222, NULL, 4);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &current));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_lsdb_install(&db, &invalid_newer));
+
+    found = libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                LIBOSPF_LSA_ROUTER, 1, 2);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(0x80000001u, found->sequence);
+    TEST_ASSERT_MEM_EQ(body, found->body, sizeof(body));
+
+    libospf_lsdb_destroy(&db);
+}
+
+static void test_remove_middle_lsa_preserves_other_entries(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t first;
+    libospf_lsa_t second;
+    libospf_lsa_t third;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&first, 1, 2, 0x80000001u, 0x1111, NULL, 0);
+    make_lsa(&second, 3, 4, 0x80000001u, 0x2222, NULL, 0);
+    make_lsa(&third, 5, 6, 0x80000001u, 0x3333, NULL, 0);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &first));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &second));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &third));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_remove(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                           LIBOSPF_LSA_ROUTER, 3, 4));
+
+    TEST_ASSERT_EQ_SIZE(2, libospf_lsdb_count(&db));
+    TEST_ASSERT(libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_ROUTER, 1, 2) != NULL);
+    TEST_ASSERT(libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_ROUTER, 3, 4) == NULL);
+    TEST_ASSERT(libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_ROUTER, 5, 6) != NULL);
+
+    libospf_lsdb_destroy(&db);
+}
+
+static void test_ospfv3_raw_type_lookup_derives_scope_bits(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t link_lsa;
+    libospf_lsa_t as_lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&link_lsa, 1, 2, 0x80000001u, 0x1111, NULL, 0);
+    link_lsa.version = LIBOSPF_VERSION_3;
+    link_lsa.scope = LIBOSPF_LSA_SCOPE_LINK;
+    link_lsa.type = LIBOSPF_LSA_V3_LINK;
+    link_lsa.raw_type = 0;
+    make_lsa(&as_lsa, 3, 4, 0x80000001u, 0x2222, NULL, 0);
+    as_lsa.version = LIBOSPF_VERSION_3;
+    as_lsa.scope = LIBOSPF_LSA_SCOPE_AS;
+    as_lsa.type = LIBOSPF_LSA_AS_EXTERNAL;
+    as_lsa.raw_type = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &link_lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &as_lsa));
+    TEST_ASSERT(libospf_lsdb_lookup_raw_type(&db, LIBOSPF_LSA_SCOPE_LINK,
+                                             LIBOSPF_LSA_V3_LINK, 1, 2) != NULL);
+    TEST_ASSERT(libospf_lsdb_lookup_raw_type(&db, LIBOSPF_LSA_SCOPE_AS,
+                                             0x4005u, 3, 4) != NULL);
+
     libospf_lsdb_destroy(&db);
 }
 
@@ -708,10 +820,19 @@ int main(void)
         {"install deep copies body", test_install_deep_copies_body},
         {"snapshot copies lsas and destroy resets it",
          test_snapshot_copies_lsas_and_destroy_resets_it},
+        {"empty snapshot resets output", test_empty_snapshot_resets_output},
         {"filtered snapshot returns only matching scope",
          test_filtered_snapshot_returns_only_matching_scope},
         {"filtered snapshot matches OSPFv3 derived raw type",
          test_filtered_snapshot_matches_ospfv3_derived_raw_type},
+        {"install rejects LSA with missing body storage",
+         test_install_rejects_lsa_with_missing_body_storage},
+        {"replacing LSA rejects missing body storage",
+         test_replacing_lsa_rejects_missing_body_storage},
+        {"remove middle LSA preserves other entries",
+         test_remove_middle_lsa_preserves_other_entries},
+        {"OSPFv3 raw type lookup derives scope bits",
+         test_ospfv3_raw_type_lookup_derives_scope_bits},
         {"age clamps to max age and retains MaxAge entries",
          test_age_clamps_to_max_age_and_retains_max_age_entries},
         {"MaxAge LSA is retained until explicit flush complete",

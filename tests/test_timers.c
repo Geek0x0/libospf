@@ -106,6 +106,36 @@ static void build_router_lsa_with_id(libospf_lsa_t *lsa, uint32_t id)
     lsa->checksum = checksum;
 }
 
+static void build_ls_update(uint8_t *buf, size_t buf_len, size_t *written,
+                            const libospf_lsa_t *lsa)
+{
+    libospf_packet_t pkt;
+    uint8_t raw_body[4u + 24u];
+    size_t lsa_len = 0;
+
+    memset(raw_body, 0, sizeof(raw_body));
+    raw_body[3] = 1;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_write(lsa, raw_body + 4,
+                                         sizeof(raw_body) - 4u, &lsa_len));
+    TEST_ASSERT_EQ_SIZE(24, lsa_len);
+
+    libospf_packet_init(&pkt);
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_LS_UPDATE;
+    pkt.raw_type = LIBOSPF_PACKET_LS_UPDATE;
+    pkt.header.router_id = 0x01010101u;
+    pkt.header.area_id = 0;
+    pkt.raw_body = raw_body;
+    pkt.raw_body_len = sizeof(raw_body);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_write(&pkt, buf, buf_len, written));
+
+    pkt.raw_body = NULL;
+    pkt.raw_body_len = 0;
+    libospf_packet_destroy(&pkt);
+}
+
 static void build_ls_update_pair(uint8_t *buf, size_t buf_len, size_t *written,
                                  const libospf_lsa_t *first,
                                  const libospf_lsa_t *second)
@@ -319,6 +349,39 @@ static void test_next_deadline_includes_neighbor_dead_deadline(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_tick_before_neighbor_dead_deadline_keeps_neighbor_up(void)
+{
+    libospf_engine_t engine;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_event_t event;
+    uint8_t hello[sizeof(fixture_ospfv2_hello_noauth)];
+    size_t hello_len = 0;
+
+    init_engine(&engine, 0x02020202u);
+    add_v2_interface(&engine, &if_id, 60000, 40000);
+    init_meta(&meta);
+    build_hello_with_intervals(60, 40, hello, sizeof(hello), &hello_len);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello, hello_len));
+    drain_events(&engine);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 39999));
+
+    libospf_event_init(&event);
+    while (libospf_engine_pop_event(&engine, &event) == LIBOSPF_OK) {
+        TEST_ASSERT(event.type != LIBOSPF_EVENT_NEIGHBOR_STATE ||
+                    event.data.neighbor_state.new_state !=
+                        LIBOSPF_NEIGHBOR_DOWN);
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    libospf_event_destroy(&event);
+    libospf_engine_destroy(&engine);
+}
+
 static void test_tick_neighbor_dead_deadline_transitions_down(void)
 {
     libospf_engine_t engine;
@@ -440,6 +503,135 @@ static void test_tick_retransmits_only_unacked_ls_request_response_lsa(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_tick_sends_due_delayed_lsa_ack(void)
+{
+    libospf_engine_t engine;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_lsa_t lsa;
+    uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u + 24u];
+    size_t update_len = 0;
+    libospf_outgoing_t out;
+    libospf_packet_t pkt;
+    size_t consumed = 0;
+
+    init_engine(&engine, 0x02020202u);
+    add_v2_interface(&engine, &if_id, 10000, 40000);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+
+    build_router_lsa_with_id(&lsa, 0x01010101u);
+    build_ls_update(update, sizeof(update), &update_len, &lsa);
+    init_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+    drain_events(&engine);
+    while (libospf_engine_pop_outgoing(&engine, &out) == LIBOSPF_OK)
+        libospf_outgoing_destroy(&out);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 1000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine, &out));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+    drain_events(&engine);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine, &out));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 1999));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine, &out));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 2000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, out.data,
+                                            out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_LS_ACK, pkt.type);
+    TEST_ASSERT_EQ_SIZE(1, pkt.body.ls_ack.lsa_count);
+    TEST_ASSERT_EQ_INT(lsa.id, pkt.body.ls_ack.headers[0].id);
+    TEST_ASSERT_EQ_INT(lsa.adv_router, pkt.body.ls_ack.headers[0].adv_router);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine, &out));
+
+    libospf_packet_destroy(&pkt);
+    libospf_outgoing_destroy(&out);
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+    libospf_engine_destroy(&engine);
+}
+
+static void test_tick_groups_due_delayed_lsa_acks(void)
+{
+    libospf_engine_t engine;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_lsa_t first;
+    libospf_lsa_t second;
+    uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u + 24u + 24u];
+    size_t update_len = 0;
+    libospf_outgoing_t out;
+    libospf_packet_t pkt;
+    size_t consumed = 0;
+
+    init_engine(&engine, 0x02020202u);
+    add_v2_interface(&engine, &if_id, 10000, 40000);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+
+    build_router_lsa_with_id(&first, 0x01010101u);
+    build_router_lsa_with_id(&second, 0x02020202u);
+    build_ls_update_pair(update, sizeof(update), &update_len, &first, &second);
+    init_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+    drain_events(&engine);
+    while (libospf_engine_pop_outgoing(&engine, &out) == LIBOSPF_OK)
+        libospf_outgoing_destroy(&out);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 1000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+    drain_events(&engine);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine, &out));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 2000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, out.data,
+                                            out.len, &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_PACKET_LS_ACK, pkt.type);
+    TEST_ASSERT_EQ_SIZE(2, pkt.body.ls_ack.lsa_count);
+    TEST_ASSERT_EQ_INT(first.id, pkt.body.ls_ack.headers[0].id);
+    TEST_ASSERT_EQ_INT(second.id, pkt.body.ls_ack.headers[1].id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_pop_outgoing(&engine, &out));
+
+    libospf_packet_destroy(&pkt);
+    libospf_outgoing_destroy(&out);
+    first.body = NULL;
+    first.body_len = 0;
+    second.body = NULL;
+    second.body_len = 0;
+    libospf_lsa_destroy(&first);
+    libospf_lsa_destroy(&second);
+    libospf_engine_destroy(&engine);
+}
+
 static void test_posix_run_once_without_deadline_is_idle_ok(void)
 {
     libospf_engine_t engine;
@@ -456,6 +648,89 @@ static void test_posix_run_once_without_deadline_is_idle_ok(void)
                        libospf_engine_next_deadline(&engine, &deadline));
 
     libospf_engine_destroy(&engine);
+}
+
+static void test_self_originated_lsa_refresh_deadline_is_reported(void)
+{
+    libospf_engine_t engine;
+    uint64_t deadline = 0;
+
+    init_engine(&engine, 0x03030303u);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_schedule_lsa_refresh(&engine, 1000,
+                                                                30000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_next_deadline(&engine, &deadline));
+    TEST_ASSERT(deadline == 31000u);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 31000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_next_deadline(&engine, &deadline));
+    TEST_ASSERT(deadline == 1831000u);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_self_originated_lsa_refresh_waits_for_min_ls_interval(void)
+{
+    libospf_engine_t engine;
+    uint64_t deadline = 0;
+
+    init_engine(&engine, 0x03030303u);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_schedule_lsa_refresh(&engine, 1000,
+                                                                1000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 2000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_next_deadline(&engine, &deadline));
+    TEST_ASSERT(deadline == 6000u);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_posix_run_once_rejects_null_arguments(void)
+{
+    libospf_engine_t engine;
+    libospf_timer_adapter_t adapter;
+
+    memset(&adapter, 0, sizeof(adapter));
+    init_engine(&engine, 0x03030303u);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_timer_adapter_posix_run_once(NULL, &engine, 0));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_timer_adapter_posix_run_once(&adapter, NULL, 0));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_posix_run_once_due_deadline_ticks_without_sleep(void)
+{
+    libospf_engine_t engine;
+    libospf_timer_adapter_t adapter;
+    libospf_if_id_t if_id = 0;
+    libospf_outgoing_t out;
+
+    memset(&adapter, 0, sizeof(adapter));
+    init_engine(&engine, 0x03030303u);
+    add_v2_interface(&engine, &if_id, 10000, 40000);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_timer_adapter_posix_run_once(&adapter, &engine,
+                                                            10000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+
+    libospf_outgoing_destroy(&out);
+    libospf_engine_destroy(&engine);
+}
+
+static void test_posix_sleep_chunk_preserves_small_delay(void)
+{
+    TEST_ASSERT_EQ_SIZE(1234,
+                        libospf_timer_adapter_posix_test_sleep_chunk_ms(1234));
 }
 
 static void test_posix_sleep_chunk_clamps_huge_delay(void)
@@ -476,12 +751,27 @@ int main(void)
          test_tick_due_ospfv3_hello_uses_configured_source_checksum},
         {"next deadline includes neighbor dead deadline",
          test_next_deadline_includes_neighbor_dead_deadline},
+        {"tick before neighbor dead deadline keeps neighbor up",
+         test_tick_before_neighbor_dead_deadline_keeps_neighbor_up},
         {"tick neighbor dead deadline transitions down",
          test_tick_neighbor_dead_deadline_transitions_down},
         {"tick retransmits only unacked LSRequest response LSA",
          test_tick_retransmits_only_unacked_ls_request_response_lsa},
+        {"tick sends due delayed LSAck", test_tick_sends_due_delayed_lsa_ack},
+        {"tick groups due delayed LSAcks",
+         test_tick_groups_due_delayed_lsa_acks},
         {"posix run once without deadline is idle ok",
          test_posix_run_once_without_deadline_is_idle_ok},
+        {"self-originated LSA refresh deadline is reported",
+         test_self_originated_lsa_refresh_deadline_is_reported},
+        {"self-originated LSA refresh waits for MinLSInterval",
+         test_self_originated_lsa_refresh_waits_for_min_ls_interval},
+        {"posix run once rejects null arguments",
+         test_posix_run_once_rejects_null_arguments},
+        {"posix run once due deadline ticks without sleep",
+         test_posix_run_once_due_deadline_ticks_without_sleep},
+        {"posix sleep chunk preserves small delay",
+         test_posix_sleep_chunk_preserves_small_delay},
         {"posix sleep chunk clamps huge delay",
          test_posix_sleep_chunk_clamps_huge_delay},
     };

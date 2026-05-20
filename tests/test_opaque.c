@@ -557,9 +557,182 @@ static void test_opaque_lsa_scope_mapping_for_flooding(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
                        libospf_opaque_lsa_type_for_scope(
                            LIBOSPF_LSA_SCOPE_AREA, NULL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_opaque_scope_for_lsa_type(LIBOSPF_LSA_ROUTER,
+                                                        NULL));
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_TYPE,
                        libospf_opaque_scope_for_lsa_type(LIBOSPF_LSA_ROUTER,
                                                         &scope));
+}
+
+static void test_registry_null_lifecycle_and_uninitialized_reject_operations(void)
+{
+    libospf_opaque_registry_t registry = {0};
+    libospf_opaque_registration_t registration = {0};
+    libospf_lsa_t lsa;
+
+    libospf_lsa_init(&lsa);
+    registration.scope = LIBOSPF_LSA_SCOPE_AREA;
+    registration.opaque_type = 7;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_opaque_registry_init(NULL));
+    libospf_opaque_registry_destroy(NULL);
+    libospf_opaque_registry_destroy(&registry);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_opaque_register(&registry, &registration));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_opaque_unregister(&registry,
+                                                 LIBOSPF_LSA_SCOPE_AREA, 7));
+    TEST_ASSERT(libospf_opaque_lookup(&registry, LIBOSPF_LSA_SCOPE_AREA, 7) ==
+                NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_opaque_originate(&registry,
+                                                LIBOSPF_LSA_SCOPE_AREA, 7,
+                                                &lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_opaque_refresh(&registry,
+                                              LIBOSPF_LSA_SCOPE_AREA, 7, &lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_opaque_flush(&registry,
+                                            LIBOSPF_LSA_SCOPE_AREA, 7, &lsa));
+
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_unregister_rejects_invalid_and_missing_entries(void)
+{
+    libospf_opaque_registry_t registry;
+    libospf_opaque_registration_t registration = {0};
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_opaque_registry_init(&registry));
+    registration.scope = LIBOSPF_LSA_SCOPE_LINK;
+    registration.opaque_type = 1;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_opaque_register(&registry, &registration));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_opaque_unregister(NULL, LIBOSPF_LSA_SCOPE_LINK,
+                                                 1));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_opaque_unregister(&registry,
+                                                 (libospf_lsa_scope_t)99, 1));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_opaque_unregister(&registry,
+                                                 LIBOSPF_LSA_SCOPE_LINK, 0));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_opaque_unregister(&registry,
+                                                 LIBOSPF_LSA_SCOPE_AREA, 1));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_opaque_unregister(&registry,
+                                                 LIBOSPF_LSA_SCOPE_LINK, 1));
+    TEST_ASSERT(libospf_opaque_lookup(&registry, LIBOSPF_LSA_SCOPE_LINK, 1) ==
+                NULL);
+
+    libospf_opaque_registry_destroy(&registry);
+}
+
+static void test_unregister_middle_entry_preserves_other_registrations(void)
+{
+    libospf_opaque_registry_t registry;
+    libospf_opaque_registration_t registration = {0};
+    const libospf_opaque_registration_t *found;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_opaque_registry_init(&registry));
+    registration.scope = LIBOSPF_LSA_SCOPE_AREA;
+    for (uint8_t opaque_type = 1; opaque_type <= 3; opaque_type++) {
+        registration.opaque_type = opaque_type;
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                           libospf_opaque_register(&registry, &registration));
+    }
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_opaque_unregister(&registry,
+                                                 LIBOSPF_LSA_SCOPE_AREA, 2));
+    TEST_ASSERT(libospf_opaque_lookup(&registry, LIBOSPF_LSA_SCOPE_AREA, 2) ==
+                NULL);
+    found = libospf_opaque_lookup(&registry, LIBOSPF_LSA_SCOPE_AREA, 1);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(1, found->opaque_type);
+    found = libospf_opaque_lookup(&registry, LIBOSPF_LSA_SCOPE_AREA, 3);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(3, found->opaque_type);
+
+    libospf_opaque_registry_destroy(&registry);
+}
+
+static void test_registry_handles_multiple_registrations(void)
+{
+    libospf_opaque_registry_t registry;
+    libospf_opaque_registration_t registration = {0};
+    const libospf_opaque_registration_t *found;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_opaque_registry_init(&registry));
+    registration.scope = LIBOSPF_LSA_SCOPE_AS;
+    for (uint8_t opaque_type = 1; opaque_type <= 5; opaque_type++) {
+        registration.opaque_type = opaque_type;
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                           libospf_opaque_register(&registry, &registration));
+    }
+
+    found = libospf_opaque_lookup(&registry, LIBOSPF_LSA_SCOPE_AS, 5);
+    TEST_ASSERT(found != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_SCOPE_AS, found->scope);
+    TEST_ASSERT_EQ_INT(5, found->opaque_type);
+
+    libospf_opaque_registry_destroy(&registry);
+}
+
+static void test_callbacks_prepare_lsa_fields_for_each_scope(void)
+{
+    libospf_opaque_registry_t registry;
+    libospf_opaque_registration_t registration = {0};
+    callback_ctx_t ctx = {0};
+    libospf_lsa_t lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_opaque_registry_init(&registry));
+    registration.callbacks.originate = originate_cb;
+    registration.callbacks.ctx = &ctx;
+
+    registration.scope = LIBOSPF_LSA_SCOPE_LINK;
+    registration.opaque_type = 1;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_opaque_register(&registry, &registration));
+    registration.scope = LIBOSPF_LSA_SCOPE_AREA;
+    registration.opaque_type = 2;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_opaque_register(&registry, &registration));
+    registration.scope = LIBOSPF_LSA_SCOPE_AS;
+    registration.opaque_type = 3;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_opaque_register(&registry, &registration));
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        libospf_opaque_originate(&registry, LIBOSPF_LSA_SCOPE_LINK, 1, &lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_VERSION_2, lsa.version);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_SCOPE_LINK, lsa.scope);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_OPAQUE_LINK, lsa.type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_OPAQUE_LINK, lsa.raw_type);
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        libospf_opaque_originate(&registry, LIBOSPF_LSA_SCOPE_AREA, 2, &lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_SCOPE_AREA, lsa.scope);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_OPAQUE_AREA, lsa.type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_OPAQUE_AREA, lsa.raw_type);
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        libospf_opaque_originate(&registry, LIBOSPF_LSA_SCOPE_AS, 3, &lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_SCOPE_AS, lsa.scope);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_OPAQUE_AS, lsa.type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_OPAQUE_AS, lsa.raw_type);
+    TEST_ASSERT_EQ_INT(3, ctx.originate_count);
+
+    libospf_lsa_destroy(&lsa);
+    libospf_opaque_registry_destroy(&registry);
 }
 
 static void test_opaque_link_scope_is_not_flooded_to_other_interfaces(void)
@@ -676,6 +849,16 @@ int main(void)
          test_callback_invocation_rejects_missing_callbacks},
         {"opaque LSA scope mapping for flooding",
          test_opaque_lsa_scope_mapping_for_flooding},
+        {"registry null lifecycle and uninitialized reject operations",
+         test_registry_null_lifecycle_and_uninitialized_reject_operations},
+        {"unregister rejects invalid and missing entries",
+         test_unregister_rejects_invalid_and_missing_entries},
+        {"unregister middle entry preserves other registrations",
+         test_unregister_middle_entry_preserves_other_registrations},
+        {"registry handles multiple registrations",
+         test_registry_handles_multiple_registrations},
+        {"callbacks prepare LSA fields for each scope",
+         test_callbacks_prepare_lsa_fields_for_each_scope},
         {"opaque link scope is not flooded to other interfaces",
          test_opaque_link_scope_is_not_flooded_to_other_interfaces},
         {"opaque area scope floods only same area interfaces",

@@ -21,7 +21,7 @@ SHARED_LIB := $(BUILD_DIR)/$(LIB_NAME).so
 ALIAS_STATIC_LIB := $(BUILD_ROOT)/$(LIB_NAME).a
 ALIAS_SHARED_LIB := $(BUILD_ROOT)/$(LIB_NAME).so
 
-SRC := src/errcode.c src/alloc.c src/log.c src/checksum.c src/packet.c src/packet_v2.c src/packet_v3.c src/lsa.c src/lsa_v2.c src/lsa_v3.c src/lsa_origin.c src/auth.c src/event.c src/queue.c src/lsdb.c src/spf_stub.c src/flood.c src/opaque.c src/te.c src/area.c src/engine.c src/interface.c src/neighbor.c src/out_handler.c src/io_adapter_posix.c src/timer_adapter_posix.c
+SRC := src/errcode.c src/alloc.c src/log.c src/checksum.c src/packet.c src/packet_v2.c src/packet_v3.c src/lsa.c src/lsa_v2.c src/lsa_v3.c src/lsa_origin.c src/auth.c src/event.c src/queue.c src/lsdb.c src/spf_stub.c src/route_select.c src/spf_v2.c src/spf_v3.c src/flood.c src/opaque.c src/te.c src/area.c src/engine.c src/interface.c src/neighbor.c src/out_handler.c src/io_adapter_posix.c src/timer_adapter_posix.c
 OBJ := $(SRC:src/%.c=$(OBJ_DIR)/%.o)
 TEST_OBJ := $(SRC:src/%.c=$(TEST_OBJ_DIR)/%.o)
 DEP := $(OBJ:.o=.d)
@@ -29,8 +29,10 @@ TEST_DEP := $(TEST_OBJ:.o=.d)
 
 TEST_SUPPORT := tests/test_main.c tests/fixtures/alloc_tracker.c
 TEST_SRC := tests/test_headers.c tests/test_alloc_log.c tests/test_checksum.c tests/test_packet_v2.c tests/test_packet_v3.c tests/test_lsa_v2.c tests/test_lsa_v3.c tests/test_lsa_origin.c tests/test_lsa_origin_v3.c tests/test_auth.c tests/test_event_queue.c tests/test_lsdb.c tests/test_spf_stub.c tests/test_spf_external.c tests/test_spf_ospfv3.c tests/test_nssa.c tests/test_flood.c tests/test_opaque.c tests/test_te.c tests/test_engine_hello.c tests/test_neighbor_fsm.c tests/test_engine_sync.c tests/test_timers.c tests/test_out_handler.c tests/test_area.c tests/test_virtual_link.c
+TEST_REPLAY_SRC := tests/replay/test_replay.c
+TEST_CORPUS_SRC := tests/corpus/ospfv2/p2p-full.c
 TEST_HDR := tests/test_main.h tests/fixtures/alloc_tracker.h tests/fixtures/ospf_packets.h
-TEST_BIN := $(TEST_SRC:tests/%.c=$(TEST_DIR)/%)
+TEST_BIN := $(TEST_SRC:tests/%.c=$(TEST_DIR)/%) $(TEST_DIR)/test_replay
 
 EXAMPLE_SRCS := $(wildcard examples/*.c)
 EXAMPLE_OBJS := $(EXAMPLE_SRCS:%.c=$(BUILD_DIR)/%.o)
@@ -48,7 +50,12 @@ LDFLAGS_SHARED := -shared
 LDFLAGS_EXTRA ?=
 SANITIZER_CFLAGS ?= -fsanitize=address,undefined -fno-omit-frame-pointer
 SANITIZER_LDFLAGS ?= -fsanitize=address,undefined
+FUZZ_CC ?= clang
+FUZZ_CFLAGS ?= -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer
 TEST_ONLY_SYMBOLS := libospf_engine_test_neighbor_advance \
+	libospf_engine_test_install_lsa \
+	libospf_engine_test_schedule_lsa_refresh \
+	libospf_engine_lsdb_snapshot_filtered \
 	libospf_timer_adapter_posix_test_sleep_chunk_ms \
 	ospf_neighbor_test_advance
 
@@ -58,7 +65,7 @@ CFLAGS += -pthread
 LDFLAGS_SHARED += -pthread
 endif
 
-.PHONY: all test headers examples integration symbol-check sanitizer-check verify release-check install clean FORCE
+.PHONY: all test headers examples integration fuzz-build symbol-check sanitizer-check verify release-check install clean FORCE
 
 all: $(STATIC_LIB) $(SHARED_LIB) $(ALIAS_STATIC_LIB) $(ALIAS_SHARED_LIB)
 
@@ -95,6 +102,10 @@ $(TEST_DIR)/%: tests/%.c $(TEST_SUPPORT) $(TEST_HDR) $(TEST_STATIC_LIB)
 	@mkdir -p $(dir $@)
 	$(CC) $(TEST_CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) $< $(TEST_SUPPORT) $(TEST_STATIC_LIB) $(LDFLAGS_EXTRA) -o $@
 
+$(TEST_DIR)/test_replay: $(TEST_REPLAY_SRC) $(TEST_CORPUS_SRC) $(TEST_SUPPORT) $(TEST_HDR) $(TEST_STATIC_LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(TEST_CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) $(TEST_REPLAY_SRC) $(TEST_CORPUS_SRC) $(TEST_SUPPORT) $(TEST_STATIC_LIB) $(LDFLAGS_EXTRA) -o $@
+
 $(BUILD_DIR)/examples/%: $(BUILD_DIR)/examples/%.o $(STATIC_LIB)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) $< $(STATIC_LIB) $(LDFLAGS_EXTRA) -o $@
@@ -124,6 +135,10 @@ headers:
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) -fsyntax-only src/internal.h
 
 examples: $(EXAMPLE_BINS)
+
+fuzz-build: $(STATIC_LIB)
+	$(FUZZ_CC) $(CPPFLAGS) $(CFLAGS) $(FUZZ_CFLAGS) tests/fuzz/fuzz_packet.c $(STATIC_LIB) -o $(BUILD_DIR)/fuzz_packet
+	$(FUZZ_CC) $(CPPFLAGS) $(CFLAGS) $(FUZZ_CFLAGS) tests/fuzz/fuzz_lsa.c $(STATIC_LIB) -o $(BUILD_DIR)/fuzz_lsa
 
 integration:
 	@for script in $(INTEGRATION_SCRIPTS); do \

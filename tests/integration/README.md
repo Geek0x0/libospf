@@ -17,5 +17,8 @@ equivalent raw-socket capability, and tools such as `ip`, `ospfd`, and `vtysh`
 in `PATH`. When those prerequisites are unavailable, they may skip with exit
 77 and a skip message.
 
-`frr_ospfv3_full.sh` remains a placeholder for future OSPFv3 full-system
-checks.
+`frr_ospfv3_full.sh` is the optional OSPFv3 `ospf6d` harness. It requires
+`LIBOSPF_RUN_INTEGRATION=1`, root or equivalent raw-socket capability, `ip`,
+`ospf6d`, and `vtysh`. In an unprivileged environment it skips with code 77.
+When prerequisites are present, it expects Full adjacency and Router, Link,
+and Intra-Area-Prefix LSAs from the libospf peer.

@@ -7,6 +7,22 @@
 
 #include <string.h>
 
+#define OSPF_V2_ROUTER_LSA_FLAG_V 0x04u
+
+static void put_u16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
 static libospf_engine_config_t valid_engine_config(void)
 {
     libospf_engine_config_t cfg;
@@ -42,6 +58,108 @@ valid_virtual_link_route(const libospf_virtual_link_config_t *cfg)
     route.cost = 10u;
     route.path_present = 1;
     return route;
+}
+
+static libospf_interface_config_t valid_p2p_interface_config(uint32_t area_id,
+                                                             uint32_t addr)
+{
+    libospf_interface_config_t cfg;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version = LIBOSPF_VERSION_2;
+    cfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    cfg.area_id = area_id;
+    cfg.ipv4_addr = addr;
+    cfg.ipv4_mask = 0xffffff00u;
+    cfg.hello_interval_ms = 10000u;
+    cfg.dead_interval_ms = 40000u;
+    cfg.rxmt_interval_ms = 5000u;
+    return cfg;
+}
+
+static void make_p2p_router_lsa(libospf_lsa_t *lsa, uint32_t router_id,
+                                uint32_t peer_router_id,
+                                uint32_t link_data, uint16_t metric,
+                                uint8_t *body, size_t body_len)
+{
+    TEST_ASSERT(body_len >= 16u);
+
+    libospf_lsa_init(lsa);
+    memset(body, 0, body_len);
+    lsa->version = LIBOSPF_VERSION_2;
+    lsa->type = LIBOSPF_LSA_ROUTER;
+    lsa->raw_type = LIBOSPF_LSA_ROUTER;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa->id = router_id;
+    lsa->adv_router = router_id;
+    lsa->sequence = 0x80000001u;
+    lsa->length = 36u;
+    lsa->body = body;
+    lsa->body_len = 16u;
+
+    put_u16(body + 2, 1u);
+    put_u32(body + 4, peer_router_id);
+    put_u32(body + 8, link_data);
+    body[12] = 1u;
+    body[13] = 0u;
+    put_u16(body + 14, metric);
+}
+
+static void install_reachable_transit_lsas(libospf_engine_t *engine,
+                                           uint32_t transit_area_id,
+                                           uint32_t local_router_id,
+                                           uint32_t endpoint_router_id,
+                                           uint16_t cost)
+{
+    ospf_engine_impl_t *impl = engine->impl;
+    ospf_area_t *area = ospf_area_find(impl, transit_area_id);
+    libospf_lsa_t local_lsa;
+    libospf_lsa_t endpoint_lsa;
+    uint8_t local_body[16];
+    uint8_t endpoint_body[16];
+
+    TEST_ASSERT(area != NULL);
+    make_p2p_router_lsa(&local_lsa, local_router_id, endpoint_router_id,
+                        0x0a000001u, cost, local_body, sizeof(local_body));
+    make_p2p_router_lsa(&endpoint_lsa, endpoint_router_id, local_router_id,
+                        0x0a000002u, cost, endpoint_body,
+                        sizeof(endpoint_body));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&area->lsdb,
+                                                        &local_lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&area->lsdb,
+                                                        &endpoint_lsa));
+}
+
+static int backbone_router_lsa_has_v_bit(libospf_engine_t *engine,
+                                         uint32_t router_id)
+{
+    libospf_lsdb_filter_t filter;
+    libospf_lsdb_snapshot_t snapshot = {0};
+    libospf_err_t rc;
+    int has_v = 0;
+
+    memset(&filter, 0, sizeof(filter));
+    filter.match_version = 1;
+    filter.version = LIBOSPF_VERSION_2;
+    filter.match_scope = 1;
+    filter.scope = LIBOSPF_LSA_SCOPE_AREA;
+    filter.match_area_id = 1;
+    filter.area_id = 0u;
+    filter.match_raw_type = 1;
+    filter.raw_type = LIBOSPF_LSA_ROUTER;
+    rc = libospf_engine_lsdb_snapshot_filtered(engine, &filter, &snapshot);
+    if (rc != LIBOSPF_OK)
+        return 0;
+    for (size_t i = 0; i < snapshot.count; i++) {
+        const libospf_lsa_t *lsa = snapshot.items[i];
+
+        if (lsa->id == router_id && lsa->adv_router == router_id &&
+            lsa->body != NULL && lsa->body_len >= 1u &&
+            (lsa->body[0] & OSPF_V2_ROUTER_LSA_FLAG_V) != 0u)
+            has_v = 1;
+    }
+    libospf_lsdb_snapshot_destroy(&snapshot);
+    return has_v;
 }
 
 static libospf_err_t feed_hello(libospf_engine_t *engine,
@@ -102,6 +220,57 @@ static int drain_saw_neighbor_transition(
     }
     libospf_event_destroy(&event);
     return saw;
+}
+
+static int drain_saw_interface_transition(
+    libospf_engine_t *engine, libospf_if_id_t if_id,
+    libospf_interface_state_t old_state,
+    libospf_interface_state_t new_state)
+{
+    libospf_event_t event;
+    int saw = 0;
+
+    libospf_event_init(&event);
+    while (libospf_engine_pop_event(engine, &event) == LIBOSPF_OK) {
+        if (event.type == LIBOSPF_EVENT_INTERFACE_STATE &&
+            event.if_id == if_id &&
+            event.data.interface_state.old_state == old_state &&
+            event.data.interface_state.new_state == new_state)
+            saw = 1;
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    libospf_event_destroy(&event);
+    return saw;
+}
+
+static void drain_assert_neighbor_and_interface_down(
+    libospf_engine_t *engine, libospf_if_id_t if_id, uint32_t router_id)
+{
+    libospf_event_t event;
+    int saw_neighbor = 0;
+    int saw_interface = 0;
+
+    libospf_event_init(&event);
+    while (libospf_engine_pop_event(engine, &event) == LIBOSPF_OK) {
+        if (event.type == LIBOSPF_EVENT_NEIGHBOR_STATE &&
+            event.if_id == if_id &&
+            event.data.neighbor_state.router_id == router_id &&
+            event.data.neighbor_state.old_state == LIBOSPF_NEIGHBOR_FULL &&
+            event.data.neighbor_state.new_state == LIBOSPF_NEIGHBOR_DOWN)
+            saw_neighbor = 1;
+        if (event.type == LIBOSPF_EVENT_INTERFACE_STATE &&
+            event.if_id == if_id &&
+            event.data.interface_state.old_state ==
+                LIBOSPF_INTERFACE_POINT_TO_POINT &&
+            event.data.interface_state.new_state == LIBOSPF_INTERFACE_DOWN)
+            saw_interface = 1;
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    libospf_event_destroy(&event);
+    TEST_ASSERT(saw_neighbor);
+    TEST_ASSERT(saw_interface);
 }
 
 static ospf_virtual_link_t *
@@ -206,6 +375,42 @@ static void direct_virtual_link_interface_add_is_rejected(void)
     libospf_engine_destroy(&engine);
 }
 
+static void virtual_link_requires_ospfv2_engine(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = valid_engine_config();
+    libospf_virtual_link_config_t vl_cfg = valid_virtual_link_config();
+
+    engine_cfg.version_mode = LIBOSPF_ENGINE_VERSION_3;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_add_virtual_link(&engine, &vl_cfg));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void virtual_link_requires_normal_transit_area(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = valid_engine_config();
+    libospf_virtual_link_config_t vl_cfg = valid_virtual_link_config();
+    libospf_if_id_t if_id = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
+                                               LIBOSPF_AREA_STUB));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_add_virtual_link(&engine, &vl_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_virtual_link_interface(
+                           &engine, vl_cfg.transit_area_id,
+                           vl_cfg.endpoint_router_id, &if_id));
+
+    libospf_engine_destroy(&engine);
+}
+
 static void endpoint_route_creates_virtual_interface(void)
 {
     libospf_engine_t engine = {0};
@@ -216,6 +421,9 @@ static void endpoint_route_creates_virtual_interface(void)
     libospf_event_t event;
 
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 0u,
+                                               LIBOSPF_AREA_NORMAL));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
                                                LIBOSPF_AREA_NORMAL));
@@ -261,6 +469,9 @@ static void absent_endpoint_route_does_not_create_virtual_interface(void)
 
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 0u,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
                                                LIBOSPF_AREA_NORMAL));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
@@ -279,6 +490,39 @@ static void absent_endpoint_route_does_not_create_virtual_interface(void)
     libospf_engine_destroy(&engine);
 }
 
+static void present_endpoint_route_requires_next_hop(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = valid_engine_config();
+    libospf_virtual_link_config_t vl_cfg = valid_virtual_link_config();
+    libospf_virtual_link_route_t route = valid_virtual_link_route(&vl_cfg);
+    libospf_if_id_t if_id = 99;
+
+    route.next_hop_router_id = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 0u,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_virtual_link(&engine, &vl_cfg));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_update_virtual_link_route(&engine,
+                                                                &route,
+                                                                &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_virtual_link_interface(
+                           &engine, vl_cfg.transit_area_id,
+                           vl_cfg.endpoint_router_id, &if_id));
+
+    libospf_engine_destroy(&engine);
+}
+
 static void endpoint_route_removal_deletes_virtual_interface(void)
 {
     libospf_engine_t engine = {0};
@@ -288,6 +532,9 @@ static void endpoint_route_removal_deletes_virtual_interface(void)
     libospf_if_id_t if_id = 0;
 
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 0u,
+                                               LIBOSPF_AREA_NORMAL));
     TEST_ASSERT_EQ_INT(LIBOSPF_OK,
                        libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
                                                LIBOSPF_AREA_NORMAL));
@@ -356,6 +603,190 @@ static void endpoint_route_removal_emits_neighbor_down(void)
                                               vl_cfg.endpoint_router_id,
                                               LIBOSPF_NEIGHBOR_FULL,
                                               LIBOSPF_NEIGHBOR_DOWN));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void endpoint_route_removal_emits_interface_down(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = valid_engine_config();
+    libospf_virtual_link_config_t vl_cfg = valid_virtual_link_config();
+    libospf_virtual_link_route_t route = valid_virtual_link_route(&vl_cfg);
+    libospf_if_id_t if_id = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_virtual_link(&engine, &vl_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_update_virtual_link_route(&engine,
+                                                                &route,
+                                                                &if_id));
+    TEST_ASSERT(drain_saw_interface_transition(
+        &engine, if_id, LIBOSPF_INTERFACE_DOWN,
+        LIBOSPF_INTERFACE_POINT_TO_POINT));
+
+    route.path_present = 0;
+    route.next_hop_router_id = 0;
+    route.cost = 0;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_update_virtual_link_route(&engine,
+                                                                &route,
+                                                                NULL));
+    TEST_ASSERT(drain_saw_interface_transition(
+        &engine, if_id, LIBOSPF_INTERFACE_POINT_TO_POINT,
+        LIBOSPF_INTERFACE_DOWN));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void spf_reachable_endpoint_activates_virtual_link(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = valid_engine_config();
+    libospf_virtual_link_config_t vl_cfg = valid_virtual_link_config();
+    libospf_interface_config_t backbone_if_cfg =
+        valid_p2p_interface_config(0u, 0x0a000001u);
+    libospf_interface_config_t if_cfg =
+        valid_p2p_interface_config(vl_cfg.transit_area_id, 0x0a010001u);
+    libospf_if_id_t backbone_if_id = 0;
+    libospf_if_id_t transit_if_id = 0;
+    libospf_if_id_t vl_if_id = 0;
+    ospf_virtual_link_t *vl;
+    ospf_interface_t *iface;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 0u,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &backbone_if_cfg,
+                                                    &backbone_if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                    &transit_if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_virtual_link(&engine, &vl_cfg));
+    install_reachable_transit_lsas(&engine, vl_cfg.transit_area_id,
+                                   engine_cfg.router_id,
+                                   vl_cfg.endpoint_router_id, 17u);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_refresh_abr_summaries(&engine));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_virtual_link_interface(
+                           &engine, vl_cfg.transit_area_id,
+                           vl_cfg.endpoint_router_id, &vl_if_id));
+    TEST_ASSERT(vl_if_id != 0u);
+
+    vl = test_find_virtual_link(&engine, &vl_cfg);
+    TEST_ASSERT(vl != NULL);
+    TEST_ASSERT_EQ_INT(1, vl->route.path_present);
+    TEST_ASSERT_EQ_INT(vl_cfg.transit_area_id, vl->route.transit_area_id);
+    TEST_ASSERT_EQ_INT(vl_cfg.endpoint_router_id, vl->route.endpoint_router_id);
+    TEST_ASSERT_EQ_INT(vl_cfg.endpoint_router_id, vl->route.next_hop_router_id);
+    TEST_ASSERT_EQ_INT(17u, vl->route.cost);
+
+    iface = test_find_interface(&engine, vl_if_id);
+    TEST_ASSERT(iface != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_IF_VIRTUAL_LINK, iface->config.type);
+    TEST_ASSERT_EQ_INT(0u, iface->config.area_id);
+    TEST_ASSERT_EQ_INT(17u, iface->config.cost);
+    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_POINT_TO_POINT, iface->state);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_refresh_self_lsas(engine.impl));
+    TEST_ASSERT(backbone_router_lsa_has_v_bit(&engine, engine_cfg.router_id));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void spf_lost_endpoint_removes_virtual_link(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = valid_engine_config();
+    libospf_virtual_link_config_t vl_cfg = valid_virtual_link_config();
+    libospf_interface_config_t backbone_if_cfg =
+        valid_p2p_interface_config(0u, 0x0a000001u);
+    libospf_interface_config_t if_cfg =
+        valid_p2p_interface_config(vl_cfg.transit_area_id, 0x0a010001u);
+    libospf_if_id_t backbone_if_id = 0;
+    libospf_if_id_t transit_if_id = 0;
+    libospf_if_id_t vl_if_id = 0;
+    ospf_area_t *area;
+    ospf_virtual_link_t *vl;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 0u,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, vl_cfg.transit_area_id,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &backbone_if_cfg,
+                                                    &backbone_if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                    &transit_if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_virtual_link(&engine, &vl_cfg));
+    install_reachable_transit_lsas(&engine, vl_cfg.transit_area_id,
+                                   engine_cfg.router_id,
+                                   vl_cfg.endpoint_router_id, 17u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_refresh_abr_summaries(&engine));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_virtual_link_interface(
+                           &engine, vl_cfg.transit_area_id,
+                           vl_cfg.endpoint_router_id, &vl_if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_test_neighbor_advance(
+                                         &engine, vl_if_id,
+                                         vl_cfg.endpoint_router_id,
+                                         LIBOSPF_NEIGHBOR_FULL));
+    (void)drain_saw_neighbor_transition(&engine, vl_if_id,
+                                        vl_cfg.endpoint_router_id,
+                                        LIBOSPF_NEIGHBOR_DOWN,
+                                        LIBOSPF_NEIGHBOR_FULL);
+    (void)drain_saw_interface_transition(
+        &engine, vl_if_id, LIBOSPF_INTERFACE_DOWN,
+        LIBOSPF_INTERFACE_POINT_TO_POINT);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_refresh_self_lsas(engine.impl));
+    TEST_ASSERT(backbone_router_lsa_has_v_bit(&engine, engine_cfg.router_id));
+
+    area = ospf_area_find(engine.impl, vl_cfg.transit_area_id);
+    TEST_ASSERT(area != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_remove(&area->lsdb,
+                                           LIBOSPF_LSA_SCOPE_AREA,
+                                           LIBOSPF_LSA_ROUTER,
+                                           vl_cfg.endpoint_router_id,
+                                           vl_cfg.endpoint_router_id));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_refresh_abr_summaries(&engine));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_virtual_link_interface(
+                           &engine, vl_cfg.transit_area_id,
+                           vl_cfg.endpoint_router_id, &transit_if_id));
+    vl = test_find_virtual_link(&engine, &vl_cfg);
+    TEST_ASSERT(vl != NULL);
+    TEST_ASSERT_EQ_INT(0u, vl->if_id);
+    TEST_ASSERT_EQ_INT(0, vl->route.path_present);
+    drain_assert_neighbor_and_interface_down(&engine, vl_if_id,
+                                             vl_cfg.endpoint_router_id);
+
+    ((ospf_engine_impl_t *)engine.impl)->now_ms = 5000u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_refresh_self_lsas(engine.impl));
+    TEST_ASSERT(!backbone_router_lsa_has_v_bit(&engine, engine_cfg.router_id));
 
     libospf_engine_destroy(&engine);
 }
@@ -574,14 +1005,26 @@ int main(void)
         {"add virtual link validates config", add_virtual_link_validates_config},
         {"direct virtual link interface add is rejected",
          direct_virtual_link_interface_add_is_rejected},
+        {"virtual link requires OSPFv2 engine",
+         virtual_link_requires_ospfv2_engine},
+        {"virtual link requires normal transit area",
+         virtual_link_requires_normal_transit_area},
         {"endpoint route creates virtual interface",
          endpoint_route_creates_virtual_interface},
         {"absent endpoint route does not create virtual interface",
          absent_endpoint_route_does_not_create_virtual_interface},
+        {"present endpoint route requires next hop",
+         present_endpoint_route_requires_next_hop},
         {"endpoint route removal deletes virtual interface",
          endpoint_route_removal_deletes_virtual_interface},
         {"endpoint route removal emits neighbor down",
          endpoint_route_removal_emits_neighbor_down},
+        {"endpoint route removal emits interface down",
+         endpoint_route_removal_emits_interface_down},
+        {"SPF reachable endpoint activates virtual link",
+         spf_reachable_endpoint_activates_virtual_link},
+        {"SPF lost endpoint removes virtual link",
+         spf_lost_endpoint_removes_virtual_link},
         {"route removal event failure preserves virtual link route",
          route_removal_event_failure_preserves_virtual_link_route},
         {"route removal neighbor down failure rolls back interface",

@@ -26,8 +26,10 @@ rest of the checks.
 
 Current examples include packet parsing and round-trip helpers, LSA dumping,
 authentication verification, engine datagram replay, callback send capture,
-a raw socket adapter probe, and a neighbor FSM trace. The FSM trace compiles in
-normal builds and exits cleanly unless `LIBOSPF_ENABLE_TEST_API` is enabled.
+a raw socket adapter probe, area policy/default-origination setup, external
+route origination and flush, virtual-link plus external liveness handling, and a
+neighbor FSM trace. The FSM trace compiles in normal builds and exits cleanly
+unless `LIBOSPF_ENABLE_TEST_API` is enabled.
 
 Current protocol support is intentionally staged. Packet and LSA encode/decode
 cover OSPFv2 and OSPFv3, including context-aware OSPFv3 IPv6 pseudo-header

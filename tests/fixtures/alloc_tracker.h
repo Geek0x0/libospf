@@ -7,6 +7,7 @@ typedef struct alloc_tracker {
     unsigned int allocs;
     unsigned int frees;
     unsigned int fail_after;
+    size_t max_single_allocation;
 } alloc_tracker_t;
 
 void alloc_tracker_reset(alloc_tracker_t *tracker);

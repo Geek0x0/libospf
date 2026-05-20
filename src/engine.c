@@ -693,6 +693,47 @@ static libospf_err_t enqueue_outgoing(ospf_engine_impl_t *impl,
     return rc;
 }
 
+static libospf_err_t write_packet_to_outgoing(
+    const libospf_packet_t *pkt, const libospf_packet_io_context_t *ctx,
+    libospf_outgoing_t *out)
+{
+    uint8_t stack_buf[1500];
+    size_t written = 0;
+    libospf_err_t rc;
+
+    if (pkt->version == LIBOSPF_VERSION_3)
+        rc = libospf_packet_write_with_context(pkt, ctx, stack_buf,
+                                               sizeof(stack_buf), &written);
+    else
+        rc = libospf_packet_write(pkt, stack_buf, sizeof(stack_buf), &written);
+    if (rc == LIBOSPF_ERR_BUFFER) {
+        out->data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
+        if (out->data == NULL)
+            return LIBOSPF_ERR_NOMEM;
+        if (pkt->version == LIBOSPF_VERSION_3)
+            rc = libospf_packet_write_with_context(pkt, ctx, out->data,
+                                                   LIBOSPF_MAX_PACKET_LEN,
+                                                   &written);
+        else
+            rc = libospf_packet_write(pkt, out->data, LIBOSPF_MAX_PACKET_LEN,
+                                      &written);
+        if (rc != LIBOSPF_OK) {
+            libospf_free(out->data);
+            out->data = NULL;
+            return rc;
+        }
+    } else if (rc == LIBOSPF_OK) {
+        out->data = libospf_malloc(written);
+        if (out->data == NULL)
+            return LIBOSPF_ERR_NOMEM;
+        memcpy(out->data, stack_buf, written);
+    } else {
+        return rc;
+    }
+    out->len = written;
+    return LIBOSPF_OK;
+}
+
 static libospf_err_t collect_hello_neighbors(const ospf_engine_impl_t *impl,
                                              libospf_if_id_t if_id,
                                              uint32_t **neighbors,
@@ -764,7 +805,6 @@ static libospf_err_t queue_hello(ospf_engine_impl_t *impl,
     libospf_outgoing_t out;
     uint32_t *neighbors = NULL;
     uint32_t neighbor_count = 0;
-    size_t written = 0;
     libospf_err_t rc;
 
     rc = collect_hello_neighbors(impl, iface->id, &neighbors, &neighbor_count);
@@ -812,27 +852,11 @@ static libospf_err_t queue_hello(ospf_engine_impl_t *impl,
         out.dst.bytes.ipv6[15] = 0x05;
     }
 
-    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
-    if (out.data == NULL) {
-        libospf_packet_destroy(&hello);
-        return LIBOSPF_ERR_NOMEM;
-    }
-
-    if (iface->config.version == LIBOSPF_VERSION_3 &&
-        ctx.src.family == LIBOSPF_ADDR_FAMILY_IPV6)
-        rc = libospf_packet_write_with_context(&hello, &ctx, out.data,
-                                               LIBOSPF_MAX_PACKET_LEN,
-                                               &written);
-    else
-        rc = libospf_packet_write(&hello, out.data, LIBOSPF_MAX_PACKET_LEN,
-                                  &written);
+    rc = write_packet_to_outgoing(&hello, &ctx, &out);
     libospf_packet_destroy(&hello);
-    if (rc != LIBOSPF_OK) {
-        libospf_free(out.data);
+    if (rc != LIBOSPF_OK)
         return rc;
-    }
 
-    out.len = written;
     rc = enqueue_outgoing(impl, &out);
     if (rc != LIBOSPF_OK)
         libospf_outgoing_destroy(&out);
@@ -889,7 +913,6 @@ static libospf_err_t queue_lsa_ack_headers(ospf_engine_impl_t *impl,
     libospf_packet_t ack;
     libospf_packet_io_context_t ctx;
     libospf_outgoing_t out;
-    size_t written = 0;
     libospf_err_t rc;
 
     if (header_count > UINT32_MAX)
@@ -914,29 +937,13 @@ static libospf_err_t queue_lsa_ack_headers(ospf_engine_impl_t *impl,
         ctx.src = iface->config.tx_src;
         ctx.dst = *dst;
     }
-    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
-    if (out.data == NULL) {
-        ack.body.ls_ack.headers = NULL;
-        libospf_packet_destroy(&ack);
-        return LIBOSPF_ERR_NOMEM;
-    }
-
-    if (iface->config.version == LIBOSPF_VERSION_3)
-        rc = libospf_packet_write_with_context(&ack, &ctx, out.data,
-                                               LIBOSPF_MAX_PACKET_LEN,
-                                               &written);
-    else
-        rc = libospf_packet_write(&ack, out.data, LIBOSPF_MAX_PACKET_LEN,
-                                  &written);
+    rc = write_packet_to_outgoing(&ack, &ctx, &out);
     ack.body.ls_ack.headers = NULL;
     ack.body.ls_ack.lsa_count = 0;
     libospf_packet_destroy(&ack);
-    if (rc != LIBOSPF_OK) {
-        libospf_free(out.data);
+    if (rc != LIBOSPF_OK)
         return rc;
-    }
 
-    out.len = written;
     rc = enqueue_outgoing(impl, &out);
     if (rc != LIBOSPF_OK)
         libospf_outgoing_destroy(&out);
@@ -1095,7 +1102,6 @@ static libospf_err_t queue_ls_update_response(
     size_t raw_body_len;
     size_t lsa_count;
     size_t offset;
-    size_t written = 0;
     size_t i;
     libospf_err_t rc;
     const ospf_area_t *area;
@@ -1186,31 +1192,14 @@ static libospf_err_t queue_ls_update_response(
         ctx.dst = meta->src;
     }
 
-    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
-    if (out.data == NULL) {
-        update.raw_body = NULL;
-        update.raw_body_len = 0;
-        libospf_free(raw_body);
-        return LIBOSPF_ERR_NOMEM;
-    }
-
-    if (request->version == LIBOSPF_VERSION_3)
-        rc = libospf_packet_write_with_context(&update, &ctx, out.data,
-                                               LIBOSPF_MAX_PACKET_LEN,
-                                               &written);
-    else
-        rc = libospf_packet_write(&update, out.data, LIBOSPF_MAX_PACKET_LEN,
-                                  &written);
+    rc = write_packet_to_outgoing(&update, &ctx, &out);
     update.raw_body = NULL;
     update.raw_body_len = 0;
     libospf_packet_destroy(&update);
     libospf_free(raw_body);
-    if (rc != LIBOSPF_OK) {
-        libospf_free(out.data);
+    if (rc != LIBOSPF_OK)
         return rc;
-    }
 
-    out.len = written;
     rc = enqueue_outgoing(impl, &out);
     if (rc != LIBOSPF_OK) {
         libospf_outgoing_destroy(&out);
@@ -1408,7 +1397,6 @@ static libospf_err_t queue_db_desc_packet(ospf_engine_impl_t *impl,
     libospf_packet_t response;
     libospf_packet_io_context_t ctx;
     libospf_outgoing_t out;
-    size_t written = 0;
     libospf_err_t rc;
 
     memset(&out, 0, sizeof(out));
@@ -1439,24 +1427,11 @@ static libospf_err_t queue_db_desc_packet(ospf_engine_impl_t *impl,
         ctx.dst = meta->src;
     }
 
-    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
-    if (out.data == NULL)
-        return LIBOSPF_ERR_NOMEM;
-
-    if (request->version == LIBOSPF_VERSION_3)
-        rc = libospf_packet_write_with_context(&response, &ctx, out.data,
-                                               LIBOSPF_MAX_PACKET_LEN,
-                                               &written);
-    else
-        rc = libospf_packet_write(&response, out.data, LIBOSPF_MAX_PACKET_LEN,
-                                  &written);
+    rc = write_packet_to_outgoing(&response, &ctx, &out);
     libospf_packet_destroy(&response);
-    if (rc != LIBOSPF_OK) {
-        libospf_free(out.data);
+    if (rc != LIBOSPF_OK)
         return rc;
-    }
 
-    out.len = written;
     rc = enqueue_outgoing(impl, &out);
     if (rc != LIBOSPF_OK)
         libospf_outgoing_destroy(&out);
@@ -1482,7 +1457,6 @@ static libospf_err_t queue_initial_db_desc(ospf_engine_impl_t *impl,
     libospf_packet_t packet;
     libospf_packet_io_context_t ctx;
     libospf_outgoing_t out;
-    size_t written = 0;
     libospf_err_t rc;
 
     memset(&out, 0, sizeof(out));
@@ -1513,24 +1487,11 @@ static libospf_err_t queue_initial_db_desc(ospf_engine_impl_t *impl,
         ctx.dst = meta->src;
     }
 
-    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
-    if (out.data == NULL)
-        return LIBOSPF_ERR_NOMEM;
-
-    if (iface->config.version == LIBOSPF_VERSION_3)
-        rc = libospf_packet_write_with_context(&packet, &ctx, out.data,
-                                               LIBOSPF_MAX_PACKET_LEN,
-                                               &written);
-    else
-        rc = libospf_packet_write(&packet, out.data, LIBOSPF_MAX_PACKET_LEN,
-                                  &written);
+    rc = write_packet_to_outgoing(&packet, &ctx, &out);
     libospf_packet_destroy(&packet);
-    if (rc != LIBOSPF_OK) {
-        libospf_free(out.data);
+    if (rc != LIBOSPF_OK)
         return rc;
-    }
 
-    out.len = written;
     rc = enqueue_outgoing(impl, &out);
     if (rc != LIBOSPF_OK)
         libospf_outgoing_destroy(&out);
@@ -1545,7 +1506,6 @@ static libospf_err_t reserve_initial_db_desc(
 {
     libospf_packet_t packet;
     libospf_packet_io_context_t ctx;
-    size_t written = 0;
     libospf_err_t rc;
 
     if (impl == NULL || iface == NULL || meta == NULL || pending == NULL)
@@ -1584,28 +1544,13 @@ static libospf_err_t reserve_initial_db_desc(
         ctx.dst = meta->src;
     }
 
-    pending->out->data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
-    if (pending->out->data == NULL) {
-        libospf_packet_destroy(&packet);
-        ospf_engine_abort_pending_outgoing(pending);
-        return LIBOSPF_ERR_NOMEM;
-    }
-
-    if (iface->config.version == LIBOSPF_VERSION_3)
-        rc = libospf_packet_write_with_context(&packet, &ctx,
-                                               pending->out->data,
-                                               LIBOSPF_MAX_PACKET_LEN,
-                                               &written);
-    else
-        rc = libospf_packet_write(&packet, pending->out->data,
-                                  LIBOSPF_MAX_PACKET_LEN, &written);
+    rc = write_packet_to_outgoing(&packet, &ctx, pending->out);
     libospf_packet_destroy(&packet);
     if (rc != LIBOSPF_OK) {
         ospf_engine_abort_pending_outgoing(pending);
         return rc;
     }
 
-    pending->out->len = written;
     rc = ospf_queue_reserve_push(impl->outgoing, pending->out,
                                  &pending->node);
     if (rc != LIBOSPF_OK) {
@@ -1686,7 +1631,6 @@ static libospf_err_t queue_ls_request_for_missing_headers(
     size_t count;
     size_t request_count;
     size_t i;
-    size_t written = 0;
     libospf_err_t rc;
     const ospf_area_t *area;
 
@@ -1791,30 +1735,14 @@ static libospf_err_t queue_ls_request_for_missing_headers(
         ctx.dst = meta->src;
     }
 
-    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
-    if (out.data == NULL) {
-        packet.body.ls_req.requests = NULL;
-        libospf_free(requests);
-        return LIBOSPF_ERR_NOMEM;
-    }
-
-    if (db_desc->version == LIBOSPF_VERSION_3)
-        rc = libospf_packet_write_with_context(&packet, &ctx, out.data,
-                                               LIBOSPF_MAX_PACKET_LEN,
-                                               &written);
-    else
-        rc = libospf_packet_write(&packet, out.data, LIBOSPF_MAX_PACKET_LEN,
-                                  &written);
+    rc = write_packet_to_outgoing(&packet, &ctx, &out);
     packet.body.ls_req.requests = NULL;
     packet.body.ls_req.request_count = 0;
     libospf_packet_destroy(&packet);
     libospf_free(requests);
-    if (rc != LIBOSPF_OK) {
-        libospf_free(out.data);
+    if (rc != LIBOSPF_OK)
         return rc;
-    }
 
-    out.len = written;
     rc = enqueue_outgoing(impl, &out);
     if (rc != LIBOSPF_OK)
         libospf_outgoing_destroy(&out);
@@ -2031,7 +1959,6 @@ static libospf_err_t queue_lsa_flood_to_other_interfaces(
         libospf_packet_t update;
         libospf_packet_io_context_t ctx;
         libospf_outgoing_t out;
-        size_t written = 0;
 
         if (!lsa_scope_allows_interface_flood(impl, rx_iface, iface, lsa) ||
             !interface_has_eligible_flood_neighbor(impl, rx_iface, iface,
@@ -2070,30 +1997,13 @@ static libospf_err_t queue_lsa_flood_to_other_interfaces(
             out.dst = ctx.dst;
         }
 
-        out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
-        if (out.data == NULL) {
-            update.body.ls_update.lsas = NULL;
-            update.body.ls_update.lsa_count = 0;
-            libospf_packet_destroy(&update);
-            return LIBOSPF_ERR_NOMEM;
-        }
-
-        if (iface->config.version == LIBOSPF_VERSION_3)
-            rc = libospf_packet_write_with_context(&update, &ctx, out.data,
-                                                   LIBOSPF_MAX_PACKET_LEN,
-                                                   &written);
-        else
-            rc = libospf_packet_write(&update, out.data,
-                                      LIBOSPF_MAX_PACKET_LEN, &written);
+        rc = write_packet_to_outgoing(&update, &ctx, &out);
         update.body.ls_update.lsas = NULL;
         update.body.ls_update.lsa_count = 0;
         libospf_packet_destroy(&update);
-        if (rc != LIBOSPF_OK) {
-            libospf_free(out.data);
+        if (rc != LIBOSPF_OK)
             return rc;
-        }
 
-        out.len = written;
         rc = enqueue_outgoing(impl, &out);
         if (rc != LIBOSPF_OK) {
             libospf_outgoing_destroy(&out);
@@ -2367,7 +2277,6 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
     size_t raw_body_len = 4u;
     size_t offset = 4u;
     size_t due_count = 0;
-    size_t written = 0;
     const libospf_addr_t *batch_dst = NULL;
     libospf_err_t rc;
 
@@ -2470,31 +2379,14 @@ static libospf_err_t queue_retransmission_update(ospf_engine_impl_t *impl,
         ctx.dst = out.dst;
     }
 
-    out.data = libospf_malloc(LIBOSPF_MAX_PACKET_LEN);
-    if (out.data == NULL) {
-        update.raw_body = NULL;
-        update.raw_body_len = 0;
-        libospf_free(raw_body);
-        return LIBOSPF_ERR_NOMEM;
-    }
-
-    if (iface->config.version == LIBOSPF_VERSION_3)
-        rc = libospf_packet_write_with_context(&update, &ctx, out.data,
-                                               LIBOSPF_MAX_PACKET_LEN,
-                                               &written);
-    else
-        rc = libospf_packet_write(&update, out.data, LIBOSPF_MAX_PACKET_LEN,
-                                  &written);
+    rc = write_packet_to_outgoing(&update, &ctx, &out);
     update.raw_body = NULL;
     update.raw_body_len = 0;
     libospf_packet_destroy(&update);
     libospf_free(raw_body);
-    if (rc != LIBOSPF_OK) {
-        libospf_free(out.data);
+    if (rc != LIBOSPF_OK)
         return rc;
-    }
 
-    out.len = written;
     rc = enqueue_outgoing(impl, &out);
     if (rc != LIBOSPF_OK)
         libospf_outgoing_destroy(&out);

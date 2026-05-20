@@ -1,9 +1,11 @@
+#include <libospf/alloc.h>
 #include <libospf/engine.h>
 #include <libospf/event.h>
 #include <libospf/lsa.h>
 #include <libospf/packet.h>
 #include <libospf/timer_adapter.h>
 
+#include "fixtures/alloc_tracker.h"
 #include "fixtures/ospf_packets.h"
 #include "test_main.h"
 
@@ -51,6 +53,18 @@ static void init_meta(libospf_rx_meta_t *meta)
     meta->src.bytes.ipv4[2] = 2;
     meta->src.bytes.ipv4[3] = 2;
     meta->ttl = 1;
+}
+
+static void set_test_allocator(alloc_tracker_t *tracker,
+                               libospf_allocator_t *allocator)
+{
+    memset(allocator, 0, sizeof(*allocator));
+    allocator->malloc_fn = alloc_tracker_malloc;
+    allocator->calloc_fn = alloc_tracker_calloc;
+    allocator->realloc_fn = alloc_tracker_realloc;
+    allocator->free_fn = alloc_tracker_free;
+    allocator->ctx = tracker;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(allocator));
 }
 
 static void drain_events(libospf_engine_t *engine)
@@ -309,6 +323,31 @@ static void test_tick_due_hello_queues_packet_and_advances_deadline(void)
     libospf_packet_destroy(&pkt);
     libospf_outgoing_destroy(&out);
     libospf_engine_destroy(&engine);
+}
+
+static void test_hello_outgoing_allocates_actual_packet_size(void)
+{
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    libospf_engine_t engine;
+    libospf_if_id_t if_id = 0;
+    libospf_outgoing_t out;
+
+    alloc_tracker_reset(&tracker);
+    set_test_allocator(&tracker, &allocator);
+    init_engine(&engine, 0x01010101u);
+    add_v2_interface(&engine, &if_id, 10000, 40000);
+    tracker.max_single_allocation = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 10000u));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_pop_outgoing(&engine, &out));
+    TEST_ASSERT(out.len < 128u);
+    TEST_ASSERT(tracker.max_single_allocation < 1024u);
+
+    libospf_outgoing_destroy(&out);
+    libospf_engine_destroy(&engine);
+    libospf_allocator_reset();
 }
 
 static void test_tick_due_ospfv3_hello_uses_configured_source_checksum(void)
@@ -938,6 +977,8 @@ int main(void)
     const test_case_t tests[] = {
         {"tick due hello queues packet and advances deadline",
          test_tick_due_hello_queues_packet_and_advances_deadline},
+        {"hello outgoing allocates actual packet size",
+         test_hello_outgoing_allocates_actual_packet_size},
         {"tick due OSPFv3 hello uses configured source checksum",
          test_tick_due_ospfv3_hello_uses_configured_source_checksum},
         {"next deadline includes neighbor dead deadline",

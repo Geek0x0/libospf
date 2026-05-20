@@ -16,6 +16,7 @@ static void init_meta(libospf_rx_meta_t *meta)
     meta->src.bytes.ipv4[1] = 0;
     meta->src.bytes.ipv4[2] = 2;
     meta->src.bytes.ipv4[3] = 1;
+    meta->ttl = 1;
 }
 
 static void init_meta_v3(libospf_rx_meta_t *meta)
@@ -29,6 +30,7 @@ static void init_meta_v3(libospf_rx_meta_t *meta)
     meta->dst.bytes.ipv6[0] = 0xff;
     meta->dst.bytes.ipv6[1] = 0x02;
     meta->dst.bytes.ipv6[15] = 5;
+    meta->ttl = 1;
 }
 
 static void set_link_local_tx_src(libospf_addr_t *addr, uint8_t suffix)

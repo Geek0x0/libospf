@@ -50,6 +50,7 @@ static void init_meta(libospf_rx_meta_t *meta)
     meta->src.bytes.ipv4[1] = 0;
     meta->src.bytes.ipv4[2] = 2;
     meta->src.bytes.ipv4[3] = 2;
+    meta->ttl = 1;
 }
 
 static void drain_events(libospf_engine_t *engine)

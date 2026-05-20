@@ -54,6 +54,11 @@ typedef struct libospf_interface_config {
     uint8_t ipv6_prefix_options;
 } libospf_interface_config_t;
 
+/* Receive metadata supplied by the caller's I/O layer. ttl is the IPv4 TTL or
+ * IPv6 Hop Limit observed on the received datagram; libospf rejects packets
+ * whose value is not 1, and rejects OSPFv3 packets whose source is not
+ * link-local.
+ */
 typedef struct libospf_rx_meta {
     libospf_addr_t src;
     libospf_addr_t dst;

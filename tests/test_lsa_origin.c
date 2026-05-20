@@ -75,6 +75,7 @@ static void init_meta(libospf_rx_meta_t *meta)
     meta->src.bytes.ipv4[1] = 0;
     meta->src.bytes.ipv4[2] = 2;
     meta->src.bytes.ipv4[3] = 1;
+    meta->ttl = 1;
 }
 
 static void build_nssa_lsa(libospf_lsa_t *lsa, uint32_t prefix,

@@ -67,13 +67,30 @@ static int valid_interface_type(libospf_interface_type_t type)
            type == LIBOSPF_IF_VIRTUAL_LINK;
 }
 
-static int valid_ospfv3_tx_src(const libospf_addr_t *addr)
+static int ospfv3_addr_is_link_local(const libospf_addr_t *addr)
 {
     if (addr == NULL || addr->family != LIBOSPF_ADDR_FAMILY_IPV6)
         return 0;
-
     return addr->bytes.ipv6[0] == 0xfe &&
            (addr->bytes.ipv6[1] & 0xc0u) == 0x80u;
+}
+
+static int valid_ospfv3_tx_src(const libospf_addr_t *addr)
+{
+    return ospfv3_addr_is_link_local(addr);
+}
+
+static int rx_meta_link_scope_valid(const ospf_interface_t *iface,
+                                    const libospf_rx_meta_t *meta)
+{
+    if (iface == NULL || meta == NULL)
+        return 0;
+    if (meta->ttl != 1u)
+        return 0;
+    if (iface->config.version == LIBOSPF_VERSION_3 &&
+        !ospfv3_addr_is_link_local(&meta->src))
+        return 0;
+    return 1;
 }
 
 static int interface_config_valid(const libospf_interface_config_t *cfg)
@@ -2234,6 +2251,8 @@ static libospf_err_t validate_received_packet(const ospf_engine_impl_t *impl,
                                               const libospf_packet_t *pkt,
                                               const uint8_t *buf, size_t len)
 {
+    if (!rx_meta_link_scope_valid(iface, meta))
+        return LIBOSPF_ERR_INVALID;
     if (pkt->header.area_id != iface->config.area_id)
         return LIBOSPF_ERR_INVALID;
     if (pkt->header.router_id == impl->config.router_id)
@@ -2510,6 +2529,14 @@ libospf_err_t libospf_engine_feed_datagram(libospf_engine_t *engine,
                                    buf, len, NULL);
         ospf_lock_unlock(&impl->lock);
         return LIBOSPF_ERR_BAD_LEN;
+    }
+
+    if (!rx_meta_link_scope_valid(&iface_snapshot, meta)) {
+        ospf_lock_lock(&impl->lock);
+        (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED, if_id,
+                                   buf, len, NULL);
+        ospf_lock_unlock(&impl->lock);
+        return LIBOSPF_ERR_INVALID;
     }
 
     consumed = 0;

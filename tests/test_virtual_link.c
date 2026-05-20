@@ -179,6 +179,7 @@ static libospf_err_t feed_hello(libospf_engine_t *engine,
     meta.src.bytes.ipv4[1] = 0;
     meta.src.bytes.ipv4[2] = 2;
     meta.src.bytes.ipv4[3] = 1;
+    meta.ttl = 1;
 
     neighbors[0] = local_router_id;
     libospf_packet_init(&pkt);

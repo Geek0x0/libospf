@@ -592,6 +592,7 @@ static void test_tick_and_feed_datagram_return_sensible_status(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
 
     memset(&meta, 0, sizeof(meta));
+    meta.ttl = 1;
     libospf_packet_init(&pkt);
     pkt.version = LIBOSPF_VERSION_2;
     pkt.type = LIBOSPF_PACKET_DB_DESC;
@@ -880,6 +881,7 @@ static void init_test_meta(libospf_rx_meta_t *meta)
     meta->src.bytes.ipv4[1] = 0;
     meta->src.bytes.ipv4[2] = 2;
     meta->src.bytes.ipv4[3] = 1;
+    meta->ttl = 1;
 }
 
 static void init_test_meta_v3(libospf_rx_meta_t *meta)
@@ -889,12 +891,61 @@ static void init_test_meta_v3(libospf_rx_meta_t *meta)
     meta->dst.family = LIBOSPF_ADDR_FAMILY_IPV6;
     memcpy(meta->src.bytes.ipv6, test_v3_src, sizeof(test_v3_src));
     memcpy(meta->dst.bytes.ipv6, test_v3_dst, sizeof(test_v3_dst));
+    meta->ttl = 1;
 }
 
 static void set_test_tx_src_v3(libospf_interface_config_t *if_cfg)
 {
     if_cfg->tx_src.family = LIBOSPF_ADDR_FAMILY_IPV6;
     memcpy(if_cfg->tx_src.bytes.ipv6, test_v3_src, sizeof(test_v3_src));
+}
+
+static void setup_v2_p2p_engine(libospf_engine_t *engine,
+                                libospf_if_id_t *if_id)
+{
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x01010101u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    if_cfg.area_id = 0;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(engine, &if_cfg, if_id));
+}
+
+static void setup_v3_p2p_engine(libospf_engine_t *engine,
+                                libospf_if_id_t *if_id)
+{
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_3;
+    cfg.router_id = 0x01010101u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_3;
+    if_cfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    if_cfg.area_id = 0;
+    if_cfg.instance_id = 0;
+    if_cfg.interface_id = 101;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    if_cfg.tx_src.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    memcpy(if_cfg.tx_src.bytes.ipv6, test_v3_src, sizeof(test_v3_src));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(engine, &if_cfg, if_id));
 }
 
 static int add_test_interface(libospf_engine_t *engine,
@@ -1301,6 +1352,15 @@ static void build_hello_from_router(libospf_version_t version,
                                       bdr, buf, buf_len, written);
 }
 
+static void build_v2_hello_packet(uint8_t *buf, size_t buf_len,
+                                  uint32_t router_id, uint32_t neighbor_id,
+                                  size_t *written)
+{
+    build_hello_from_router(LIBOSPF_VERSION_2, fixture_ospfv2_hello_noauth,
+                            sizeof(fixture_ospfv2_hello_noauth), router_id,
+                            neighbor_id, 1, 0, 0, buf, buf_len, written);
+}
+
 static void build_hello_from_router_without_neighbors(
     libospf_version_t version, const uint8_t *fixture, size_t fixture_len,
     uint32_t router_id, uint8_t priority, uint32_t dr, uint32_t bdr,
@@ -1420,6 +1480,74 @@ static void build_v3_hello_from_router(uint32_t router_id,
                        libospf_packet_write_with_context(&pkt, &ctx, buf,
                                                          buf_len, written));
     libospf_packet_destroy(&pkt);
+}
+
+static void build_v3_hello_packet(uint8_t *buf, size_t buf_len,
+                                  uint32_t router_id,
+                                  libospf_rx_meta_t *meta, size_t *written)
+{
+    build_v3_hello_from_router(router_id, 0x01010101u, 1, 0, 0, buf,
+                               buf_len, written);
+    memset(meta, 0, sizeof(*meta));
+    meta->src.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    meta->dst.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    memcpy(meta->src.bytes.ipv6, test_v3_src, sizeof(test_v3_src));
+    memcpy(meta->dst.bytes.ipv6, test_v3_dst, sizeof(test_v3_dst));
+    meta->ttl = 1;
+}
+
+static void test_engine_rejects_wrong_ospf_ttl(void)
+{
+    libospf_engine_t engine;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    uint8_t hello[64];
+    size_t hello_len = 0;
+
+    setup_v2_p2p_engine(&engine, &if_id);
+    build_v2_hello_packet(hello, sizeof(hello), 0x02020202u, 0, &hello_len);
+
+    memset(&meta, 0, sizeof(meta));
+    meta.src.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    meta.src.bytes.ipv4[0] = 192;
+    meta.src.bytes.ipv4[2] = 2;
+    meta.src.bytes.ipv4[3] = 2;
+    meta.dst.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    meta.dst.bytes.ipv4[0] = 224;
+    meta.dst.bytes.ipv4[3] = 5;
+    meta.ttl = 2;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello, hello_len));
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_engine_rejects_ospfv3_non_link_local_source(void)
+{
+    libospf_engine_t engine;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    uint8_t hello[80];
+    size_t hello_len = 0;
+
+    setup_v3_p2p_engine(&engine, &if_id);
+    build_v3_hello_packet(hello, sizeof(hello), 0x02020202u, &meta,
+                          &hello_len);
+
+    meta.src.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    memset(meta.src.bytes.ipv6, 0, sizeof(meta.src.bytes.ipv6));
+    meta.src.bytes.ipv6[0] = 0x20;
+    meta.src.bytes.ipv6[1] = 0x01;
+    meta.src.bytes.ipv6[15] = 1;
+    meta.ttl = 1;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   hello, hello_len));
+
+    libospf_engine_destroy(&engine);
 }
 
 static void test_neighbor_hello_refreshes_inactivity_deadline(void)
@@ -3752,6 +3880,9 @@ int main(void)
          test_feed_datagram_rejects_wrong_version},
         {"engine rejects unknown OSPFv2 packet type",
          test_engine_rejects_unknown_ospfv2_packet_type},
+        {"engine rejects wrong OSPF TTL", test_engine_rejects_wrong_ospf_ttl},
+        {"engine rejects OSPFv3 non-link-local source",
+         test_engine_rejects_ospfv3_non_link_local_source},
         {"feed datagram rejects oversized packet",
          test_feed_datagram_rejects_oversized_packet},
         {"outgoing destroy frees and resets", test_outgoing_destroy_frees_and_resets},

@@ -673,6 +673,67 @@ static void test_v3_link_lsas_with_same_id_coexist_per_interface(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_v3_router_lsa_rejects_null_inputs(void)
+{
+    ospf_interface_t iface;
+    libospf_lsa_t lsa;
+
+    memset(&iface, 0, sizeof(iface));
+    libospf_lsa_init(&lsa);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_build_v3_router_lsa(
+                           0x02020202u, NULL, NULL, 0u, &lsa));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0u, lsa.body_len);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_build_v3_router_lsa(
+                           0x02020202u, &iface, NULL, 0u, NULL));
+
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_v3_router_lsa_dr_originates_transit_link_to_self_network(void)
+{
+    ospf_interface_t iface;
+    ospf_neighbor_t neighbor;
+    libospf_lsa_t lsa;
+    const uint8_t *link;
+
+    memset(&iface, 0, sizeof(iface));
+    iface.id = 9u;
+    iface.config.type = LIBOSPF_IF_BROADCAST;
+    iface.config.interface_id = 300u;
+    iface.config.cost = 7u;
+    iface.state = LIBOSPF_INTERFACE_DR;
+
+    memset(&neighbor, 0, sizeof(neighbor));
+    neighbor.if_id = iface.id;
+    neighbor.router_id = 0x01010101u;
+    neighbor.state = LIBOSPF_NEIGHBOR_FULL;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_build_v3_router_lsa(
+                           0x02020202u, &iface, &neighbor, 1u, &lsa));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_VERSION_3, lsa.version);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_ROUTER, lsa.type);
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_SCOPE_AREA, lsa.scope);
+    TEST_ASSERT_EQ_INT(0x2001u, lsa.raw_type);
+    TEST_ASSERT_EQ_INT(0u, lsa.id);
+    TEST_ASSERT_EQ_INT(0x02020202u, lsa.adv_router);
+    TEST_ASSERT_EQ_SIZE(20u, lsa.body_len);
+    link = lsa.body + 4u;
+    TEST_ASSERT_EQ_INT(2u, link[0]);
+    TEST_ASSERT_EQ_INT(7u, get_be16(link + 2u));
+    TEST_ASSERT_EQ_INT(300u, get_be32(link + 4u));
+    TEST_ASSERT_EQ_INT(300u, get_be32(link + 8u));
+    TEST_ASSERT_EQ_INT(0x02020202u, get_be32(link + 12u));
+
+    libospf_lsa_destroy(&lsa);
+}
+
 static void test_v3_router_lsa_originates_for_full_p2p_neighbor(void)
 {
     libospf_engine_config_t cfg;
@@ -798,6 +859,46 @@ static void test_v3_router_lsa_aggregates_same_area_interfaces(void)
     TEST_ASSERT_EQ_INT(0x03030303u, get_be32(link2 + 12u));
 
     libospf_engine_destroy(&engine);
+}
+
+static void test_v3_router_lsa_virtual_link_includes_only_full_neighbors(void)
+{
+    ospf_interface_t iface;
+    ospf_neighbor_t neighbors[3];
+    libospf_lsa_t lsa;
+    const uint8_t *link;
+
+    memset(&iface, 0, sizeof(iface));
+    iface.id = 7u;
+    iface.config.type = LIBOSPF_IF_VIRTUAL_LINK;
+    iface.config.interface_id = 700u;
+    iface.config.cost = 13u;
+
+    memset(neighbors, 0, sizeof(neighbors));
+    neighbors[0].if_id = iface.id;
+    neighbors[0].router_id = 0x01010101u;
+    neighbors[0].state = LIBOSPF_NEIGHBOR_FULL;
+    neighbors[1].if_id = iface.id;
+    neighbors[1].router_id = 0x03030303u;
+    neighbors[1].state = LIBOSPF_NEIGHBOR_TWO_WAY;
+    neighbors[2].if_id = 99u;
+    neighbors[2].router_id = 0x04040404u;
+    neighbors[2].state = LIBOSPF_NEIGHBOR_FULL;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_build_v3_router_lsa(
+                           0x02020202u, &iface, neighbors, 3u, &lsa));
+
+    TEST_ASSERT_EQ_SIZE(20u, lsa.body_len);
+    link = lsa.body + 4u;
+    TEST_ASSERT_EQ_INT(1u, link[0]);
+    TEST_ASSERT_EQ_INT(13u, get_be16(link + 2u));
+    TEST_ASSERT_EQ_INT(700u, get_be32(link + 4u));
+    TEST_ASSERT_EQ_INT(0u, get_be32(link + 8u));
+    TEST_ASSERT_EQ_INT(0x01010101u, get_be32(link + 12u));
+
+    libospf_lsa_destroy(&lsa);
 }
 
 static void test_v3_network_lsa_originates_for_dr_with_full_neighbor(void)
@@ -1163,10 +1264,16 @@ int main(void)
          test_v3_link_lsas_flood_only_on_matching_interface},
         {"v3 link LSAs with same id coexist per interface",
          test_v3_link_lsas_with_same_id_coexist_per_interface},
+        {"v3 Router-LSA rejects null inputs",
+         test_v3_router_lsa_rejects_null_inputs},
+        {"v3 Router-LSA DR originates transit link to self network",
+         test_v3_router_lsa_dr_originates_transit_link_to_self_network},
         {"v3 Router-LSA originates for full P2P neighbor",
          test_v3_router_lsa_originates_for_full_p2p_neighbor},
         {"v3 Router-LSA aggregates same-area interfaces",
          test_v3_router_lsa_aggregates_same_area_interfaces},
+        {"v3 Router-LSA virtual link includes only full neighbors",
+         test_v3_router_lsa_virtual_link_includes_only_full_neighbors},
         {"v3 Network-LSA originates for DR with full neighbor",
          test_v3_network_lsa_originates_for_dr_with_full_neighbor},
         {"v3 Router-LSA transit link points to DR",

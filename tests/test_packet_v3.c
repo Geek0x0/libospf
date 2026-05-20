@@ -1619,6 +1619,111 @@ static void test_parse_v3_ls_ack_empty_body(void)
     libospf_packet_destroy(&pkt);
 }
 
+static void test_parse_v3_lsa_headers_maps_rfc_lsa_functions_and_scopes(void)
+{
+    static const struct {
+        uint16_t raw_type;
+        libospf_lsa_type_t type;
+        libospf_lsa_scope_t scope;
+    } cases[] = {
+        {0x2001u, LIBOSPF_LSA_ROUTER, LIBOSPF_LSA_SCOPE_AREA},
+        {0x2002u, LIBOSPF_LSA_NETWORK, LIBOSPF_LSA_SCOPE_AREA},
+        {0x2003u, LIBOSPF_LSA_SUMMARY, LIBOSPF_LSA_SCOPE_AREA},
+        {0x2004u, LIBOSPF_LSA_ASBR_SUMMARY, LIBOSPF_LSA_SCOPE_AREA},
+        {0x4005u, LIBOSPF_LSA_AS_EXTERNAL, LIBOSPF_LSA_SCOPE_AS},
+        {0x2007u, LIBOSPF_LSA_NSSA, LIBOSPF_LSA_SCOPE_AREA},
+        {0x0008u, LIBOSPF_LSA_V3_LINK, LIBOSPF_LSA_SCOPE_LINK},
+        {0x2009u, LIBOSPF_LSA_V3_INTRA_AREA_PREFIX,
+         LIBOSPF_LSA_SCOPE_AREA},
+        {0x600au, LIBOSPF_LSA_UNKNOWN, LIBOSPF_LSA_SCOPE_AS},
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        libospf_packet_io_context_t ctx;
+        libospf_packet_t pkt;
+        uint8_t fixture[LIBOSPF_OSPFV3_HEADER_LEN + 20u];
+        size_t consumed = 0;
+
+        memset(fixture, 0, sizeof(fixture));
+        fixture[0] = LIBOSPF_VERSION_3;
+        fixture[1] = LIBOSPF_PACKET_LS_ACK;
+        test_put_u16(fixture + 2, (uint16_t)sizeof(fixture));
+        test_put_u32(fixture + 4, 0x01010101u);
+        test_put_u16(fixture + 18, cases[i].raw_type);
+        test_put_u32(fixture + 20, 0x01020304u);
+        test_put_u32(fixture + 24, 0x05060708u);
+        test_put_u32(fixture + 28, 0x80000001u);
+        test_put_u16(fixture + 32, 0x1234u);
+        test_put_u16(fixture + 34, 20u);
+        test_set_v3_pseudo_checksum(fixture, sizeof(fixture));
+        test_make_v3_context(&ctx);
+
+        libospf_packet_init(&pkt);
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                           libospf_packet_parse_with_context(
+                               &pkt, LIBOSPF_VERSION_3, &ctx, fixture,
+                               sizeof(fixture), &consumed));
+        TEST_ASSERT_EQ_SIZE(sizeof(fixture), consumed);
+        TEST_ASSERT_EQ_SIZE(1u, pkt.body.ls_ack.lsa_count);
+        TEST_ASSERT_EQ_INT(cases[i].raw_type,
+                           pkt.body.ls_ack.headers[0].raw_type);
+        TEST_ASSERT_EQ_INT(cases[i].type, pkt.body.ls_ack.headers[0].type);
+        TEST_ASSERT_EQ_INT(cases[i].scope, pkt.body.ls_ack.headers[0].scope);
+        libospf_packet_destroy(&pkt);
+    }
+}
+
+static void test_packet_v3_parse_with_context_rejects_null_arguments(void)
+{
+    libospf_packet_io_context_t ctx;
+    libospf_packet_t pkt;
+    uint8_t fixture[sizeof(fixture_ospfv3_hello)];
+    size_t consumed = 123u;
+
+    memcpy(fixture, fixture_ospfv3_hello, sizeof(fixture));
+    test_set_v3_pseudo_checksum(fixture, sizeof(fixture));
+    test_make_v3_context(&ctx);
+    libospf_packet_init(&pkt);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_parse_with_context(
+                           NULL, LIBOSPF_VERSION_3, &ctx, fixture,
+                           sizeof(fixture), &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_parse_with_context(
+                           &pkt, LIBOSPF_VERSION_3, &ctx, NULL,
+                           sizeof(fixture), &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_parse_with_context(
+                           &pkt, LIBOSPF_VERSION_3, &ctx, fixture,
+                           sizeof(fixture), NULL));
+    libospf_packet_destroy(&pkt);
+}
+
+static void test_packet_v3_write_with_context_rejects_null_arguments(void)
+{
+    libospf_packet_io_context_t ctx;
+    libospf_packet_t pkt;
+    uint8_t out[64];
+    size_t written = 123u;
+
+    test_make_v3_context(&ctx);
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.version = LIBOSPF_VERSION_3;
+    pkt.type = LIBOSPF_PACKET_HELLO;
+    pkt.raw_type = LIBOSPF_PACKET_HELLO;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_write_with_context(NULL, &ctx, out,
+                                                         sizeof(out), &written));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_write_with_context(&pkt, &ctx, NULL,
+                                                         sizeof(out), &written));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_write_with_context(&pkt, &ctx, out,
+                                                         sizeof(out), NULL));
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -1711,6 +1816,12 @@ int main(void)
         {"reject v3 LSUpdate zero count with extra body",
          test_reject_v3_ls_update_zero_count_with_extra_body},
         {"parse v3 LSAck empty body", test_parse_v3_ls_ack_empty_body},
+        {"parse v3 LSA headers maps RFC LSA functions and scopes",
+         test_parse_v3_lsa_headers_maps_rfc_lsa_functions_and_scopes},
+        {"packet v3 parse with context rejects null arguments",
+         test_packet_v3_parse_with_context_rejects_null_arguments},
+        {"packet v3 write with context rejects null arguments",
+         test_packet_v3_write_with_context_rejects_null_arguments},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

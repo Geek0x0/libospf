@@ -411,6 +411,46 @@ static void virtual_link_requires_normal_transit_area(void)
     libospf_engine_destroy(&engine);
 }
 
+static void virtual_link_interface_query_validates_identifier(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t engine_cfg = valid_engine_config();
+    libospf_virtual_link_config_t vl_cfg = valid_virtual_link_config();
+    libospf_if_id_t if_id = 99;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_virtual_link_interface(
+                           NULL, vl_cfg.transit_area_id,
+                           vl_cfg.endpoint_router_id, &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_virtual_link_interface(
+                           &engine, vl_cfg.transit_area_id,
+                           vl_cfg.endpoint_router_id, &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &engine_cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_virtual_link_interface(
+                           &engine, vl_cfg.transit_area_id,
+                           vl_cfg.endpoint_router_id, NULL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_virtual_link_interface(
+                           &engine, 0u, vl_cfg.endpoint_router_id, &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_virtual_link_interface(
+                           &engine, vl_cfg.transit_area_id, 0u, &if_id));
+    TEST_ASSERT_EQ_INT(99u, if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_engine_virtual_link_interface(
+                           &engine, vl_cfg.transit_area_id,
+                           vl_cfg.endpoint_router_id, &if_id));
+    TEST_ASSERT_EQ_INT(0u, if_id);
+
+    libospf_engine_destroy(&engine);
+}
+
 static void endpoint_route_creates_virtual_interface(void)
 {
     libospf_engine_t engine = {0};
@@ -1009,6 +1049,8 @@ int main(void)
          virtual_link_requires_ospfv2_engine},
         {"virtual link requires normal transit area",
          virtual_link_requires_normal_transit_area},
+        {"virtual link interface query validates identifier",
+         virtual_link_interface_query_validates_identifier},
         {"endpoint route creates virtual interface",
          endpoint_route_creates_virtual_interface},
         {"absent endpoint route does not create virtual interface",

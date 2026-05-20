@@ -1041,6 +1041,56 @@ static void test_originate_external_sets_router_lsa_asbr_bit(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_flush_one_of_multiple_external_routes_keeps_asbr_bit(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    libospf_external_route_t first;
+    libospf_external_route_t second;
+    ospf_engine_impl_t *impl;
+    const libospf_lsa_t *flushed;
+    const libospf_lsa_t *remaining;
+    const libospf_lsa_t *router_lsa;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    add_test_v2_p2p_interface(&engine, 0u, 0x0a000002u, &if_id);
+
+    first = make_test_external_route();
+    second = make_test_external_route();
+    second.prefix.bytes.ipv4[2] = 3;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_originate_external(&engine, &first));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_originate_external(&engine, &second));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_flush_external(&engine, &first));
+
+    impl = (ospf_engine_impl_t *)engine.impl;
+    flushed = libospf_lsdb_lookup(&impl->as_lsdb, LIBOSPF_LSA_SCOPE_AS,
+                                  LIBOSPF_LSA_AS_EXTERNAL, 0xc0000200u,
+                                  0x02020202u);
+    remaining = libospf_lsdb_lookup(&impl->as_lsdb, LIBOSPF_LSA_SCOPE_AS,
+                                    LIBOSPF_LSA_AS_EXTERNAL, 0xc0000300u,
+                                    0x02020202u);
+    TEST_ASSERT(flushed != NULL);
+    TEST_ASSERT_EQ_INT(3600u, flushed->age);
+    TEST_ASSERT(remaining != NULL);
+    TEST_ASSERT_EQ_INT(0u, remaining->age);
+
+    router_lsa = libospf_lsdb_lookup(test_area_lsdb(impl, 0u),
+                                     LIBOSPF_LSA_SCOPE_AREA,
+                                     LIBOSPF_LSA_ROUTER, 0x02020202u,
+                                     0x02020202u);
+    TEST_ASSERT(router_lsa != NULL);
+    TEST_ASSERT((router_lsa->body[0] & 0x02u) != 0u);
+
+    libospf_engine_destroy(&engine);
+}
+
 static void test_flush_external_writes_maxage_and_clears_asbr_bit(void)
 {
     libospf_engine_t engine;
@@ -1680,6 +1730,77 @@ static void test_refresh_v2_router_lsa_includes_broadcast_transit_link(void)
     TEST_ASSERT_EQ_INT(2, installed->body[12]);
     TEST_ASSERT_EQ_INT(17, get_be16(installed->body + 14));
 
+    libospf_engine_destroy(&engine);
+}
+
+static void test_refresh_v2_router_lsa_uses_neighbor_dr_address(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    uint32_t attached_routers[] = {0x01010101u, 0x02020202u};
+    libospf_lsa_t network_lsa;
+    const libospf_lsa_t *router_lsa;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 0;
+    if_cfg.ipv4_addr = 0x0a000002u;
+    if_cfg.ipv4_mask = 0xffffff00u;
+    if_cfg.cost = 17;
+    if_cfg.priority = 1;
+    if_cfg.mtu = 1500;
+    if_cfg.hello_interval_ms = 10000;
+    if_cfg.dead_interval_ms = 40000;
+    if_cfg.rxmt_interval_ms = 5000;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg, &if_id));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+
+    drain_events(&engine);
+    impl = (ospf_engine_impl_t *)engine.impl;
+    iface = &impl->interfaces[0];
+    iface->state = LIBOSPF_INTERFACE_DROTHER;
+    iface->designated_router = 0x01010101u;
+    impl->neighbors[0].ipv4_addr = 0x0a000001u;
+
+    libospf_lsa_init(&network_lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_build_v2_network_lsa(
+                           0x01010101u, 0x0a000001u, 0xffffff00u,
+                           attached_routers,
+                           sizeof(attached_routers) / sizeof(attached_routers[0]),
+                           &network_lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_install(test_area_lsdb(impl, 0),
+                                            &network_lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, ospf_origin_refresh_v2_router_lsa(impl));
+
+    router_lsa = libospf_lsdb_lookup(test_area_lsdb(impl, 0),
+                                     LIBOSPF_LSA_SCOPE_AREA,
+                                     LIBOSPF_LSA_ROUTER, 0x02020202u,
+                                     0x02020202u);
+    TEST_ASSERT(router_lsa != NULL);
+    TEST_ASSERT_EQ_SIZE(16u, router_lsa->body_len);
+    TEST_ASSERT_EQ_INT(1, get_be16(router_lsa->body + 2));
+    TEST_ASSERT_EQ_INT(0x0a000001u, get_be32(router_lsa->body + 4));
+    TEST_ASSERT_EQ_INT(0x0a000002u, get_be32(router_lsa->body + 8));
+    TEST_ASSERT_EQ_INT(2, router_lsa->body[12]);
+    TEST_ASSERT_EQ_INT(17, get_be16(router_lsa->body + 14));
+
+    libospf_lsa_destroy(&network_lsa);
     libospf_engine_destroy(&engine);
 }
 
@@ -3371,6 +3492,8 @@ int main(void)
          test_originate_external_floods_all_normal_areas_only},
         {"originate external sets Router-LSA ASBR bit",
          test_originate_external_sets_router_lsa_asbr_bit},
+        {"flush one of multiple external routes keeps ASBR bit",
+         test_flush_one_of_multiple_external_routes_keeps_asbr_bit},
         {"flush external writes MaxAge and clears ASBR bit",
          test_flush_external_writes_maxage_and_clears_asbr_bit},
         {"refresh installs and floods v2 p2p self router lsa",
@@ -3391,6 +3514,8 @@ int main(void)
          test_refresh_installs_and_floods_v2_nbma_dr_network_lsa},
         {"refresh v2 router lsa includes broadcast transit link",
          test_refresh_v2_router_lsa_includes_broadcast_transit_link},
+        {"refresh v2 router lsa uses neighbor DR address",
+         test_refresh_v2_router_lsa_uses_neighbor_dr_address},
         {"refresh v2 router lsa includes NBMA transit link",
          test_refresh_v2_router_lsa_includes_nbma_transit_link},
         {"refresh v2 router lsa includes broadcast stub link",

@@ -1,7 +1,9 @@
+#include <libospf/alloc.h>
 #include <libospf/lsa.h>
 
 #include "test_main.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static const uint8_t router_lsa_v3[24] = {
@@ -9,6 +11,35 @@ static const uint8_t router_lsa_v3[24] = {
     0x02, 0x02, 0x02, 0x02, 0x80, 0x00, 0x00, 0x01,
     0x00, 0x00, 0x00, 0x18, 0x00, 0x00, 0x00, 0x00
 };
+
+static void *always_fail_malloc(void *ctx, size_t size)
+{
+    (void)ctx;
+    (void)size;
+    return NULL;
+}
+
+static void *always_fail_calloc(void *ctx, size_t nmemb, size_t size)
+{
+    (void)ctx;
+    (void)nmemb;
+    (void)size;
+    return NULL;
+}
+
+static void *always_fail_realloc(void *ctx, void *ptr, size_t size)
+{
+    (void)ctx;
+    (void)ptr;
+    (void)size;
+    return NULL;
+}
+
+static void test_free(void *ctx, void *ptr)
+{
+    (void)ctx;
+    free(ptr);
+}
 
 static void test_parse_router_lsa_v3_scope_from_type(void)
 {
@@ -236,6 +267,44 @@ static void test_parse_rejects_declared_length_larger_than_input(void)
                                          LIBOSPF_LSA_SCOPE_AREA, bad_lsa,
                                          sizeof(bad_lsa), &consumed));
     TEST_ASSERT_EQ_SIZE(0, consumed);
+
+    consumed = 123;
+    bad_lsa[18] = 0x00;
+    bad_lsa[19] = 0x13;
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_3,
+                                         LIBOSPF_LSA_SCOPE_AREA, bad_lsa,
+                                         sizeof(bad_lsa), &consumed));
+    TEST_ASSERT_EQ_SIZE(0, consumed);
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_parse_v3_allocation_failure_leaves_lsa_empty(void)
+{
+    libospf_allocator_t allocator;
+    libospf_lsa_t lsa;
+    libospf_err_t set_err;
+    libospf_err_t parse_err;
+    size_t consumed = 123;
+
+    allocator.malloc_fn = always_fail_malloc;
+    allocator.calloc_fn = always_fail_calloc;
+    allocator.realloc_fn = always_fail_realloc;
+    allocator.free_fn = test_free;
+    allocator.ctx = NULL;
+
+    libospf_lsa_init(&lsa);
+    set_err = libospf_allocator_set(&allocator);
+    parse_err = libospf_lsa_parse(&lsa, LIBOSPF_VERSION_3,
+                                  LIBOSPF_LSA_SCOPE_AREA, router_lsa_v3,
+                                  sizeof(router_lsa_v3), &consumed);
+    libospf_allocator_reset();
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, set_err);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM, parse_err);
+    TEST_ASSERT_EQ_SIZE(0, consumed);
+    TEST_ASSERT_EQ_SIZE(0, lsa.body_len);
+    TEST_ASSERT(lsa.body == NULL);
     libospf_lsa_destroy(&lsa);
 }
 
@@ -622,6 +691,8 @@ int main(void)
          test_lsa_checksum_v3_canonicalizes_zero_high_byte},
         {"parse rejects oversized declared length",
          test_parse_rejects_declared_length_larger_than_input},
+        {"parse v3 allocation failure leaves lsa empty",
+         test_parse_v3_allocation_failure_leaves_lsa_empty},
         {"unknown function raw type roundtrip",
          test_unknown_function_raw_type_roundtrip},
         {"validate v3 length scope and checksum",

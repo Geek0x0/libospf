@@ -1322,6 +1322,92 @@ static void test_parse_v2_ls_ack_derives_as_external_scope(void)
     libospf_packet_destroy(&pkt);
 }
 
+static void test_parse_v2_lsa_headers_maps_rfc_lsa_types(void)
+{
+    static const struct {
+        uint8_t raw_type;
+        libospf_lsa_type_t type;
+        libospf_lsa_scope_t scope;
+    } cases[] = {
+        {LIBOSPF_LSA_ROUTER, LIBOSPF_LSA_ROUTER, LIBOSPF_LSA_SCOPE_AREA},
+        {LIBOSPF_LSA_NETWORK, LIBOSPF_LSA_NETWORK, LIBOSPF_LSA_SCOPE_AREA},
+        {LIBOSPF_LSA_SUMMARY, LIBOSPF_LSA_SUMMARY, LIBOSPF_LSA_SCOPE_AREA},
+        {LIBOSPF_LSA_ASBR_SUMMARY, LIBOSPF_LSA_ASBR_SUMMARY,
+         LIBOSPF_LSA_SCOPE_AREA},
+        {LIBOSPF_LSA_AS_EXTERNAL, LIBOSPF_LSA_AS_EXTERNAL,
+         LIBOSPF_LSA_SCOPE_AS},
+        {LIBOSPF_LSA_NSSA, LIBOSPF_LSA_NSSA, LIBOSPF_LSA_SCOPE_AREA},
+        {LIBOSPF_LSA_OPAQUE_LINK, LIBOSPF_LSA_OPAQUE_LINK,
+         LIBOSPF_LSA_SCOPE_LINK},
+        {LIBOSPF_LSA_OPAQUE_AREA, LIBOSPF_LSA_OPAQUE_AREA,
+         LIBOSPF_LSA_SCOPE_AREA},
+        {LIBOSPF_LSA_OPAQUE_AS, LIBOSPF_LSA_OPAQUE_AS,
+         LIBOSPF_LSA_SCOPE_AS},
+        {99u, LIBOSPF_LSA_UNKNOWN, LIBOSPF_LSA_SCOPE_AREA},
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        libospf_packet_t pkt;
+        uint8_t ack[LIBOSPF_OSPFV2_HEADER_LEN + TEST_OSPF_V2_LSA_HEADER_LEN];
+        size_t consumed = 0;
+
+        build_ls_ack_packet(ack, sizeof(ack), cases[i].raw_type);
+        libospf_packet_init(&pkt);
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                           libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, ack,
+                                                sizeof(ack), &consumed));
+        TEST_ASSERT_EQ_SIZE(sizeof(ack), consumed);
+        TEST_ASSERT_EQ_SIZE(1u, pkt.body.ls_ack.lsa_count);
+        TEST_ASSERT_EQ_INT(cases[i].raw_type,
+                           pkt.body.ls_ack.headers[0].raw_type);
+        TEST_ASSERT_EQ_INT(cases[i].type, pkt.body.ls_ack.headers[0].type);
+        TEST_ASSERT_EQ_INT(cases[i].scope, pkt.body.ls_ack.headers[0].scope);
+        libospf_packet_destroy(&pkt);
+    }
+}
+
+static void test_packet_v2_parse_rejects_null_arguments(void)
+{
+    libospf_packet_t pkt;
+    size_t consumed = 123u;
+
+    libospf_packet_init(&pkt);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_parse(NULL, LIBOSPF_VERSION_2,
+                                            fixture_ospfv2_hello_noauth,
+                                            sizeof(fixture_ospfv2_hello_noauth),
+                                            &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2, NULL,
+                                            sizeof(fixture_ospfv2_hello_noauth),
+                                            &consumed));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_parse(&pkt, LIBOSPF_VERSION_2,
+                                            fixture_ospfv2_hello_noauth,
+                                            sizeof(fixture_ospfv2_hello_noauth),
+                                            NULL));
+    libospf_packet_destroy(&pkt);
+}
+
+static void test_packet_v2_write_rejects_null_arguments(void)
+{
+    libospf_packet_t pkt;
+    uint8_t out[64];
+    size_t written = 123u;
+
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.version = LIBOSPF_VERSION_2;
+    pkt.type = LIBOSPF_PACKET_HELLO;
+    pkt.raw_type = LIBOSPF_PACKET_HELLO;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_write(NULL, out, sizeof(out), &written));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_write(&pkt, NULL, sizeof(out), &written));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_packet_write(&pkt, out, sizeof(out), NULL));
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -1401,6 +1487,12 @@ int main(void)
         {"parse v2 LSUpdate zero count exact body",
          test_parse_v2_ls_update_zero_count_exact_body},
         {"parse v2 LSAck empty body", test_parse_v2_ls_ack_empty_body},
+        {"parse v2 LSA headers maps RFC LSA types",
+         test_parse_v2_lsa_headers_maps_rfc_lsa_types},
+        {"packet v2 parse rejects null arguments",
+         test_packet_v2_parse_rejects_null_arguments},
+        {"packet v2 write rejects null arguments",
+         test_packet_v2_write_rejects_null_arguments},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

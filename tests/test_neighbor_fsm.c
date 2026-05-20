@@ -1012,6 +1012,36 @@ static void test_neighbor_adjacency_nbma_wait_timer_recalculates_dr_adjacencies(
     libospf_engine_destroy(&engine);
 }
 
+static void test_backup_seen_noops_after_waiting_state(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_2;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, add_broadcast_interface(&engine, &if_id));
+    drain_all_events(&engine);
+    impl = engine.impl;
+    iface = find_test_interface(&engine, if_id);
+    TEST_ASSERT(iface != NULL);
+    iface->state = LIBOSPF_INTERFACE_DROTHER;
+    iface->designated_router = 0x01010101u;
+    iface->backup_designated_router = 0x03030303u;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, ospf_interface_on_backup_seen(impl, NULL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, ospf_interface_on_backup_seen(impl, iface));
+    TEST_ASSERT_EQ_INT(LIBOSPF_INTERFACE_DROTHER, iface->state);
+    TEST_ASSERT_EQ_INT(0x01010101u, iface->designated_router);
+    TEST_ASSERT_EQ_INT(0x03030303u, iface->backup_designated_router);
+
+    libospf_engine_destroy(&engine);
+}
+
 static void test_neighbor_adjacency_broadcast_dr_bdr_rules(void)
 {
     libospf_engine_t engine;
@@ -1069,6 +1099,66 @@ static void test_neighbor_adjacency_broadcast_dr_bdr_rules(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_neighbor_adjacency_recalculation_drops_non_dr_adjacency(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    ospf_neighbor_t *neighbor;
+    int started = 1;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, add_broadcast_interface(&engine, &if_id));
+    drain_all_events(&engine);
+    impl = engine.impl;
+    iface = find_test_interface(&engine, if_id);
+    TEST_ASSERT(iface != NULL);
+    iface->state = LIBOSPF_INTERFACE_DR;
+    iface->designated_router = cfg.router_id;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_EXSTART));
+    drain_all_events(&engine);
+    neighbor = find_test_neighbor(&engine, if_id, 0x01010101u);
+    TEST_ASSERT(neighbor != NULL);
+    neighbor->priority = 1u;
+    neighbor->request_pending = 1;
+    neighbor->request_count = 1u;
+    neighbor->retrans_count = 1u;
+    neighbor->dd_master = 1;
+    neighbor->dd_options = 0x02u;
+    neighbor->dd_flags = 0x07u;
+    neighbor->dd_sequence = 44u;
+
+    iface->state = LIBOSPF_INTERFACE_DROTHER;
+    iface->designated_router = 0x03030303u;
+    iface->backup_designated_router = 0x04040404u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_recalculate_adjacency(
+                           impl, iface, neighbor, 99u, &started));
+    TEST_ASSERT(!started);
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_TWO_WAY, neighbor->state);
+    TEST_ASSERT(!neighbor->request_pending);
+    TEST_ASSERT_EQ_SIZE(0u, neighbor->request_count);
+    TEST_ASSERT_EQ_SIZE(0u, neighbor->retrans_count);
+    TEST_ASSERT_EQ_INT(0, neighbor->dd_master);
+    TEST_ASSERT_EQ_INT(0u, neighbor->dd_options);
+    TEST_ASSERT_EQ_INT(0u, neighbor->dd_flags);
+    TEST_ASSERT_EQ_INT(0u, neighbor->dd_sequence);
+    pop_neighbor_transition(&engine, if_id, 0x01010101u,
+                            LIBOSPF_NEIGHBOR_EXSTART,
+                            LIBOSPF_NEIGHBOR_TWO_WAY);
+
+    libospf_engine_destroy(&engine);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -1106,8 +1196,12 @@ int main(void)
          test_neighbor_remove_for_interface_downs_only_matching_neighbors},
         {"NBMA wait timer recalculates DR adjacencies",
          test_neighbor_adjacency_nbma_wait_timer_recalculates_dr_adjacencies},
+        {"BackupSeen noops after Waiting state",
+         test_backup_seen_noops_after_waiting_state},
         {"neighbor adjacency follows broadcast DR BDR rules",
          test_neighbor_adjacency_broadcast_dr_bdr_rules},
+        {"neighbor adjacency recalculation drops non-DR adjacency",
+         test_neighbor_adjacency_recalculation_drops_non_dr_adjacency},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

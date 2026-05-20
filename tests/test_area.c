@@ -398,22 +398,104 @@ static void totally_stub_area_suppresses_non_default_summaries(void)
     TEST_ASSERT_EQ_INT(1, ospf_area_lsa_allowed(&area, &lsa));
 }
 
-static void area_lsa_admission_handles_null_and_non_v2_lsa(void)
+static void init_v3_lsa(libospf_lsa_t *lsa, libospf_lsa_type_t type,
+                        uint32_t raw_type, libospf_lsa_scope_t scope,
+                        uint32_t id)
+{
+    static uint8_t body[] = {0};
+
+    libospf_lsa_init(lsa);
+    lsa->version = LIBOSPF_VERSION_3;
+    lsa->type = type;
+    lsa->raw_type = raw_type;
+    lsa->scope = scope;
+    lsa->id = id;
+    lsa->body = body;
+    lsa->body_len = sizeof(body);
+}
+
+static void init_v3_default_inter_area_prefix_lsa(libospf_lsa_t *lsa,
+                                                  uint8_t *body, size_t body_len,
+                                                  uint32_t id)
+{
+    TEST_ASSERT(body_len >= 8u);
+    libospf_lsa_init(lsa);
+    memset(body, 0, body_len);
+    lsa->version = LIBOSPF_VERSION_3;
+    lsa->type = LIBOSPF_LSA_V3_INTER_AREA_PREFIX;
+    lsa->raw_type = 0x2003u;
+    lsa->scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa->id = id;
+    lsa->body = body;
+    lsa->body_len = 8u;
+    body[3] = 5u;
+}
+
+static void area_lsa_admission_handles_null_lsa(void)
+{
+    ospf_area_t area = {
+        .id = 1u,
+        .type = LIBOSPF_AREA_TOTALLY_STUB,
+    };
+
+    TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, NULL));
+}
+
+static void ospfv3_area_policy_blocks_external_and_nssa_lsas(void)
+{
+    ospf_area_t area = {
+        .id = 1u,
+        .type = LIBOSPF_AREA_NORMAL,
+    };
+    libospf_lsa_t lsa;
+
+    init_v3_lsa(&lsa, LIBOSPF_LSA_V3_AS_EXTERNAL, 0x4005u,
+                LIBOSPF_LSA_SCOPE_AS, 0xcb007100u);
+    TEST_ASSERT_EQ_INT(1, ospf_area_lsa_allowed(&area, &lsa));
+
+    area.type = LIBOSPF_AREA_STUB;
+    TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, &lsa));
+
+    area.type = LIBOSPF_AREA_TOTALLY_STUB;
+    TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, &lsa));
+
+    area.type = LIBOSPF_AREA_NSSA;
+    TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, &lsa));
+
+    init_v3_lsa(&lsa, LIBOSPF_LSA_V3_NSSA, 0x2007u,
+                LIBOSPF_LSA_SCOPE_AREA, 0xcb007100u);
+    area.type = LIBOSPF_AREA_NORMAL;
+    TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, &lsa));
+
+    area.type = LIBOSPF_AREA_STUB;
+    TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, &lsa));
+
+    area.type = LIBOSPF_AREA_TOTALLY_STUB;
+    TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, &lsa));
+
+    area.type = LIBOSPF_AREA_NSSA;
+    TEST_ASSERT_EQ_INT(1, ospf_area_lsa_allowed(&area, &lsa));
+}
+
+static void totally_stub_area_allows_ospfv3_default_inter_area_prefix(void)
 {
     ospf_area_t area = {
         .id = 1u,
         .type = LIBOSPF_AREA_TOTALLY_STUB,
     };
     libospf_lsa_t lsa;
+    uint8_t default_body[8u];
+    uint8_t nondefault_body[12u];
 
-    TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, NULL));
-
-    libospf_lsa_init(&lsa);
-    lsa.version = LIBOSPF_VERSION_3;
-    lsa.type = LIBOSPF_LSA_AS_EXTERNAL;
-    lsa.raw_type = LIBOSPF_LSA_AS_EXTERNAL;
-    lsa.scope = LIBOSPF_LSA_SCOPE_AS;
+    init_v3_default_inter_area_prefix_lsa(&lsa, default_body,
+                                          sizeof(default_body), 99u);
     TEST_ASSERT_EQ_INT(1, ospf_area_lsa_allowed(&area, &lsa));
+
+    init_v3_default_inter_area_prefix_lsa(&lsa, nondefault_body,
+                                          sizeof(nondefault_body), 100u);
+    lsa.body_len = 12u;
+    lsa.body[4] = 64u;
+    TEST_ASSERT_EQ_INT(0, ospf_area_lsa_allowed(&area, &lsa));
 }
 
 static void totally_stub_area_requires_default_summary_mask(void)
@@ -588,8 +670,12 @@ int main(void)
          stub_area_blocks_as_external_lsa},
         {"totally stub area suppresses non-default summaries",
          totally_stub_area_suppresses_non_default_summaries},
-        {"area LSA admission handles null and non-v2 LSA",
-         area_lsa_admission_handles_null_and_non_v2_lsa},
+        {"area LSA admission handles null LSA",
+         area_lsa_admission_handles_null_lsa},
+        {"OSPFv3 area policy blocks external and NSSA LSAs",
+         ospfv3_area_policy_blocks_external_and_nssa_lsas},
+        {"totally stub area allows OSPFv3 default inter-area prefix",
+         totally_stub_area_allows_ospfv3_default_inter_area_prefix},
         {"totally stub area requires default summary mask",
          totally_stub_area_requires_default_summary_mask},
         {"NSSA translator role validates area and role",

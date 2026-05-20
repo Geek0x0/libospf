@@ -40,6 +40,12 @@ static void test_free(void *ctx, void *ptr)
     free(ptr);
 }
 
+static void test_lsa_init_destroy_null_are_noops(void)
+{
+    libospf_lsa_init(NULL);
+    libospf_lsa_destroy(NULL);
+}
+
 static void test_parse_router_lsa_v2(void)
 {
     libospf_lsa_t lsa;
@@ -301,6 +307,15 @@ static void test_parse_rejects_declared_length_larger_than_input(void)
     bad_lsa[19] = 0x1c;
 
     libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
+                                         LIBOSPF_LSA_SCOPE_AREA, bad_lsa,
+                                         sizeof(bad_lsa), &consumed));
+    TEST_ASSERT_EQ_SIZE(0, consumed);
+
+    consumed = 123;
+    bad_lsa[18] = 0x00;
+    bad_lsa[19] = 0x13;
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
                        libospf_lsa_parse(&lsa, LIBOSPF_VERSION_2,
                                          LIBOSPF_LSA_SCOPE_AREA, bad_lsa,
@@ -810,6 +825,41 @@ static void test_validate_rejects_v2_lsa_misaligned_body_shapes(void)
                                             LIBOSPF_LSA_VALIDATE_LENGTH));
 }
 
+static void test_lsa_compare_freshness_reports_remaining_tiebreakers(void)
+{
+    libospf_lsa_t candidate;
+    libospf_lsa_t current;
+    libospf_lsa_freshness_t result;
+    uint8_t body[] = {0};
+
+    init_v2_lsa(&candidate, LIBOSPF_LSA_ROUTER, LIBOSPF_LSA_SCOPE_AREA, body,
+                sizeof(body));
+    init_v2_lsa(&current, LIBOSPF_LSA_ROUTER, LIBOSPF_LSA_SCOPE_AREA, body,
+                sizeof(body));
+
+    candidate.checksum = 0x1111u;
+    current.checksum = 0x2222u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_compare_freshness(&candidate, &current,
+                                                     &result));
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_OLDER, result);
+
+    candidate.checksum = current.checksum;
+    candidate.age = 1u;
+    current.age = 3600u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_compare_freshness(&candidate, &current,
+                                                     &result));
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_OLDER, result);
+
+    candidate.age = 1000u;
+    current.age = 10u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsa_compare_freshness(&candidate, &current,
+                                                     &result));
+    TEST_ASSERT_EQ_INT(LIBOSPF_LSA_OLDER, result);
+}
+
 static void test_lsa_compare_freshness_rejects_invalid_arguments(void)
 {
     libospf_lsa_t lsa;
@@ -830,6 +880,7 @@ static void test_lsa_compare_freshness_rejects_invalid_arguments(void)
 int main(void)
 {
     const test_case_t tests[] = {
+        {"LSA init destroy null are noops", test_lsa_init_destroy_null_are_noops},
         {"parse router lsa v2", test_parse_router_lsa_v2},
         {"validate rejects network lsa without attached router",
          test_validate_rejects_network_lsa_without_attached_router},
@@ -883,6 +934,8 @@ int main(void)
          test_lsa_compare_freshness_uses_checksum_and_age_tiebreakers},
         {"validate rejects v2 LSA misaligned body shapes",
          test_validate_rejects_v2_lsa_misaligned_body_shapes},
+        {"LSA freshness reports remaining tiebreakers",
+         test_lsa_compare_freshness_reports_remaining_tiebreakers},
         {"LSA freshness rejects invalid arguments",
          test_lsa_compare_freshness_rejects_invalid_arguments},
     };

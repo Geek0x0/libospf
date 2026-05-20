@@ -632,6 +632,49 @@ static void test_tick_groups_due_delayed_lsa_acks(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_next_deadline_prefers_due_delayed_ack_over_later_timers(void)
+{
+    libospf_engine_t engine;
+    libospf_if_id_t if_id = 0;
+    libospf_rx_meta_t meta;
+    libospf_lsa_t lsa;
+    uint8_t update[LIBOSPF_OSPFV2_HEADER_LEN + 4u + 24u];
+    size_t update_len = 0;
+    libospf_outgoing_t out;
+    uint64_t deadline = 0;
+
+    init_engine(&engine, 0x02020202u);
+    add_v2_interface(&engine, &if_id, 10000, 40000);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+
+    build_router_lsa_with_id(&lsa, 0x01010101u);
+    build_ls_update(update, sizeof(update), &update_len, &lsa);
+    init_meta(&meta);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+    drain_events(&engine);
+    while (libospf_engine_pop_outgoing(&engine, &out) == LIBOSPF_OK)
+        libospf_outgoing_destroy(&out);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 1000));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_feed_datagram(&engine, if_id, &meta,
+                                                   update, update_len));
+    drain_events(&engine);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_next_deadline(&engine, &deadline));
+    TEST_ASSERT_EQ_SIZE(2000, deadline);
+
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+    libospf_engine_destroy(&engine);
+}
+
 static void test_posix_run_once_without_deadline_is_idle_ok(void)
 {
     libospf_engine_t engine;
@@ -760,6 +803,8 @@ int main(void)
         {"tick sends due delayed LSAck", test_tick_sends_due_delayed_lsa_ack},
         {"tick groups due delayed LSAcks",
          test_tick_groups_due_delayed_lsa_acks},
+        {"next deadline prefers due delayed ack over later timers",
+         test_next_deadline_prefers_due_delayed_ack_over_later_timers},
         {"posix run once without deadline is idle ok",
          test_posix_run_once_without_deadline_is_idle_ok},
         {"self-originated LSA refresh deadline is reported",

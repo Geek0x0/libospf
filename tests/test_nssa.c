@@ -431,9 +431,12 @@ static void test_nssa_ls_request_does_not_send_forbidden_type5(void)
     libospf_rx_meta_t meta = make_meta();
     libospf_outgoing_t out;
     libospf_packet_t packet;
+    libospf_event_t event;
     size_t consumed = 0;
     ospf_engine_impl_t *impl;
     ospf_area_t *area;
+    int saw_rejected = 0;
+    int saw_restart = 0;
 
     make_external_lsa(&type5, LIBOSPF_LSA_AS_EXTERNAL, 0xcb007a00u,
                       0x02020202u, 0xffffff00u, 20u, 0, type5_body,
@@ -464,11 +467,32 @@ static void test_nssa_ls_request_does_not_send_forbidden_type5(void)
 
     build_ls_request(request, sizeof(request), &request_len, 1u, 0x02020202u,
                      &type5);
-    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_engine_feed_datagram(&engine, if_id, &meta,
                                                    request, request_len));
+    libospf_event_init(&event);
+    while (libospf_engine_pop_event(&engine, &event) == LIBOSPF_OK) {
+        if (event.type == LIBOSPF_EVENT_PACKET_REJECTED &&
+            event.if_id == if_id &&
+            event.data.packet.packet_type == LIBOSPF_PACKET_LS_REQ)
+            saw_rejected = 1;
+        if (event.type == LIBOSPF_EVENT_NEIGHBOR_STATE &&
+            event.if_id == if_id &&
+            event.data.neighbor_state.router_id == 0x02020202u &&
+            event.data.neighbor_state.old_state == LIBOSPF_NEIGHBOR_FULL &&
+            event.data.neighbor_state.new_state == LIBOSPF_NEIGHBOR_EXSTART)
+            saw_restart = 1;
+        libospf_event_destroy(&event);
+        libospf_event_init(&event);
+    }
+    TEST_ASSERT(saw_rejected);
+    TEST_ASSERT(saw_restart);
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
                        libospf_engine_pop_outgoing(&engine, &out));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x02020202u,
+                           LIBOSPF_NEIGHBOR_FULL));
 
     build_ls_request(request, sizeof(request), &request_len, 1u, 0x02020202u,
                      &type7);

@@ -110,7 +110,9 @@ $(BUILD_DIR)/examples/%: $(BUILD_DIR)/examples/%.o $(STATIC_LIB)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(CFLAGS_EXTRA) $< $(STATIC_LIB) $(LDFLAGS_EXTRA) -o $@
 
-test: $(TEST_BIN)
+test:
+	$(MAKE) clean
+	$(MAKE) $(TEST_BIN)
 	@for test in $(TEST_BIN); do $$test || exit 1; done
 
 headers:

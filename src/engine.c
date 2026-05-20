@@ -876,6 +876,35 @@ static void init_lsa_header_from_request_type(libospf_lsa_t *lsa,
     lsa->scope = lsa_scope_from_request_type(version, raw_type);
 }
 
+static int ls_request_lsa_allowed_for_area(
+    const ospf_area_t *area, libospf_version_t version,
+    const libospf_ls_request_entry_t *entry)
+{
+    libospf_lsa_type_t type;
+
+    if (area == NULL)
+        return 1;
+
+    type = lsa_type_from_request_type(version, entry->type);
+    if ((area->type == LIBOSPF_AREA_STUB ||
+         area->type == LIBOSPF_AREA_TOTALLY_STUB ||
+         area->type == LIBOSPF_AREA_NSSA) &&
+        type == LIBOSPF_LSA_AS_EXTERNAL)
+        return 0;
+    if (area->type != LIBOSPF_AREA_NSSA && type == LIBOSPF_LSA_NSSA)
+        return 0;
+    if ((area->type == LIBOSPF_AREA_STUB ||
+         area->type == LIBOSPF_AREA_TOTALLY_STUB) &&
+        type == LIBOSPF_LSA_ASBR_SUMMARY)
+        return 0;
+    if (version == LIBOSPF_VERSION_2 &&
+        area->type == LIBOSPF_AREA_TOTALLY_STUB &&
+        type == LIBOSPF_LSA_SUMMARY && entry->id != 0u)
+        return 0;
+
+    return 1;
+}
+
 static libospf_err_t queue_ls_update_response(
     ospf_engine_impl_t *impl, const ospf_interface_t *iface,
     const libospf_rx_meta_t *meta, const libospf_packet_t *request)
@@ -904,12 +933,17 @@ static libospf_err_t queue_ls_update_response(
         entry = &request->body.ls_req.requests[i];
         init_lsa_header_from_request_type(&requested, request->version,
                                           entry->type);
-        if (!ospf_area_lsa_allowed(area, &requested))
-            continue;
+        if (!ls_request_lsa_allowed_for_area(area, request->version, entry)) {
+            (void)ospf_neighbor_restart_exchange(impl, iface->id,
+                                                 request->header.router_id);
+            (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
+                                       iface->id, NULL, 0, request);
+            return LIBOSPF_ERR_NOT_FOUND;
+        }
         lsdb = engine_lsdb_for_lsa(impl, iface, &requested);
         lsa = libospf_lsdb_lookup_raw_type(lsdb, requested.scope, entry->type,
                                            entry->id, entry->adv_router);
-        if (lsa == NULL) {
+        if (lsa == NULL || !ospf_area_lsa_allowed(area, lsa)) {
             (void)ospf_neighbor_restart_exchange(impl, iface->id,
                                                  request->header.router_id);
             (void)enqueue_packet_event(impl, LIBOSPF_EVENT_PACKET_REJECTED,
@@ -941,8 +975,6 @@ static libospf_err_t queue_ls_update_response(
         entry = &request->body.ls_req.requests[i];
         init_lsa_header_from_request_type(&requested, request->version,
                                           entry->type);
-        if (!ospf_area_lsa_allowed(area, &requested))
-            continue;
         lsdb = engine_lsdb_for_lsa(impl, iface, &requested);
         lsa = libospf_lsdb_lookup_raw_type(lsdb, requested.scope, entry->type,
                                            entry->id, entry->adv_router);
@@ -1014,11 +1046,11 @@ static libospf_err_t queue_ls_update_response(
         entry = &request->body.ls_req.requests[i];
         init_lsa_header_from_request_type(&requested, request->version,
                                           entry->type);
-        if (!ospf_area_lsa_allowed(area, &requested))
-            continue;
         lsdb = engine_lsdb_for_lsa(impl, iface, &requested);
         lsa = libospf_lsdb_lookup_raw_type(lsdb, requested.scope, entry->type,
                                            entry->id, entry->adv_router);
+        if (lsa == NULL || !ospf_area_lsa_allowed(area, lsa))
+            continue;
         rc = ospf_neighbor_record_retransmission(
             impl, iface->id, request->header.router_id, lsa, &out.dst,
             saturating_add_u64(impl->now_ms, iface->config.rxmt_interval_ms));

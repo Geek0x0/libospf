@@ -33,6 +33,11 @@ static int nssa_translator_role_valid(libospf_nssa_translator_role_t role)
 
 static int summary_lsa_is_default_route(const libospf_lsa_t *lsa)
 {
+    if (lsa->version == LIBOSPF_VERSION_3)
+        return lsa->type == LIBOSPF_LSA_V3_INTER_AREA_PREFIX &&
+               lsa->body_len >= 8u && lsa->body != NULL &&
+               lsa->body[4] == 0u;
+
     return lsa->id == 0u && lsa->body_len >= 4u && lsa->body != NULL &&
            lsa->body[0] == 0u && lsa->body[1] == 0u &&
            lsa->body[2] == 0u && lsa->body[3] == 0u;
@@ -68,9 +73,6 @@ int ospf_area_lsa_allowed(const ospf_area_t *area, const libospf_lsa_t *lsa)
     if (lsa == NULL)
         return 0;
     if (area == NULL)
-        return 1;
-
-    if (lsa->version != LIBOSPF_VERSION_2)
         return 1;
 
     if ((area->type == LIBOSPF_AREA_STUB ||

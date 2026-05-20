@@ -377,6 +377,28 @@ libospf_err_t libospf_lsdb_age(libospf_lsdb_t *db, uint16_t seconds)
     return LIBOSPF_OK;
 }
 
+libospf_err_t libospf_lsdb_remove_maxage(libospf_lsdb_t *db)
+{
+    ospf_lsdb_impl_t *impl;
+    size_t i = 0;
+
+    if (db == NULL || db->impl == NULL)
+        return LIBOSPF_ERR_INVALID;
+
+    impl = db->impl;
+    ospf_lock_lock(&impl->lock);
+    while (i < impl->count) {
+        if (impl->items[i].age == LIBOSPF_LSDB_MAX_AGE) {
+            lsdb_remove_index(impl, i);
+            continue;
+        }
+        i++;
+    }
+    ospf_lock_unlock(&impl->lock);
+
+    return LIBOSPF_OK;
+}
+
 static void lsdb_snapshot_free_items(const libospf_lsa_t **items, size_t count)
 {
     size_t i;

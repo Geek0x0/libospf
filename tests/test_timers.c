@@ -676,6 +676,37 @@ static void test_next_deadline_prefers_due_delayed_ack_over_later_timers(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_engine_tick_ages_and_removes_maxage_lsa_without_retrans(void)
+{
+    libospf_engine_t engine;
+    libospf_if_id_t if_id = 0;
+    libospf_lsa_t lsa;
+    libospf_lsdb_snapshot_t snapshot;
+    uint16_t checksum = 0;
+
+    init_engine(&engine, 0x02020202u);
+    add_v2_interface(&engine, &if_id, 10000, 40000);
+    build_router_lsa_with_id(&lsa, 0x02020202u);
+    lsa.age = 3599u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsa_checksum(&lsa, &checksum));
+    lsa.checksum = checksum;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_install_lsa(&engine, if_id, &lsa));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 1000u));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_tick(&engine, 3000u));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_lsdb_snapshot(&engine, &snapshot));
+    TEST_ASSERT_EQ_SIZE(0u, snapshot.count);
+    libospf_lsdb_snapshot_destroy(&snapshot);
+
+    lsa.body = NULL;
+    lsa.body_len = 0;
+    libospf_lsa_destroy(&lsa);
+    libospf_engine_destroy(&engine);
+}
+
 static void test_posix_run_once_without_deadline_is_idle_ok(void)
 {
     libospf_engine_t engine;
@@ -806,6 +837,8 @@ int main(void)
          test_tick_groups_due_delayed_lsa_acks},
         {"next deadline prefers due delayed ack over later timers",
          test_next_deadline_prefers_due_delayed_ack_over_later_timers},
+        {"engine tick ages and removes MaxAge LSA without retrans",
+         test_engine_tick_ages_and_removes_maxage_lsa_without_retrans},
         {"posix run once without deadline is idle ok",
          test_posix_run_once_without_deadline_is_idle_ok},
         {"self-originated LSA refresh deadline is reported",

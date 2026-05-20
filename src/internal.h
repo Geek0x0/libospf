@@ -260,6 +260,7 @@ typedef struct ospf_engine_impl {
     ospf_queue_t *events;
     ospf_queue_t *outgoing;
     uint64_t now_ms;
+    uint64_t last_lsa_age_ms;
     ospf_lock_t lock;
 } ospf_engine_impl_t;
 

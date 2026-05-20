@@ -62,6 +62,7 @@ libospf_lsdb_remove(libospf_lsdb_t *db, libospf_lsa_scope_t scope,
 LIBOSPF_API size_t libospf_lsdb_count(const libospf_lsdb_t *db);
 LIBOSPF_API libospf_err_t libospf_lsdb_age(libospf_lsdb_t *db,
                                            uint16_t seconds);
+LIBOSPF_API libospf_err_t libospf_lsdb_remove_maxage(libospf_lsdb_t *db);
 LIBOSPF_API libospf_err_t
 libospf_lsdb_snapshot(const libospf_lsdb_t *db,
                       libospf_lsdb_snapshot_t *snapshot);

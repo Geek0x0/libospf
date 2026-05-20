@@ -727,6 +727,35 @@ static void test_maxage_lsa_is_retained_until_explicit_flush_complete(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_remove_maxage_removes_only_maxage_entries(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t fresh;
+    libospf_lsa_t max_age;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&fresh, 0x01010101u, 0x01010101u, 0x80000001u, 0x1111,
+             NULL, 0);
+    make_lsa(&max_age, 0x02020202u, 0x02020202u, 0x80000001u, 0x2222,
+             NULL, 0);
+    fresh.age = 3599;
+    max_age.age = 3600;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &fresh));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &max_age));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_remove_maxage(&db));
+
+    TEST_ASSERT_EQ_SIZE(1, libospf_lsdb_count(&db));
+    TEST_ASSERT(libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_ROUTER, fresh.id,
+                                    fresh.adv_router) != NULL);
+    TEST_ASSERT(libospf_lsdb_lookup(&db, LIBOSPF_LSA_SCOPE_AREA,
+                                    LIBOSPF_LSA_ROUTER, max_age.id,
+                                    max_age.adv_router) == NULL);
+
+    libospf_lsdb_destroy(&db);
+}
+
 static void test_scoped_key_lookup_matches_legacy_lookup(void)
 {
     libospf_lsdb_t db;
@@ -776,6 +805,7 @@ static void test_null_inputs_are_handled(void)
                                              1, 2) == NULL);
     TEST_ASSERT_EQ_SIZE(0, libospf_lsdb_count(NULL));
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID, libospf_lsdb_age(NULL, 1));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID, libospf_lsdb_remove_maxage(NULL));
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
                        libospf_lsdb_remove(NULL, LIBOSPF_LSA_SCOPE_AREA,
                                            LIBOSPF_LSA_ROUTER, 1, 2));
@@ -837,6 +867,8 @@ int main(void)
          test_age_clamps_to_max_age_and_retains_max_age_entries},
         {"MaxAge LSA is retained until explicit flush complete",
          test_maxage_lsa_is_retained_until_explicit_flush_complete},
+        {"remove MaxAge removes only MaxAge entries",
+         test_remove_maxage_removes_only_maxage_entries},
         {"scoped key lookup matches legacy lookup",
          test_scoped_key_lookup_matches_legacy_lookup},
         {"null inputs are handled", test_null_inputs_are_handled},

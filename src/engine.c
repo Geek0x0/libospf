@@ -10,6 +10,7 @@
 #define OSPF_DEFAULT_MIN_LS_ARRIVAL_MS 1000u
 #define OSPF_DELAYED_ACK_MS 1000u
 #define OSPF_LSA_HEADER_LEN 20u
+#define OSPF_LSA_MAX_AGE 3600u
 
 static uint64_t saturating_add_u64(uint64_t a, uint64_t b)
 {
@@ -183,6 +184,148 @@ static const libospf_lsdb_t *engine_lsdb_for_lsa_const(
 
     area = ospf_area_find_const(impl, iface->config.area_id);
     return area != NULL ? &area->lsdb : NULL;
+}
+
+static uint32_t engine_lsa_raw_type_key(const libospf_lsa_t *lsa)
+{
+    uint32_t scope_bits;
+
+    if (lsa->raw_type != 0u)
+        return lsa->raw_type;
+    if (lsa->version != LIBOSPF_VERSION_3)
+        return (uint32_t)lsa->type;
+
+    switch (lsa->scope) {
+    case LIBOSPF_LSA_SCOPE_LINK:
+        scope_bits = 0x0000u;
+        break;
+    case LIBOSPF_LSA_SCOPE_AREA:
+        scope_bits = 0x2000u;
+        break;
+    case LIBOSPF_LSA_SCOPE_AS:
+    default:
+        scope_bits = 0x4000u;
+        break;
+    }
+
+    return scope_bits | (uint32_t)lsa->type;
+}
+
+static libospf_err_t age_lsdb_collection(ospf_engine_impl_t *impl,
+                                         uint16_t seconds)
+{
+    libospf_err_t rc;
+
+    for (size_t i = 0; i < impl->area_count; i++) {
+        rc = libospf_lsdb_age(&impl->areas[i].lsdb, seconds);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+    for (size_t i = 0; i < impl->interface_count; i++) {
+        rc = libospf_lsdb_age(&impl->interfaces[i].link_lsdb, seconds);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+    return libospf_lsdb_age(&impl->as_lsdb, seconds);
+}
+
+static int engine_has_retransmission_for_key(const ospf_engine_impl_t *impl,
+                                             const libospf_lsa_t *lsa)
+{
+    uint32_t raw_type;
+
+    if (impl == NULL || lsa == NULL)
+        return 0;
+
+    raw_type = engine_lsa_raw_type_key(lsa);
+    for (size_t i = 0; i < impl->neighbor_count; i++) {
+        const ospf_neighbor_t *neighbor = &impl->neighbors[i];
+
+        for (size_t j = 0; j < neighbor->retrans_count; j++) {
+            const ospf_retrans_entry_t *entry = &neighbor->retransmissions[j];
+
+            if (entry->key.raw_type == raw_type && entry->key.id == lsa->id &&
+                entry->key.adv_router == lsa->adv_router)
+                return 1;
+        }
+    }
+
+    return 0;
+}
+
+static libospf_err_t remove_maxage_without_retransmissions(libospf_lsdb_t *db,
+                                                           ospf_engine_impl_t *impl)
+{
+    libospf_lsdb_snapshot_t snapshot = {0};
+    libospf_err_t rc;
+
+    rc = libospf_lsdb_snapshot(db, &snapshot);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    for (size_t i = 0; i < snapshot.count; i++) {
+        const libospf_lsa_t *lsa = snapshot.items[i];
+        uint32_t raw_type;
+
+        if (lsa->age != OSPF_LSA_MAX_AGE ||
+            engine_has_retransmission_for_key(impl, lsa))
+            continue;
+
+        raw_type = engine_lsa_raw_type_key(lsa);
+        rc = libospf_lsdb_remove(db, lsa->scope, raw_type, lsa->id,
+                                 lsa->adv_router);
+        if (rc != LIBOSPF_OK && rc != LIBOSPF_ERR_NOT_FOUND)
+            break;
+        rc = LIBOSPF_OK;
+    }
+
+    libospf_lsdb_snapshot_destroy(&snapshot);
+    return rc;
+}
+
+static libospf_err_t remove_maxage_collection(ospf_engine_impl_t *impl)
+{
+    libospf_err_t rc;
+
+    for (size_t i = 0; i < impl->area_count; i++) {
+        rc = remove_maxage_without_retransmissions(&impl->areas[i].lsdb, impl);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+    for (size_t i = 0; i < impl->interface_count; i++) {
+        rc = remove_maxage_without_retransmissions(
+            &impl->interfaces[i].link_lsdb, impl);
+        if (rc != LIBOSPF_OK)
+            return rc;
+    }
+    return remove_maxage_without_retransmissions(&impl->as_lsdb, impl);
+}
+
+static libospf_err_t engine_age_lsas(ospf_engine_impl_t *impl,
+                                     uint64_t now_ms)
+{
+    uint64_t delta_ms;
+    uint16_t seconds;
+    libospf_err_t rc;
+
+    if (impl->last_lsa_age_ms == 0u) {
+        impl->last_lsa_age_ms = now_ms;
+        return LIBOSPF_OK;
+    }
+    if (now_ms <= impl->last_lsa_age_ms)
+        return LIBOSPF_OK;
+
+    delta_ms = now_ms - impl->last_lsa_age_ms;
+    seconds = (uint16_t)(delta_ms / 1000u);
+    if (seconds == 0u)
+        return LIBOSPF_OK;
+
+    impl->last_lsa_age_ms += (uint64_t)seconds * 1000u;
+    rc = age_lsdb_collection(impl, seconds);
+    if (rc != LIBOSPF_OK)
+        return rc;
+
+    return remove_maxage_collection(impl);
 }
 
 static int neighbor_state_at_least(const ospf_engine_impl_t *impl,
@@ -3053,6 +3196,8 @@ libospf_err_t libospf_engine_tick(libospf_engine_t *engine, uint64_t now_ms)
                 break;
         }
     }
+    if (rc == LIBOSPF_OK)
+        rc = engine_age_lsas(impl, now_ms);
     ospf_lock_unlock(&impl->lock);
 
     return rc;

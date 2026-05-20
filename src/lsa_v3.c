@@ -263,6 +263,8 @@ static libospf_err_t v3_lsa_body_validate(const libospf_lsa_t *lsa)
         if (rc != LIBOSPF_OK)
             return rc;
         offset = OSPF_V3_EXTERNAL_LSA_MIN_BODY_LEN + prefix_bytes;
+        if (v3_get_u16(lsa->body + 6u) != 0u)
+            offset += 4u;
         if ((flags & OSPF_V3_EXTERNAL_FORWARDING_ADDR_FLAG) != 0u)
             offset += 16u;
         if ((flags & OSPF_V3_EXTERNAL_TAG_FLAG) != 0u)

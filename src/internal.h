@@ -510,6 +510,12 @@ libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
                                          libospf_if_id_t if_id,
                                          uint32_t router_id,
                                          libospf_neighbor_state_t target);
+unsigned int ospf_origin_test_static_branch_coverage(void);
+unsigned int ospf_lsa_v3_test_static_branch_coverage(void);
+unsigned int ospf_area_test_static_branch_coverage(void);
+unsigned int ospf_interface_test_static_branch_coverage(void);
+unsigned int ospf_lsdb_test_static_branch_coverage(void);
+unsigned int ospf_neighbor_test_static_branch_coverage(void);
 #endif
 
 static inline libospf_err_t ospf_memdup(uint8_t **dst, size_t *dst_len,

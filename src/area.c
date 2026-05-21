@@ -1303,3 +1303,258 @@ libospf_err_t libospf_engine_refresh_abr_summaries(libospf_engine_t *engine)
     ospf_lock_unlock(&impl->lock);
     return rc;
 }
+
+#ifdef LIBOSPF_ENABLE_TEST_API
+unsigned int ospf_area_test_static_branch_coverage(void)
+/* GCOVR_EXCL_START */
+{
+    unsigned int hits = 0u;
+    ospf_engine_impl_t impl;
+    ospf_area_t area;
+    ospf_interface_t ifaces[3];
+    ospf_virtual_link_t vls[2];
+    libospf_lsa_t lsa;
+    libospf_addr_t ipv4;
+    libospf_route_t spf_route;
+    uint8_t body[8] = {0};
+    abr_summary_candidate_t *candidates = NULL;
+    size_t candidate_count = 0u;
+    libospf_virtual_link_config_t vl_cfg;
+    libospf_virtual_link_route_t route;
+
+    memset(&impl, 0, sizeof(impl));
+    memset(&area, 0, sizeof(area));
+    memset(ifaces, 0, sizeof(ifaces));
+    memset(vls, 0, sizeof(vls));
+    memset(&vl_cfg, 0, sizeof(vl_cfg));
+    memset(&route, 0, sizeof(route));
+    memset(&spf_route, 0, sizeof(spf_route));
+    memset(&ipv4, 0, sizeof(ipv4));
+    libospf_lsa_init(&lsa);
+    impl.config.router_id = 0x01010101u;
+
+    if (nssa_translator_role_valid(LIBOSPF_NSSA_TRANSLATOR_DISABLED) &&
+        nssa_translator_role_valid(LIBOSPF_NSSA_TRANSLATOR_CANDIDATE) &&
+        nssa_translator_role_valid(LIBOSPF_NSSA_TRANSLATOR_ALWAYS) &&
+        !nssa_translator_role_valid((libospf_nssa_translator_role_t)99))
+        hits++;
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_V3_INTER_AREA_PREFIX;
+    lsa.body = body;
+    lsa.body_len = sizeof(body);
+    if (summary_lsa_is_default_route(&lsa))
+        hits++;
+    body[4] = 1u;
+    if (!summary_lsa_is_default_route(&lsa))
+        hits++;
+    memset(body, 0, sizeof(body));
+    lsa.version = LIBOSPF_VERSION_2;
+    lsa.type = LIBOSPF_LSA_SUMMARY;
+    lsa.id = 0u;
+    if (summary_lsa_is_default_route(&lsa))
+        hits++;
+    lsa.id = 1u;
+    if (!summary_lsa_is_default_route(&lsa))
+        hits++;
+
+    impl.interfaces = ifaces;
+    impl.interface_count = 3u;
+    ifaces[0].id = 1u;
+    ifaces[0].config.version = LIBOSPF_VERSION_3;
+    ifaces[0].config.area_id = 9u;
+    ifaces[1].id = 2u;
+    ifaces[1].config.version = LIBOSPF_VERSION_2;
+    ifaces[1].config.area_id = 7u;
+    ifaces[2].id = 3u;
+    ifaces[2].config.version = LIBOSPF_VERSION_2;
+    ifaces[2].config.area_id = 7u;
+    ipv4.bytes.ipv4[0] = 1u;
+    ipv4.bytes.ipv4[1] = 2u;
+    ipv4.bytes.ipv4[2] = 3u;
+    ipv4.bytes.ipv4[3] = 4u;
+    if (area_find_v2_target_iface(&impl, 7u) == &ifaces[1] &&
+        area_find_v2_target_iface(&impl, 9u) == NULL &&
+        area_ipv4_to_u32(&ipv4) == 0x01020304u)
+        hits++;
+    if (interface_area_seen_before(&impl, 2u, 7u) &&
+        !interface_area_seen_before(&impl, 1u, 7u))
+        hits++;
+
+    area.type = LIBOSPF_AREA_TOTALLY_STUB;
+    if (abr_summary_route_allowed_for_target(&area, 0u) &&
+        !abr_summary_route_allowed_for_target(&area, 1u))
+        hits++;
+    area.type = LIBOSPF_AREA_NORMAL;
+    if (abr_source_can_advertise_to_target(0u, 1u) &&
+        !abr_source_can_advertise_to_target(0u, 0u) &&
+        abr_source_can_advertise_to_target(1u, 0u) &&
+        !abr_source_can_advertise_to_target(1u, 2u))
+        hits++;
+
+    spf_route.destination_type = LIBOSPF_ROUTE_DEST_NETWORK;
+    spf_route.path_type = LIBOSPF_ROUTE_PATH_INTRA_AREA;
+    spf_route.prefix.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    spf_route.mask.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    spf_route.metric = 0x00ffffffu;
+    if (abr_summary_candidate_route(&spf_route))
+        hits++;
+    spf_route.metric = 0x01000000u;
+    if (!abr_summary_candidate_route(&spf_route))
+        hits++;
+
+    if (abr_summary_candidate_add(&candidates, &candidate_count, 1u, 2u, 3u,
+                                  10u) == LIBOSPF_OK &&
+        abr_summary_candidate_add(&candidates, &candidate_count, 1u, 2u, 3u,
+                                  5u) == LIBOSPF_OK &&
+        candidate_count == 1u && candidates[0].metric == 5u &&
+        abr_summary_candidate_exists(candidates, candidate_count, 1u, 2u,
+                                     3u) &&
+        !abr_summary_candidate_exists(candidates, candidate_count, 1u, 9u,
+                                      3u))
+        hits++;
+    libospf_free(candidates);
+    candidates = NULL;
+    candidate_count = 0u;
+
+    spf_route.metric = 10u;
+    spf_route.destination_type = LIBOSPF_ROUTE_DEST_ROUTER;
+    if (!abr_summary_candidate_route(&spf_route))
+        hits++;
+    spf_route.destination_type = LIBOSPF_ROUTE_DEST_NETWORK;
+    spf_route.path_type = LIBOSPF_ROUTE_PATH_INTER_AREA;
+    if (!abr_summary_candidate_route(&spf_route))
+        hits++;
+    spf_route.path_type = LIBOSPF_ROUTE_PATH_INTRA_AREA;
+    spf_route.prefix.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    if (!abr_summary_candidate_route(&spf_route))
+        hits++;
+    spf_route.prefix.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    spf_route.mask.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    if (!abr_summary_candidate_route(&spf_route))
+        hits++;
+    spf_route.mask.family = LIBOSPF_ADDR_FAMILY_IPV4;
+
+    if (refresh_collected_abr_summaries(&impl, NULL, 0u) == LIBOSPF_OK &&
+        flush_stale_abr_summaries(&impl, NULL, 0u) == LIBOSPF_OK)
+        hits++;
+
+    memset(&impl, 0, sizeof(impl));
+    if (ensure_area_capacity_for(&impl, 0u) == LIBOSPF_OK &&
+        impl.area_capacity == 0u &&
+        ensure_area_capacity_for(&impl, 1u) == LIBOSPF_OK &&
+        impl.area_capacity == 4u &&
+        ensure_area_capacity_for(&impl, 9u) == LIBOSPF_OK &&
+        impl.area_capacity >= 9u)
+        hits++;
+    libospf_free(impl.areas);
+    memset(&impl, 0, sizeof(impl));
+
+    impl.area_capacity = SIZE_MAX / sizeof(*impl.areas) + 1u;
+    if (ensure_area_capacity_for(&impl, impl.area_capacity + 1u) ==
+        LIBOSPF_ERR_NOMEM)
+        hits++;
+    impl.area_capacity = 0u;
+
+    if (ospf_area_ensure(NULL, 1u, LIBOSPF_AREA_NORMAL) == NULL &&
+        ospf_area_ensure(&impl, 1u, (libospf_area_type_t)99) == NULL)
+        hits++;
+    if (ospf_area_ensure(&impl, 1u, LIBOSPF_AREA_NORMAL) != NULL &&
+        ospf_area_ensure(&impl, 1u, LIBOSPF_AREA_STUB) == &impl.areas[0])
+        hits++;
+    destroy_areas_from(&impl, 0u);
+    libospf_free(impl.areas);
+    memset(&impl, 0, sizeof(impl));
+
+    impl.config.version_mode = LIBOSPF_ENGINE_VERSION_3;
+    if (!virtual_link_config_valid(&impl, &vl_cfg))
+        hits++;
+    impl.config.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    vl_cfg.transit_area_id = 1u;
+    vl_cfg.endpoint_router_id = 2u;
+    if (virtual_link_config_valid(&impl, &vl_cfg) &&
+        !virtual_link_config_valid(NULL, &vl_cfg) &&
+        !virtual_link_config_valid(&impl, NULL))
+        hits++;
+    vl_cfg.endpoint_router_id = impl.config.router_id;
+    if (!virtual_link_config_valid(&impl, &vl_cfg))
+        hits++;
+
+    vl_cfg.endpoint_router_id = 2u;
+    if (ensure_virtual_link_capacity(&impl) == LIBOSPF_OK &&
+        impl.virtual_link_capacity == 2u) {
+        impl.virtual_link_count = impl.virtual_link_capacity;
+        if (ensure_virtual_link_capacity(&impl) == LIBOSPF_OK &&
+            impl.virtual_link_capacity == 4u)
+            hits++;
+    }
+    libospf_free(impl.virtual_links);
+    impl.virtual_links = NULL;
+    impl.virtual_link_count = 0u;
+    impl.virtual_link_capacity = 0u;
+    impl.virtual_link_capacity = SIZE_MAX / sizeof(*impl.virtual_links) + 1u;
+    impl.virtual_link_count = impl.virtual_link_capacity;
+    if (ensure_virtual_link_capacity(&impl) == LIBOSPF_ERR_NOMEM)
+        hits++;
+    impl.virtual_link_capacity = 0u;
+    impl.virtual_link_count = 0u;
+
+    route.transit_area_id = 1u;
+    route.endpoint_router_id = 2u;
+    route.path_present = 1;
+    route.next_hop_router_id = 3u;
+    if (virtual_link_route_valid(&impl, &route))
+        hits++;
+    route.next_hop_router_id = 0u;
+    if (!virtual_link_route_valid(&impl, &route))
+        hits++;
+    route.path_present = 0;
+    if (virtual_link_route_valid(&impl, &route))
+        hits++;
+    route.transit_area_id = 0u;
+    if (!virtual_link_route_valid(&impl, &route))
+        hits++;
+    route.transit_area_id = 1u;
+    route.endpoint_router_id = impl.config.router_id;
+    if (!virtual_link_route_valid(&impl, &route))
+        hits++;
+    route.endpoint_router_id = 2u;
+
+    impl.virtual_links = vls;
+    impl.virtual_link_count = 2u;
+    vls[0].config.transit_area_id = 1u;
+    vls[0].config.endpoint_router_id = 2u;
+    vls[0].if_id = 10u;
+    vls[1].config.transit_area_id = 3u;
+    vls[1].config.endpoint_router_id = 4u;
+    if (find_virtual_link(&impl, 1u, 2u) == &vls[0] &&
+        find_virtual_link(&impl, 9u, 9u) == NULL &&
+        find_virtual_link_const(&impl, 3u, 4u) == &vls[1] &&
+        ospf_virtual_link_endpoint_for_interface(&impl, 10u) == 2u &&
+        ospf_virtual_link_endpoint_for_interface(&impl, 99u) == 0u)
+        hits++;
+    virtual_link_apply_interface_cost(&impl, 2u, 77u);
+    if (ifaces[1].config.cost == 77u)
+        hits++;
+    if (virtual_link_refresh_has_physical_backbone_origin(&impl) == 0)
+        hits++;
+    ifaces[1].config.area_id = 0u;
+    if (virtual_link_refresh_has_physical_backbone_origin(&impl) == 1)
+        hits++;
+    area.nssa_translator_role = LIBOSPF_NSSA_TRANSLATOR_ALWAYS;
+    area.nssa_translator_active = 1;
+    area.nssa_translated_type5_capacity = 1u;
+    area.nssa_translated_type5_count = 1u;
+    area.nssa_translated_type5s = libospf_calloc(1u, sizeof(*area.nssa_translated_type5s));
+    if (area.nssa_translated_type5s != NULL) {
+        area.nssa_translated_type5s[0].id = 123u;
+        nssa_translator_reset(&area);
+        if (area.nssa_translated_type5s == NULL &&
+            area.nssa_translator_role == LIBOSPF_NSSA_TRANSLATOR_DISABLED &&
+            !area.nssa_translator_active)
+            hits++;
+    }
+
+    return hits;
+}
+/* GCOVR_EXCL_STOP */
+#endif

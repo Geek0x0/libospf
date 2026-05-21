@@ -88,4 +88,10 @@ libospf_err_t ospf_route_copy(libospf_route_t *dst,
                               const libospf_route_t *src);
 void ospf_spf_clear_routes(ospf_spf_impl_t *impl);
 
+#ifdef LIBOSPF_ENABLE_TEST_API
+unsigned int ospf_spf_v2_test_static_branch_coverage(void);
+unsigned int ospf_spf_v3_test_static_branch_coverage(void);
+unsigned int ospf_route_select_test_static_branch_coverage(void);
+#endif
+
 #endif

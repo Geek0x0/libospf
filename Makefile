@@ -68,7 +68,17 @@ FUZZ_CFLAGS ?= -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer
 TEST_ONLY_SYMBOLS := libospf_engine_test_neighbor_advance \
 	libospf_engine_test_install_lsa \
 	libospf_engine_test_schedule_lsa_refresh \
+	libospf_engine_test_static_branch_coverage \
 	libospf_engine_lsdb_snapshot_filtered \
+	ospf_area_test_static_branch_coverage \
+	ospf_interface_test_static_branch_coverage \
+	ospf_lsdb_test_static_branch_coverage \
+	ospf_lsa_v3_test_static_branch_coverage \
+	ospf_neighbor_test_static_branch_coverage \
+	ospf_origin_test_static_branch_coverage \
+	ospf_route_select_test_static_branch_coverage \
+	ospf_spf_v2_test_static_branch_coverage \
+	ospf_spf_v3_test_static_branch_coverage \
 	libospf_timer_adapter_posix_test_sleep_chunk_ms \
 	ospf_neighbor_test_advance
 

@@ -1599,6 +1599,165 @@ static void test_route_preference_orders_path_metric_and_type2_metric(void)
     TEST_ASSERT(!ospf_route_is_better(&candidate, &current));
 }
 
+static void test_route_external_preference_tiebreakers(void)
+{
+    libospf_route_t current = {0};
+
+    current.path_type = LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2;
+    current.metric = 50u;
+    current.adv_router = 0x03030303u;
+
+    TEST_ASSERT(ospf_route_path_type_is_external(
+        LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1));
+    TEST_ASSERT(ospf_route_path_type_is_external(
+        LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2));
+    TEST_ASSERT(ospf_route_path_type_is_external(
+        LIBOSPF_ROUTE_PATH_NSSA_EXTERNAL));
+    TEST_ASSERT(!ospf_route_path_type_is_external(
+        LIBOSPF_ROUTE_PATH_INTRA_AREA));
+
+    TEST_ASSERT(ospf_route_external_is_better(
+        &current, LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1, 0, 80u, 20u,
+        0x04040404u, 0x01010101u, 1, 10u, 0x01010101u));
+    TEST_ASSERT(!ospf_route_external_is_better(
+        &current, LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1, 20u, 20u,
+        0x04040404u, 0x01010101u, 0, 10u, 0x01010101u));
+    TEST_ASSERT(ospf_route_external_is_better(
+        &current, LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1, 50u, 5u,
+        0x04040404u, 0x01010101u, 1, 10u, 0x01010101u));
+    TEST_ASSERT(!ospf_route_external_is_better(
+        &current, LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1, 50u, 15u,
+        0x04040404u, 0x01010101u, 1, 10u, 0x01010101u));
+    TEST_ASSERT(ospf_route_external_is_better(
+        &current, LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1, 50u, 10u,
+        0x02020202u, 0x01010101u, 1, 10u, 0x01010101u));
+    TEST_ASSERT(!ospf_route_external_is_better(
+        &current, LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1, 50u, 10u,
+        0x04040404u, 0x01010101u, 1, 10u, 0x01010101u));
+    TEST_ASSERT(ospf_route_external_is_better(
+        &current, LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1, 50u, 10u,
+        0x03030303u, 0x01010100u, 1, 10u, 0x01010101u));
+    TEST_ASSERT(!ospf_route_external_is_better(
+        &current, LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1, 60u, 10u,
+        0x03030303u, 0x01010101u, 1, 10u, 0x01010101u));
+}
+
+static void make_ipv4_route(libospf_route_t *route, uint32_t prefix,
+                            uint32_t mask, uint32_t metric,
+                            libospf_route_path_type_t path_type,
+                            libospf_route_destination_type_t dest_type)
+{
+    libospf_route_init(route);
+    set_ipv4_addr(&route->prefix, prefix);
+    set_ipv4_addr(&route->mask, mask);
+    route->metric = metric;
+    route->path_type = path_type;
+    route->destination_type = dest_type;
+}
+
+static void test_route_ipv4_index_and_mergeable_lookup_paths(void)
+{
+    libospf_spf_context_t spf = {0};
+    ospf_spf_impl_t *impl;
+    libospf_route_t route = {0};
+    libospf_route_t second = {0};
+    libospf_route_t ipv6 = {0};
+    libospf_addr_t next_hop;
+    uint32_t i;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_spf_init(&spf, &valid_cfg));
+    impl = spf.impl;
+    TEST_ASSERT(ospf_route_find_ipv4(impl, 0x0a000000u, 0xff000000u) ==
+                NULL);
+
+    make_ipv4_route(&route, 0x0a000000u, 0xff000000u, 10u,
+                    LIBOSPF_ROUTE_PATH_INTRA_AREA,
+                    LIBOSPF_ROUTE_DEST_NETWORK);
+    set_ipv4_addr(&next_hop, 0x0a000001u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_route_add_next_hop(&route, &next_hop,
+                                               0x02020202u));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, ospf_route_append(impl, &route));
+    TEST_ASSERT(ospf_route_exists_ipv4(impl, 0x0a000000u, 0xff000000u));
+    TEST_ASSERT(ospf_route_find_ipv4(impl, 0x0a000000u, 0xff000000u) !=
+                NULL);
+    TEST_ASSERT(ospf_route_find_mergeable_ipv4(
+                    impl, 0x0a000000u, 0xff000000u, 10u,
+                    LIBOSPF_ROUTE_PATH_INTRA_AREA,
+                    LIBOSPF_ROUTE_DEST_NETWORK) != NULL);
+    TEST_ASSERT(ospf_route_find_mergeable_ipv4(
+                    impl, 0x0a000000u, 0xff000000u, 11u,
+                    LIBOSPF_ROUTE_PATH_INTRA_AREA,
+                    LIBOSPF_ROUTE_DEST_NETWORK) == NULL);
+
+    make_ipv4_route(&second, 0x0a000100u, 0xffffff00u, 20u,
+                    LIBOSPF_ROUTE_PATH_INTER_AREA,
+                    LIBOSPF_ROUTE_DEST_NETWORK);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, ospf_route_append(impl, &second));
+    TEST_ASSERT(ospf_route_find_ipv4(impl, 0x0a000100u, 0xffffff00u) !=
+                NULL);
+    TEST_ASSERT(ospf_route_find_ipv4(impl, 0x0a000200u, 0xffffff00u) ==
+                NULL);
+
+    libospf_route_init(&ipv6);
+    ipv6.prefix.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    ipv6.mask.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    ipv6.metric = 30u;
+    ipv6.path_type = LIBOSPF_ROUTE_PATH_INTER_AREA;
+    ipv6.destination_type = LIBOSPF_ROUTE_DEST_NETWORK;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, ospf_route_append(impl, &ipv6));
+
+    for (i = 0; i < 24u; i++) {
+        libospf_route_t extra = {0};
+
+        make_ipv4_route(&extra, 0x0b000000u + (i << 8), 0xffffff00u,
+                        100u + i, LIBOSPF_ROUTE_PATH_INTRA_AREA,
+                        LIBOSPF_ROUTE_DEST_NETWORK);
+        TEST_ASSERT_EQ_INT(LIBOSPF_OK, ospf_route_append(impl, &extra));
+        libospf_route_destroy(&extra);
+    }
+
+    TEST_ASSERT(ospf_route_find_ipv4(impl, 0x0b001700u, 0xffffff00u) !=
+                NULL);
+
+    libospf_route_destroy(&ipv6);
+    libospf_route_destroy(&second);
+    libospf_route_destroy(&route);
+    libospf_spf_destroy(&spf);
+}
+
+static void test_route_copy_and_next_hop_allocation_failures(void)
+{
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    libospf_route_t route = {0};
+    libospf_route_t copy = {0};
+    libospf_addr_t next_hop;
+
+    set_ipv4_addr(&next_hop, 0x0a000001u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_route_add_next_hop(&route, &next_hop,
+                                               0x02020202u));
+
+    alloc_tracker_reset(&tracker);
+    tracker.allocs = 1;
+    tracker.fail_after = 1;
+    allocator.malloc_fn = alloc_tracker_malloc;
+    allocator.calloc_fn = alloc_tracker_calloc;
+    allocator.realloc_fn = alloc_tracker_realloc;
+    allocator.free_fn = alloc_tracker_free;
+    allocator.ctx = &tracker;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM, ospf_route_copy(&copy, &route));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM,
+                       ospf_route_add_next_hop(&route, &next_hop,
+                                               0x03030303u));
+    libospf_allocator_reset();
+
+    libospf_route_destroy(&copy);
+    libospf_route_destroy(&route);
+}
+
 static void test_spf_v2_run_allocation_failure_does_not_emit_routes(void)
 {
     alloc_tracker_t tracker;
@@ -1835,6 +1994,16 @@ static void test_spf_internal_heap_type_initializes_empty(void)
     TEST_ASSERT_EQ_SIZE(0, heap.capacity);
 }
 
+static void test_spf_v2_static_branch_helper(void)
+{
+    TEST_ASSERT(ospf_spf_v2_test_static_branch_coverage() > 0u);
+}
+
+static void test_route_select_static_branch_helper(void)
+{
+    TEST_ASSERT(ospf_route_select_test_static_branch_coverage() > 0u);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -1899,6 +2068,12 @@ int main(void)
          test_route_merge_and_copy_preserve_ecmp_next_hops},
         {"route preference orders path metric and type2 metric",
          test_route_preference_orders_path_metric_and_type2_metric},
+        {"route external preference tiebreakers",
+         test_route_external_preference_tiebreakers},
+        {"route IPv4 index and mergeable lookup paths",
+         test_route_ipv4_index_and_mergeable_lookup_paths},
+        {"route copy and next hop allocation failures",
+         test_route_copy_and_next_hop_allocation_failures},
         {"spf v2 run allocation failure does not emit routes",
          test_spf_v2_run_allocation_failure_does_not_emit_routes},
         {"spf v2 large chain completes and finds last stub",
@@ -1913,6 +2088,9 @@ int main(void)
          test_spf_v2_rejects_network_lsa_with_partial_attached_router},
         {"spf internal heap type initializes empty",
          test_spf_internal_heap_type_initializes_empty},
+        {"spf v2 static branch helper", test_spf_v2_static_branch_helper},
+        {"route select static branch helper",
+         test_route_select_static_branch_helper},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

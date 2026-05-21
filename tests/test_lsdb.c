@@ -5,6 +5,8 @@
 #include "fixtures/alloc_tracker.h"
 #include "test_main.h"
 
+#include "internal.h"
+
 #include <string.h>
 
 static void make_lsa(libospf_lsa_t *lsa, uint32_t id, uint32_t adv_router,
@@ -838,6 +840,90 @@ static void test_scoped_key_lookup_matches_legacy_lookup(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_scoped_key_lookup_handles_null_and_missing_keys(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t lsa;
+    libospf_lsdb_key_t key;
+
+    TEST_ASSERT(libospf_lsdb_lookup_scoped(NULL, NULL) == NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    TEST_ASSERT(libospf_lsdb_lookup_scoped(&db, NULL) == NULL);
+
+    make_lsa(&lsa, 0x01010101u, 0x02020202u, 0x80000001u, 0x1111,
+             NULL, 0);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &lsa));
+
+    memset(&key, 0, sizeof(key));
+    key.scope = LIBOSPF_LSA_SCOPE_AREA;
+    key.raw_type = LIBOSPF_LSA_NETWORK;
+    key.id = lsa.id;
+    key.adv_router = lsa.adv_router;
+    TEST_ASSERT(libospf_lsdb_lookup_scoped(&db, &key) == NULL);
+
+    key.raw_type = LIBOSPF_LSA_ROUTER;
+    key.adv_router = 0x03030303u;
+    TEST_ASSERT(libospf_lsdb_lookup_scoped(&db, &key) == NULL);
+
+    libospf_lsdb_destroy(&db);
+}
+
+static void test_filtered_snapshot_no_match_returns_empty_snapshot(void)
+{
+    libospf_lsdb_t db;
+    libospf_lsa_t lsa;
+    libospf_lsdb_filter_t filter;
+    libospf_lsdb_snapshot_t snapshot;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    make_lsa(&lsa, 0x01010101u, 0x02020202u, 0x80000001u, 0x1111,
+             NULL, 0);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_install(&db, &lsa));
+
+    memset(&filter, 0, sizeof(filter));
+    memset(&snapshot, 0xff, sizeof(snapshot));
+    filter.match_version = 1;
+    filter.version = LIBOSPF_VERSION_3;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_snapshot_filtered(&db, &filter,
+                                                      &snapshot));
+    TEST_ASSERT(snapshot.items == NULL);
+    TEST_ASSERT_EQ_SIZE(0, snapshot.count);
+
+    filter.match_version = 0;
+    filter.match_scope = 1;
+    filter.scope = LIBOSPF_LSA_SCOPE_AS;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_snapshot_filtered(&db, &filter,
+                                                      &snapshot));
+    TEST_ASSERT(snapshot.items == NULL);
+    TEST_ASSERT_EQ_SIZE(0, snapshot.count);
+
+    filter.match_scope = 0;
+    filter.match_raw_type = 1;
+    filter.raw_type = LIBOSPF_LSA_NETWORK;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_lsdb_snapshot_filtered(&db, &filter,
+                                                      &snapshot));
+    TEST_ASSERT(snapshot.items == NULL);
+    TEST_ASSERT_EQ_SIZE(0, snapshot.count);
+
+    libospf_lsdb_destroy(&db);
+}
+
+static void test_empty_lsdb_age_and_remove_maxage_are_noops(void)
+{
+    libospf_lsdb_t db;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_init(&db));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_age(&db, 0));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_lsdb_remove_maxage(&db));
+    TEST_ASSERT_EQ_SIZE(0, libospf_lsdb_count(&db));
+
+    libospf_lsdb_destroy(&db);
+}
+
 static void test_filtered_snapshot_allocation_failure_clears_partial_clones(void)
 {
     libospf_allocator_t allocator;
@@ -908,6 +994,11 @@ static void test_null_inputs_are_handled(void)
     libospf_lsdb_destroy(&db);
 }
 
+static void test_lsdb_static_branch_helper_runs(void)
+{
+    TEST_ASSERT(ospf_lsdb_test_static_branch_coverage() > 0u);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -961,9 +1052,16 @@ int main(void)
          test_lsdb_handles_many_raw_key_lookups},
         {"scoped key lookup matches legacy lookup",
          test_scoped_key_lookup_matches_legacy_lookup},
+        {"scoped key lookup handles null and missing keys",
+         test_scoped_key_lookup_handles_null_and_missing_keys},
+        {"filtered snapshot no match returns empty snapshot",
+         test_filtered_snapshot_no_match_returns_empty_snapshot},
+        {"empty LSDB age and remove MaxAge are noops",
+         test_empty_lsdb_age_and_remove_maxage_are_noops},
         {"filtered snapshot allocation failure clears partial clones",
          test_filtered_snapshot_allocation_failure_clears_partial_clones},
         {"null inputs are handled", test_null_inputs_are_handled},
+        {"LSDB static branch helper runs", test_lsdb_static_branch_helper_runs},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

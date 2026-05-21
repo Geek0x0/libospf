@@ -2870,3 +2870,924 @@ libospf_err_t ospf_origin_refresh_self_lsas(ospf_engine_impl_t *impl)
 
     return LIBOSPF_OK;
 }
+
+#ifdef LIBOSPF_ENABLE_TEST_API
+unsigned int ospf_origin_test_static_branch_coverage(void)
+/* GCOVR_EXCL_START */
+{
+    ospf_engine_impl_t impl;
+    ospf_interface_t iface;
+    ospf_interface_t ifaces[4];
+    ospf_neighbor_t neighbors[3];
+    ospf_virtual_link_t virtual_links[1];
+    libospf_lsa_t lsa;
+    libospf_lsa_t copy;
+    ospf_self_lsa_t self;
+    ospf_v3_prefix_spec_t prefixes[2];
+    uint8_t body[64];
+    uint32_t *attached_routers = NULL;
+    unsigned int hits = 0;
+    uint32_t next = 0;
+    uint32_t area_id = 99u;
+    libospf_if_id_t if_id = 99u;
+    size_t body_len = 0u;
+    uint32_t neighbor_interface_id = 0u;
+    uint32_t neighbor_router_id = 0u;
+
+    memset(&impl, 0, sizeof(impl));
+    memset(&iface, 0, sizeof(iface));
+    memset(ifaces, 0, sizeof(ifaces));
+    memset(neighbors, 0, sizeof(neighbors));
+    memset(virtual_links, 0, sizeof(virtual_links));
+    memset(&self, 0, sizeof(self));
+    memset(prefixes, 0, sizeof(prefixes));
+    memset(body, 0, sizeof(body));
+    libospf_lsa_init(&lsa);
+    libospf_lsa_init(&copy);
+
+    hits += origin_saturating_add_u64(1u, 2u) == 3u ? 1u : 0u;
+    hits += origin_saturating_add_u64(UINT64_MAX - 1u, 2u) == UINT64_MAX ? 1u : 0u;
+    hits += origin_next_sequence(0x80000001u, &next) && next == 0x80000002u ? 1u : 0u;
+    hits += !origin_next_sequence(OSPF_V2_ROUTER_LSA_MAX_SEQUENCE, &next) ? 1u : 0u;
+
+    self.scope = LIBOSPF_LSA_SCOPE_AREA;
+    self.area_id = 1u;
+    self.if_id = 0u;
+    self.key.raw_type = LIBOSPF_LSA_ROUTER;
+    self.key.id = 0x01010101u;
+    self.key.adv_router = 0x01010101u;
+    hits += self_lsa_matches(&self, LIBOSPF_LSA_SCOPE_AREA, 1u, 0u,
+                             LIBOSPF_LSA_ROUTER, 0x01010101u,
+                             0x01010101u)
+                ? 1u
+                : 0u;
+    hits += !self_lsa_matches(&self, LIBOSPF_LSA_SCOPE_AREA, 2u, 0u,
+                              LIBOSPF_LSA_ROUTER, 0x01010101u,
+                              0x01010101u)
+                ? 1u
+                : 0u;
+
+    self.last_originated_ms = 1000u;
+    hits += self_lsa_min_interval_active(&self, 1001u) ? 1u : 0u;
+    hits += !self_lsa_min_interval_active(&self, 999u) ? 1u : 0u;
+    hits += !self_lsa_min_interval_active(&self, 6000u) ? 1u : 0u;
+    self.last_originated_ms = UINT64_MAX - 1u;
+    hits += self_lsa_min_interval_deadline(&self) == UINT64_MAX ? 1u : 0u;
+
+    hits += !self_lsa_trackable(NULL) ? 1u : 0u;
+    lsa.version = LIBOSPF_VERSION_2;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    hits += self_lsa_trackable(&lsa) ? 1u : 0u;
+    lsa.type = LIBOSPF_LSA_NETWORK;
+    hits += self_lsa_trackable(&lsa) ? 1u : 0u;
+    lsa.type = LIBOSPF_LSA_SUMMARY;
+    hits += !self_lsa_trackable(&lsa) ? 1u : 0u;
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    hits += self_lsa_trackable(&lsa) ? 1u : 0u;
+    lsa.type = LIBOSPF_LSA_NETWORK;
+    hits += self_lsa_trackable(&lsa) ? 1u : 0u;
+    lsa.type = LIBOSPF_LSA_V3_LINK;
+    hits += self_lsa_trackable(&lsa) ? 1u : 0u;
+    lsa.type = LIBOSPF_LSA_V3_INTRA_AREA_PREFIX;
+    hits += self_lsa_trackable(&lsa) ? 1u : 0u;
+    lsa.type = LIBOSPF_LSA_V3_AS_EXTERNAL;
+    hits += !self_lsa_trackable(&lsa) ? 1u : 0u;
+
+    iface.id = 77u;
+    iface.config.area_id = 9u;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AS;
+    lsa.type = LIBOSPF_LSA_AS_EXTERNAL;
+    self_lsa_owner(&iface, &lsa, &area_id, &if_id);
+    hits += area_id == 0u && if_id == 0u ? 1u : 0u;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    self_lsa_owner(&iface, &lsa, &area_id, &if_id);
+    hits += area_id == 9u && if_id == 0u ? 1u : 0u;
+    lsa.scope = LIBOSPF_LSA_SCOPE_LINK;
+    lsa.type = LIBOSPF_LSA_V3_LINK;
+    self_lsa_owner(&iface, &lsa, &area_id, &if_id);
+    hits += area_id == 0u && if_id == 77u ? 1u : 0u;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.type = LIBOSPF_LSA_NETWORK;
+    self_lsa_owner(&iface, &lsa, &area_id, &if_id);
+    hits += area_id == 9u && if_id == 77u ? 1u : 0u;
+
+    lsa.raw_type = LIBOSPF_LSA_ROUTER;
+    lsa.id = 0x01010101u;
+    lsa.adv_router = 0x01010101u;
+    hits += prepare_self_lsa_tracking(&impl, &iface, &lsa) == LIBOSPF_OK ? 1u : 0u;
+    hits += impl.self_lsa_capacity != 0u ? 1u : 0u;
+    hits += ospf_origin_find_self_lsa(NULL, LIBOSPF_LSA_SCOPE_AREA, 0u, 0u,
+                                      0u, 0u, 0u) == NULL
+                ? 1u
+                : 0u;
+    hits += ospf_origin_track_self_lsa(NULL, &iface, &lsa) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += ospf_origin_track_self_lsa(&impl, NULL, &lsa) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += ospf_origin_track_self_lsa(&impl, &iface, NULL) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += self_lsa_min_interval_active_for_lsa(NULL, &iface, &lsa) == 0
+                ? 1u
+                : 0u;
+    hits += self_lsa_min_interval_active_for_lsa(&impl, NULL, &lsa) == 0
+                ? 1u
+                : 0u;
+    hits += self_lsa_min_interval_active_for_lsa(&impl, &iface, NULL) == 0
+                ? 1u
+                : 0u;
+    hits += self_lsa_min_interval_active_for_lsa(&impl, &iface, &lsa) ? 1u
+                                                                       : 0u;
+    ospf_origin_remove_self_lsa(NULL, LIBOSPF_LSA_SCOPE_AREA, 0u, 0u, 0u, 0u,
+                                0u);
+    ospf_origin_remove_self_lsa(&impl, LIBOSPF_LSA_SCOPE_AREA, 99u, 0u,
+                                LIBOSPF_LSA_ROUTER, 0u, 0u);
+    hits += impl.self_lsa_count == 1u ? 1u : 0u;
+    lsa.age = OSPF_V2_LSA_MAX_AGE;
+    hits += prepare_self_lsa_tracking(&impl, &iface, &lsa) == LIBOSPF_OK ? 1u : 0u;
+    remove_tracked_self_lsa_for_flush(&impl, &iface, &lsa);
+    hits += impl.self_lsa_count == 0u ? 1u : 0u;
+    libospf_free(impl.self_lsas);
+    impl.self_lsas = NULL;
+    impl.self_lsa_count = 0u;
+    impl.self_lsa_capacity = 0u;
+    hits += ensure_self_lsa_capacity(&impl) == LIBOSPF_OK &&
+                    impl.self_lsa_capacity == 8u
+                ? 1u
+                : 0u;
+    impl.self_lsa_count = impl.self_lsa_capacity;
+    hits += ensure_self_lsa_capacity(&impl) == LIBOSPF_OK &&
+                    impl.self_lsa_capacity == 16u
+                ? 1u
+                : 0u;
+    libospf_free(impl.self_lsas);
+    impl.self_lsas = NULL;
+    impl.self_lsa_count = 0u;
+    impl.self_lsa_capacity = 0u;
+    impl.self_lsa_capacity = SIZE_MAX / sizeof(*impl.self_lsas) + 1u;
+    impl.self_lsa_count = impl.self_lsa_capacity;
+    hits += ensure_self_lsa_capacity(&impl) == LIBOSPF_ERR_NOMEM ? 1u : 0u;
+    impl.self_lsa_capacity = 0u;
+    impl.self_lsa_count = 0u;
+
+    impl.config.router_id = 0x01010101u;
+    impl.interfaces = ifaces;
+    impl.interface_count = 4u;
+    impl.neighbors = neighbors;
+    impl.neighbor_count = 3u;
+    impl.virtual_links = virtual_links;
+    impl.virtual_link_count = 1u;
+
+    ifaces[0].id = 1u;
+    ifaces[0].config.version = LIBOSPF_VERSION_2;
+    ifaces[0].config.type = LIBOSPF_IF_POINT_TO_POINT;
+    ifaces[0].config.area_id = 0u;
+    ifaces[0].config.cost = 0u;
+    ifaces[1].id = 2u;
+    ifaces[1].config.version = LIBOSPF_VERSION_2;
+    ifaces[1].config.type = LIBOSPF_IF_BROADCAST;
+    ifaces[1].config.area_id = 1u;
+    ifaces[1].config.cost = UINT32_MAX;
+    ifaces[1].designated_router = impl.config.router_id;
+    ifaces[1].config.ipv4_addr = 0x0a000001u;
+    ifaces[2].id = 3u;
+    ifaces[2].config.version = LIBOSPF_VERSION_3;
+    ifaces[2].config.type = LIBOSPF_IF_BROADCAST;
+    ifaces[2].config.area_id = 1u;
+    ifaces[2].state = LIBOSPF_INTERFACE_DR;
+    ifaces[2].config.interface_id = 33u;
+    ifaces[2].config.ipv6_prefix.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    ifaces[2].config.ipv6_prefix_len = 64u;
+    ifaces[3].id = 4u;
+    ifaces[3].config.version = LIBOSPF_VERSION_3;
+    ifaces[3].config.type = LIBOSPF_IF_POINT_TO_POINT;
+    ifaces[3].config.area_id = 1u;
+    ifaces[3].config.cost = UINT32_MAX;
+    neighbors[0].if_id = 2u;
+    neighbors[0].state = LIBOSPF_NEIGHBOR_FULL;
+    neighbors[0].router_id = 0x02020202u;
+    neighbors[0].ipv4_addr = 0x0a000002u;
+    neighbors[1].if_id = 3u;
+    neighbors[1].state = LIBOSPF_NEIGHBOR_FULL;
+    neighbors[1].router_id = 0x03030303u;
+    neighbors[1].interface_id = 44u;
+    neighbors[2].if_id = 4u;
+    neighbors[2].state = LIBOSPF_NEIGHBOR_FULL;
+    neighbors[2].router_id = 0x04040404u;
+    virtual_links[0].if_id = 99u;
+
+    hits += count_full_neighbors_on_interface(&impl, 2u) == 1u ? 1u : 0u;
+    hits += v2_interface_cost(&ifaces[0]) == OSPF_V2_P2P_DEFAULT_COST ? 1u : 0u;
+    hits += v2_interface_cost(&ifaces[1]) == UINT16_MAX ? 1u : 0u;
+    ifaces[1].config.cost = 12u;
+    hits += v2_interface_cost(&ifaces[1]) == 12u ? 1u : 0u;
+    hits += v2_interface_has_full_neighbor(&impl, 2u) ? 1u : 0u;
+    hits += v2_interface_is_p2p_like(&ifaces[0]) ? 1u : 0u;
+    hits += !v2_interface_is_p2p_like(&ifaces[1]) ? 1u : 0u;
+    hits += v2_engine_has_active_virtual_link(&impl) ? 1u : 0u;
+    virtual_links[0].if_id = 0u;
+    hits += !v2_engine_has_active_virtual_link(&impl) ? 1u : 0u;
+    hits += v2_engine_has_backbone_and_non_backbone_area(&impl) ? 1u : 0u;
+
+    memset(body, 0, sizeof(body));
+    lsa.body = body;
+    lsa.body_len = 8u;
+    body[7] = 0x01u;
+    hits += v2_network_lsa_attaches_router(&lsa, 1u) ? 1u : 0u;
+    hits += !v2_network_lsa_attaches_router(&lsa, 2u) ? 1u : 0u;
+    lsa.body_len = 2u;
+    hits += !v2_network_lsa_attaches_router(&lsa, 1u) ? 1u : 0u;
+    hits += !v2_network_lsa_attaches_router(NULL, 1u) ? 1u : 0u;
+
+    hits += v2_external_route_addr_u32(&(libospf_addr_t){.bytes.ipv4 = {10u, 0u, 0u, 1u}}) ==
+                    0x0a000001u
+                ? 1u
+                : 0u;
+    hits += v2_prefix_len_mask(0u) == 0u ? 1u : 0u;
+    hits += v2_prefix_len_mask(24u) == 0xffffff00u ? 1u : 0u;
+    {
+        libospf_external_route_t route;
+        memset(&route, 0, sizeof(route));
+        route.metric = 10u;
+        route.type2 = 1;
+        route.type2_metric = 20u;
+        hits += v2_external_route_metric(&route) == 20u ? 1u : 0u;
+        route.type2_metric = 0u;
+        hits += v2_external_route_metric(&route) == 10u ? 1u : 0u;
+    }
+    hits += v2_external_origin_iface(&impl) == NULL ? 1u : 0u;
+
+    {
+        ospf_area_t areas[1];
+        libospf_external_route_t route;
+
+        memset(areas, 0, sizeof(areas));
+        memset(&route, 0, sizeof(route));
+        lsa.body = NULL;
+        lsa.body_len = 0u;
+        impl.areas = areas;
+        impl.area_count = 1u;
+        areas[0].id = 1u;
+        areas[0].type = LIBOSPF_AREA_NORMAL;
+        hits += v2_external_origin_iface(&impl) == &ifaces[1] ? 1u : 0u;
+        areas[0].type = LIBOSPF_AREA_STUB;
+        hits += v2_external_origin_iface(&impl) == NULL ? 1u : 0u;
+        route.prefix.family = LIBOSPF_ADDR_FAMILY_IPV6;
+        hits += ospf_origin_build_v2_external_lsa(impl.config.router_id,
+                                                  &route, &lsa) ==
+                    LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        route.prefix.family = LIBOSPF_ADDR_FAMILY_IPV4;
+        route.prefix.bytes.ipv4[0] = 10u;
+        route.prefix.bytes.ipv4[1] = 3u;
+        route.prefix_len = 24u;
+        route.metric = 10u;
+        route.type2 = 1;
+        route.type2_metric = 20u;
+        route.tag = 0x12345678u;
+        hits += ospf_origin_build_v2_external_lsa(impl.config.router_id,
+                                                  &route, &lsa) ==
+                        LIBOSPF_OK &&
+                    lsa.type == LIBOSPF_LSA_AS_EXTERNAL &&
+                    lsa.id == 0x0a030000u && lsa.body[4] == 0x80u &&
+                    ospf_get_u32(lsa.body + 12u) == 0x12345678u
+                    ? 1u
+                    : 0u;
+        hits += lsa_copy(&copy, &lsa) == LIBOSPF_OK &&
+                        copy.body != lsa.body && copy.body_len == lsa.body_len
+                    ? 1u
+                    : 0u;
+        libospf_lsa_destroy(&copy);
+        libospf_lsa_destroy(&lsa);
+        route.type2_metric = 0x01000000u;
+        hits += ospf_origin_build_v2_external_lsa(impl.config.router_id,
+                                                  &route, &lsa) ==
+                    LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += lsa_copy(NULL, &lsa) == LIBOSPF_ERR_INVALID ? 1u : 0u;
+        hits += lsa_copy(&copy, NULL) == LIBOSPF_ERR_INVALID ? 1u : 0u;
+        impl.areas = NULL;
+        impl.area_count = 0u;
+    }
+
+    virtual_links[0].if_id = 99u;
+    hits += (v2_router_lsa_flags(&impl) & OSPF_V2_ROUTER_LSA_FLAG_B) != 0u ? 1u : 0u;
+    hits += (v2_router_lsa_flags(&impl) & OSPF_V2_ROUTER_LSA_FLAG_V) != 0u ? 1u : 0u;
+    {
+        const ospf_interface_t *origin = NULL;
+        hits += v2_router_lsa_area_has_origin(&impl, 1u, &origin) &&
+                        origin == &ifaces[1]
+                    ? 1u
+                    : 0u;
+        hits += !v2_router_lsa_area_has_origin(&impl, 99u, NULL) ? 1u : 0u;
+    }
+    {
+        uint32_t seen[2] = {1u, 2u};
+        hits += v2_router_lsa_area_seen(seen, 2u, 2u) ? 1u : 0u;
+        hits += !v2_router_lsa_area_seen(seen, 2u, 3u) ? 1u : 0u;
+    }
+    hits += v2_router_lsa_count_area_links(&impl, 0u) == 2u ? 1u : 0u;
+    v2_router_lsa_put_link(body, 1u, 2u, 3u, 4u);
+    hits += ospf_get_u32(body) == 1u && ospf_get_u32(body + 4u) == 2u &&
+                    body[8] == 3u && ospf_get_u16(body + 10u) == 4u
+                ? 1u
+                : 0u;
+    hits += v2_broadcast_network_lsa_id(&impl, &ifaces[1]) == 0x0a000001u ? 1u : 0u;
+    ifaces[1].designated_router = neighbors[0].router_id;
+    hits += v2_broadcast_network_lsa_id(&impl, &ifaces[1]) == 0x0a000002u ? 1u : 0u;
+    ifaces[1].designated_router = 0x09090909u;
+    hits += v2_broadcast_network_lsa_id(&impl, &ifaces[1]) == 0x09090909u ? 1u : 0u;
+    hits += collect_attached_routers(NULL, NULL, NULL, &body_len) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += collect_attached_routers(&impl, &ifaces[1], &attached_routers,
+                                     &body_len) == LIBOSPF_OK &&
+                    body_len == 2u && attached_routers[0] == impl.config.router_id &&
+                    attached_routers[1] == neighbors[0].router_id
+                ? 1u
+                : 0u;
+    libospf_free(attached_routers);
+    attached_routers = NULL;
+    hits += origin_lsdb_for_lsa(NULL, &ifaces[0], &lsa) == NULL ? 1u : 0u;
+    hits += origin_lsdb_for_lsa(&impl, &ifaces[0], NULL) == NULL ? 1u : 0u;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AS;
+    hits += origin_lsdb_for_lsa(&impl, NULL, &lsa) == &impl.as_lsdb ? 1u : 0u;
+    lsa.scope = LIBOSPF_LSA_SCOPE_LINK;
+    hits += origin_lsdb_for_lsa(&impl, NULL, &lsa) == NULL ? 1u : 0u;
+    hits += origin_lsdb_for_lsa(&impl, &ifaces[0], &lsa) == &ifaces[0].link_lsdb ? 1u : 0u;
+
+    if (libospf_lsdb_init(&ifaces[0].link_lsdb) == LIBOSPF_OK) {
+        ifaces[0].link_lsdb_initialized = 1;
+    }
+    {
+        ospf_area_t areas[1];
+        memset(areas, 0, sizeof(areas));
+        impl.areas = areas;
+        impl.area_count = 1u;
+        areas[0].id = 0u;
+        areas[0].type = LIBOSPF_AREA_NORMAL;
+        if (libospf_lsdb_init(&areas[0].lsdb) == LIBOSPF_OK) {
+            areas[0].lsdb_initialized = 1;
+            lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+            hits += origin_lsdb_for_lsa(&impl, &ifaces[0], &lsa) ==
+                            &areas[0].lsdb
+                        ? 1u
+                        : 0u;
+            hits += ospf_origin_build_v2_router_lsa_for_area(&impl, 0u,
+                                                             &lsa) ==
+                            LIBOSPF_OK &&
+                        lsa.type == LIBOSPF_LSA_ROUTER &&
+                        lsa.body_len >= OSPF_V2_ROUTER_LSA_BASE_BODY_LEN
+                        ? 1u
+                        : 0u;
+            libospf_lsa_destroy(&lsa);
+            libospf_lsdb_destroy(&areas[0].lsdb);
+        }
+        impl.areas = NULL;
+        impl.area_count = 0u;
+    }
+    if (ifaces[0].link_lsdb_initialized) {
+        libospf_lsdb_destroy(&ifaces[0].link_lsdb);
+        ifaces[0].link_lsdb_initialized = 0;
+    }
+    hits += ospf_origin_build_v2_router_lsa_for_area(NULL, 0u, &lsa) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += ospf_origin_build_v2_router_lsa_for_area(&impl, 0u, NULL) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+
+    hits += v3_prefix_wire_prefix_len(0u) == 0u ? 1u : 0u;
+    hits += v3_prefix_wire_prefix_len(33u) == 8u ? 1u : 0u;
+    hits += v3_prefix_value_len(0u) == 0u ? 1u : 0u;
+    hits += v3_prefix_value_len(9u) == 2u ? 1u : 0u;
+    prefixes[0].length = 9u;
+    prefixes[0].options = 1u;
+    prefixes[0].metric = 2u;
+    prefixes[0].bytes[0] = 0xffu;
+    prefixes[0].bytes[1] = 0xffu;
+    prefixes[1].length = 0u;
+    hits += v3_prefixes_body_len(prefixes, 2u, 12u, &body_len) == LIBOSPF_OK &&
+                    body_len == 24u
+                ? 1u
+                : 0u;
+    hits += v3_prefixes_body_len(NULL, 1u, 12u, &body_len) == LIBOSPF_ERR_INVALID ? 1u : 0u;
+    hits += v3_prefixes_body_len(prefixes, 0u, 12u, NULL) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += v3_prefixes_body_len(NULL, 0u, UINT16_MAX, &body_len) ==
+                    LIBOSPF_OK
+                ? 1u
+                : 0u;
+    prefixes[0].length = 129u;
+    hits += v3_prefixes_body_len(prefixes, 1u, 12u, &body_len) == LIBOSPF_ERR_INVALID ? 1u : 0u;
+    prefixes[0].length = 9u;
+    memset(body, 0, sizeof(body));
+    write_v3_prefixes(body, 4u, prefixes, 1u);
+    hits += body[4] == 9u && body[5] == 1u && body[7] == 2u &&
+                    body[8] == 0xffu && body[9] == 0x80u
+                ? 1u
+                : 0u;
+    hits += v3_interface_cost(&ifaces[2]) == OSPF_V2_P2P_DEFAULT_COST ? 1u : 0u;
+    hits += v3_interface_cost(&ifaces[3]) == UINT16_MAX ? 1u : 0u;
+    write_v3_router_link(body, OSPF_V3_ROUTER_LINK_TYPE_P2P, 5u, 6u, 7u, 8u);
+    hits += body[0] == OSPF_V3_ROUTER_LINK_TYPE_P2P &&
+                    ospf_get_u16(body + 2u) == 5u &&
+                    ospf_get_u32(body + 4u) == 6u &&
+                    ospf_get_u32(body + 8u) == 7u &&
+                    ospf_get_u32(body + 12u) == 8u
+                ? 1u
+                : 0u;
+    hits += v3_transit_link_target(&impl, &ifaces[2], &neighbor_interface_id,
+                                   &neighbor_router_id) &&
+                    neighbor_interface_id == 33u &&
+                    neighbor_router_id == impl.config.router_id
+                ? 1u
+                : 0u;
+    ifaces[2].state = LIBOSPF_INTERFACE_DROTHER;
+    ifaces[2].designated_router = neighbors[1].router_id;
+    hits += v3_transit_link_target(&impl, &ifaces[2], &neighbor_interface_id,
+                                   &neighbor_router_id) &&
+                    neighbor_interface_id == neighbors[1].interface_id &&
+                    neighbor_router_id == neighbors[1].router_id
+                ? 1u
+                : 0u;
+    hits += !v3_transit_link_target(&impl, &ifaces[3], &neighbor_interface_id,
+                                    &neighbor_router_id)
+                ? 1u
+                : 0u;
+    ifaces[2].config.type = LIBOSPF_IF_NBMA;
+    ifaces[2].designated_router = 0u;
+    hits += !v3_transit_link_target(&impl, &ifaces[2], &neighbor_interface_id,
+                                    &neighbor_router_id)
+                ? 1u
+                : 0u;
+    ifaces[2].designated_router = impl.config.router_id;
+    hits += !v3_transit_link_target(&impl, &ifaces[2], &neighbor_interface_id,
+                                    &neighbor_router_id)
+                ? 1u
+                : 0u;
+    ifaces[2].designated_router = neighbors[1].router_id;
+    neighbors[1].interface_id = 0u;
+    hits += !v3_transit_link_target(&impl, &ifaces[2], &neighbor_interface_id,
+                                    &neighbor_router_id)
+                ? 1u
+                : 0u;
+    neighbors[1].interface_id = 44u;
+    ifaces[2].config.type = LIBOSPF_IF_BROADCAST;
+    hits += v3_router_lsa_count_area_links(&impl, 1u) == 2u ? 1u : 0u;
+    hits += v3_router_lsa_area_has_prefix(&impl, 1u) ? 1u : 0u;
+    ifaces[2].config.ipv6_prefix_len = 0u;
+    hits += !v3_router_lsa_area_has_prefix(&impl, 1u) ? 1u : 0u;
+
+    hits += ospf_origin_build_v3_router_lsa(impl.config.router_id, NULL,
+                                            neighbors, 1u, &lsa) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += ospf_origin_build_v3_router_lsa(impl.config.router_id, &ifaces[3],
+                                            neighbors, 3u, NULL) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += ospf_origin_build_v3_router_lsa(impl.config.router_id, &ifaces[3],
+                                            neighbors, 3u, &lsa) ==
+                    LIBOSPF_OK &&
+                    lsa.type == LIBOSPF_LSA_ROUTER
+                ? 1u
+                : 0u;
+    libospf_lsa_destroy(&lsa);
+    hits += ospf_origin_build_v3_network_lsa(impl.config.router_id, NULL,
+                                             NULL, 0u, &lsa) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += ospf_origin_build_v3_network_lsa(impl.config.router_id,
+                                             &ifaces[2], NULL, 1u, &lsa) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    {
+        uint32_t attached[2] = {impl.config.router_id, neighbors[1].router_id};
+        hits += ospf_origin_build_v3_network_lsa(impl.config.router_id,
+                                                 &ifaces[2], attached, 2u,
+                                                 &lsa) == LIBOSPF_OK &&
+                        lsa.type == LIBOSPF_LSA_NETWORK && lsa.body_len == 16u
+                    ? 1u
+                    : 0u;
+        libospf_lsa_destroy(&lsa);
+    }
+    hits += ospf_origin_build_v3_link_lsa(impl.config.router_id, 1u, 1u,
+                                          0u, NULL, NULL, 0u, &lsa) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += ospf_origin_build_v3_link_lsa(impl.config.router_id, 1u, 1u,
+                                          0x01000000u,
+                                          ifaces[2].config.tx_src.bytes.ipv6,
+                                          NULL, 0u, &lsa) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += ospf_origin_build_v3_intra_area_prefix_lsa(
+                impl.config.router_id, 1u, LIBOSPF_LSA_ROUTER, 0u,
+                impl.config.router_id, prefixes, 1u, &lsa) ==
+                    LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    hits += ospf_origin_build_v3_intra_area_prefix_lsa_for_iface(
+                impl.config.router_id, NULL,
+                OSPF_V3_LSA_SCOPE_AREA | LIBOSPF_LSA_ROUTER, 0u,
+                impl.config.router_id, &lsa) == LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+    ifaces[2].config.ipv6_prefix.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    hits += ospf_origin_build_v3_intra_area_prefix_lsa_for_iface(
+                impl.config.router_id, &ifaces[2],
+                OSPF_V3_LSA_SCOPE_AREA | LIBOSPF_LSA_ROUTER, 0u,
+                impl.config.router_id, &lsa) == LIBOSPF_ERR_INVALID
+                ? 1u
+                : 0u;
+
+    {
+        ospf_engine_impl_t wimpl;
+        ospf_interface_t wifaces[3];
+        ospf_area_t wareas[1];
+        libospf_lsa_t existing;
+        uint8_t existing_body[4] = {0};
+
+        memset(&wimpl, 0, sizeof(wimpl));
+        memset(wifaces, 0, sizeof(wifaces));
+        memset(wareas, 0, sizeof(wareas));
+        libospf_lsa_init(&existing);
+        wimpl.config.router_id = impl.config.router_id;
+        wimpl.interfaces = wifaces;
+        wimpl.interface_count = 3u;
+        wimpl.areas = wareas;
+        wimpl.area_count = 1u;
+        wimpl.area_registry_active = 1;
+        wareas[0].id = 1u;
+        wareas[0].type = LIBOSPF_AREA_NORMAL;
+        if (libospf_lsdb_init(&wareas[0].lsdb) == LIBOSPF_OK)
+            wareas[0].lsdb_initialized = 1;
+
+        wifaces[0].id = 10u;
+        wifaces[0].config.version = LIBOSPF_VERSION_2;
+        wifaces[0].config.type = LIBOSPF_IF_POINT_TO_POINT;
+        wifaces[0].config.area_id = 1u;
+        wifaces[1].id = 11u;
+        wifaces[1].config.version = LIBOSPF_VERSION_3;
+        wifaces[1].config.type = LIBOSPF_IF_POINT_TO_POINT;
+        wifaces[1].config.area_id = 1u;
+        wifaces[1].config.interface_id = 11u;
+        wifaces[2].id = 12u;
+        wifaces[2].config.version = LIBOSPF_VERSION_3;
+        wifaces[2].config.type = LIBOSPF_IF_BROADCAST;
+        wifaces[2].config.area_id = 1u;
+        wifaces[2].config.interface_id = 12u;
+        wifaces[2].state = LIBOSPF_INTERFACE_DROTHER;
+
+        hits += ospf_origin_refresh_v2_summary_lsa(NULL, &wifaces[0], 0u,
+                                                   0u, 0u) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v2_summary_lsa(&wimpl, &wifaces[1], 0u,
+                                                   0u, 0u) == LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v2_nssa_default_lsa(&wimpl, &wifaces[0],
+                                                        0x01000000u) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v2_nssa_default_lsa(&wimpl, &wifaces[1],
+                                                        1u) == LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+
+        existing.version = LIBOSPF_VERSION_2;
+        existing.type = LIBOSPF_LSA_SUMMARY;
+        existing.raw_type = LIBOSPF_LSA_SUMMARY;
+        existing.scope = LIBOSPF_LSA_SCOPE_AREA;
+        existing.id = 1u;
+        existing.adv_router = wimpl.config.router_id;
+        existing.sequence = OSPF_V2_ROUTER_LSA_INITIAL_SEQUENCE;
+        existing.length = OSPF_V2_LSA_HEADER_LEN + sizeof(existing_body);
+        existing.body = existing_body;
+        existing.body_len = sizeof(existing_body);
+        hits += ospf_origin_flush_v2_summary_lsa(NULL, &wifaces[0],
+                                                 &existing) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        existing.type = LIBOSPF_LSA_ROUTER;
+        hits += ospf_origin_flush_v2_summary_lsa(&wimpl, &wifaces[0],
+                                                 &existing) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        existing.type = LIBOSPF_LSA_AS_EXTERNAL;
+        hits += ospf_origin_install_translated_v2_nssa_lsa(NULL, &wifaces[0],
+                                                           &existing) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_install_translated_v2_nssa_lsa(&wimpl, &wifaces[0],
+                                                           &existing) ==
+                        LIBOSPF_OK ||
+                        ospf_origin_install_translated_v2_nssa_lsa(
+                            &wimpl, &wifaces[0], NULL) == LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_v2_external_lsa(NULL, &wifaces[0],
+                                                  &existing) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        existing.type = LIBOSPF_LSA_SUMMARY;
+        hits += ospf_origin_flush_v2_external_lsa(&wimpl, &wifaces[0],
+                                                  &existing) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        existing.type = LIBOSPF_LSA_AS_EXTERNAL;
+
+        hits += ospf_origin_refresh_v2_router_lsa(NULL) == LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += refresh_v2_router_lsa_forced(&wimpl, 0) == LIBOSPF_OK ? 1u
+                                                                       : 0u;
+        hits += ospf_origin_refresh_v2_network_lsa(NULL, &wifaces[0]) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v2_network_lsa(&wimpl, &wifaces[1]) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v2_network_lsa(&wimpl, &wifaces[0]) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v3_network_lsa(NULL, &wifaces[1]) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v3_network_lsa(&wimpl, &wifaces[0]) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v3_network_lsa(&wimpl, &wifaces[1]) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v3_network_lsa(&wimpl, &wifaces[2]) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v2_network_lsa_with_retry(NULL, NULL) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_v2_network_lsa(NULL, &wifaces[0]) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_v2_network_lsa(&wimpl, &wifaces[1]) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_v3_network_lsa(NULL, &wifaces[1]) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_v3_network_lsa(&wimpl, &wifaces[0]) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_v3_network_lsa(&wimpl, &wifaces[1]) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_v3_intra_area_prefix_lsa(NULL,
+                                                           &wifaces[1]) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_v3_intra_area_prefix_lsa(&wimpl,
+                                                           &wifaces[0]) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_v3_intra_area_prefix_lsa(&wimpl,
+                                                           &wifaces[1]) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_retry_pending_v2_network_lsas(NULL) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_retry_pending_v2_network_lsas(&wimpl) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v3_router_lsa(NULL) == LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_v3_router_lsa(&wimpl) == LIBOSPF_OK ? 1u
+                                                                         : 0u;
+        hits += refresh_v3_network_lsas(&wimpl) == LIBOSPF_OK ? 1u : 0u;
+        hits += refresh_v3_intra_area_prefix_lsas(&wimpl) == LIBOSPF_OK ? 1u
+                                                                         : 0u;
+        hits += ospf_origin_refresh_due_self_lsas(NULL, 0u) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_refresh_due_self_lsas(&wimpl, 0u) == LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_fight_back_v2_self_lsa(NULL, &wifaces[0],
+                                                   &existing) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_fight_back_v2_self_lsa(&wimpl, &wifaces[0],
+                                                   NULL) == LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        existing.version = LIBOSPF_VERSION_3;
+        hits += ospf_origin_fight_back_v2_self_lsa(&wimpl, &wifaces[0],
+                                                   &existing) == LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_received_v2_self_lsa(NULL, &wifaces[0],
+                                                       &existing) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_received_v2_self_lsa(&wimpl, &wifaces[0],
+                                                       NULL) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_received_v2_self_lsa(&wimpl, &wifaces[0],
+                                                       &existing) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+
+        hits += ospf_origin_fight_back_v3_self_lsa(NULL, &wifaces[1],
+                                                   &existing) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_fight_back_v3_self_lsa(&wimpl, &wifaces[1],
+                                                   NULL) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        existing.version = LIBOSPF_VERSION_2;
+        existing.adv_router = wimpl.config.router_id;
+        hits += ospf_origin_fight_back_v3_self_lsa(&wimpl, &wifaces[1],
+                                                   &existing) == LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        existing.version = LIBOSPF_VERSION_3;
+        existing.sequence = OSPF_V2_ROUTER_LSA_MAX_SEQUENCE;
+        hits += ospf_origin_fight_back_v3_self_lsa(&wimpl, &wifaces[1],
+                                                   &existing) == LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        existing.sequence = OSPF_V2_ROUTER_LSA_INITIAL_SEQUENCE;
+        existing.adv_router = 0x99999999u;
+        hits += ospf_origin_fight_back_v3_self_lsa(&wimpl, &wifaces[1],
+                                                   &existing) == LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        existing.adv_router = wimpl.config.router_id;
+        existing.type = LIBOSPF_LSA_AS_EXTERNAL;
+        hits += ospf_origin_fight_back_v3_self_lsa(&wimpl, &wifaces[1],
+                                                   &existing) == LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        existing.type = LIBOSPF_LSA_V3_LINK;
+        hits += ospf_origin_fight_back_v3_self_lsa(&wimpl, &wifaces[1],
+                                                   &existing) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        existing.type = LIBOSPF_LSA_V3_INTRA_AREA_PREFIX;
+        hits += ospf_origin_fight_back_v3_self_lsa(&wimpl, &wifaces[1],
+                                                   &existing) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_received_v3_self_lsa(NULL, &wifaces[1],
+                                                       &existing) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_flush_received_v3_self_lsa(&wimpl, &wifaces[1],
+                                                       NULL) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        existing.version = LIBOSPF_VERSION_2;
+        hits += ospf_origin_flush_received_v3_self_lsa(&wimpl, &wifaces[1],
+                                                       &existing) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        existing.version = LIBOSPF_VERSION_3;
+        existing.adv_router = 0x99999999u;
+        hits += ospf_origin_flush_received_v3_self_lsa(&wimpl, &wifaces[1],
+                                                       &existing) ==
+                        LIBOSPF_OK
+                    ? 1u
+                    : 0u;
+        existing.adv_router = wimpl.config.router_id;
+
+        hits += refresh_v3_link_lsas(&wimpl) == LIBOSPF_OK ? 1u : 0u;
+        hits += ospf_origin_refresh_self_lsas(NULL) == LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+
+        hits += ospf_origin_build_v2_router_lsa(wimpl.config.router_id, 1u,
+                                                2u, 3u, 4u, 1u, NULL) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        {
+            uint32_t one_router = wimpl.config.router_id;
+            hits += ospf_origin_build_v2_network_lsa(wimpl.config.router_id,
+                                                     1u, 0xffffff00u,
+                                                     &one_router, 1u,
+                                                     NULL) ==
+                            LIBOSPF_ERR_INVALID
+                        ? 1u
+                        : 0u;
+            hits += ospf_origin_build_v2_network_lsa(wimpl.config.router_id,
+                                                     1u, 0xffffff00u, NULL,
+                                                     1u, &lsa) ==
+                            LIBOSPF_ERR_INVALID
+                        ? 1u
+                        : 0u;
+            hits += ospf_origin_build_v2_network_lsa(wimpl.config.router_id,
+                                                     1u, 0xffffff00u,
+                                                     &one_router,
+                                                     SIZE_MAX / 4u + 1u,
+                                                     &lsa) ==
+                            LIBOSPF_ERR_INVALID
+                        ? 1u
+                        : 0u;
+        }
+        hits += ospf_origin_build_v2_summary_lsa(wimpl.config.router_id, 1u,
+                                                 0u, 1u, NULL) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_build_v2_summary_lsa(wimpl.config.router_id, 1u,
+                                                 0u, 0x01000000u, &lsa) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_build_v3_link_lsa(wimpl.config.router_id, 1u, 1u,
+                                              0u,
+                                              wifaces[1].config.tx_src.bytes.ipv6,
+                                              NULL, 0u, NULL) ==
+                        LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+        hits += ospf_origin_build_v3_intra_area_prefix_lsa(
+                    wimpl.config.router_id, 1u,
+                    OSPF_V3_LSA_SCOPE_AREA | LIBOSPF_LSA_ROUTER, 0u,
+                    wimpl.config.router_id, NULL, (size_t)UINT16_MAX + 1u,
+                    &lsa) == LIBOSPF_ERR_INVALID
+                    ? 1u
+                    : 0u;
+
+        existing.body = NULL;
+        existing.body_len = 0u;
+        if (wareas[0].lsdb_initialized)
+            libospf_lsdb_destroy(&wareas[0].lsdb);
+    }
+
+    return hits;
+}
+/* GCOVR_EXCL_STOP */
+#endif

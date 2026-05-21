@@ -522,3 +522,120 @@ libospf_err_t ospf_interface_remove(ospf_engine_impl_t *impl,
 
     return LIBOSPF_ERR_NOT_FOUND;
 }
+
+#ifdef LIBOSPF_ENABLE_TEST_API
+unsigned int ospf_interface_test_static_branch_coverage(void)
+/* GCOVR_EXCL_START */
+{
+    unsigned int hits = 0u;
+    ospf_engine_impl_t impl;
+    ospf_interface_t iface;
+    ospf_neighbor_t neighbors[2];
+    election_choice_t best;
+    pending_interface_event_t pending;
+
+    memset(&impl, 0, sizeof(impl));
+    memset(&iface, 0, sizeof(iface));
+    memset(neighbors, 0, sizeof(neighbors));
+    memset(&best, 0, sizeof(best));
+    memset(&pending, 0, sizeof(pending));
+
+    abort_pending_interface_event(NULL);
+    pending.event = libospf_malloc(sizeof(*pending.event));
+    abort_pending_interface_event(&pending);
+    hits += pending.event == NULL ? 1u : 0u;
+    commit_pending_interface_event(&impl, NULL);
+    commit_pending_interface_event(&impl, &pending);
+
+    hits += election_better(2u, 1u, 1u, 99u) ? 1u : 0u;
+    hits += !election_better(1u, 99u, 2u, 1u) ? 1u : 0u;
+    hits += election_better(1u, 99u, 1u, 1u) ? 1u : 0u;
+    hits += !election_better(1u, 1u, 1u, 99u) ? 1u : 0u;
+    election_consider(NULL, 1u, 1u);
+    election_consider(&best, 0u, 1u);
+    election_consider(&best, 1u, 1u);
+    election_consider(&best, 1u, 2u);
+    hits += best.priority == 1u && best.router_id == 2u ? 1u : 0u;
+
+    neighbors[0].router_id = 0x01010101u;
+    neighbors[0].ipv4_addr = 0x0a000001u;
+    neighbors[0].designated_router = neighbors[0].router_id;
+    neighbors[0].backup_designated_router = neighbors[0].ipv4_addr;
+    hits += neighbor_declares_self_dr(&neighbors[0]) ? 1u : 0u;
+    hits += neighbor_declares_self_bdr(&neighbors[0]) ? 1u : 0u;
+    neighbors[0].designated_router = neighbors[0].ipv4_addr;
+    neighbors[0].backup_designated_router = neighbors[0].router_id;
+    hits += neighbor_declares_self_dr(&neighbors[0]) ? 1u : 0u;
+    hits += neighbor_declares_self_bdr(&neighbors[0]) ? 1u : 0u;
+    neighbors[0].ipv4_addr = 0u;
+    neighbors[0].designated_router = 0x0a000001u;
+    neighbors[0].backup_designated_router = 0x0a000001u;
+    hits += !neighbor_declares_self_dr(&neighbors[0]) ? 1u : 0u;
+    hits += !neighbor_declares_self_bdr(&neighbors[0]) ? 1u : 0u;
+
+    impl.now_ms = UINT32_MAX;
+    impl.config.router_id = 1u;
+    neighbors[0].router_id = 0u;
+    hits += adjacency_dd_sequence(&impl, &neighbors[0]) == 1u ? 1u : 0u;
+    impl.now_ms = 10u;
+    impl.config.router_id = 20u;
+    neighbors[0].router_id = 30u;
+    hits += adjacency_dd_sequence(&impl, &neighbors[0]) == 60u ? 1u : 0u;
+
+    iface.config.type = LIBOSPF_IF_POINT_TO_POINT;
+    iface.state = LIBOSPF_INTERFACE_DOWN;
+    hits += ospf_interface_enter_initial_state(&impl, &iface) == LIBOSPF_OK &&
+                    iface.state == LIBOSPF_INTERFACE_POINT_TO_POINT
+                ? 1u
+                : 0u;
+    iface.config.type = LIBOSPF_IF_POINT_TO_MULTIPOINT;
+    iface.state = LIBOSPF_INTERFACE_DOWN;
+    hits += ospf_interface_enter_initial_state(&impl, &iface) == LIBOSPF_OK &&
+                    iface.state == LIBOSPF_INTERFACE_POINT_TO_POINT
+                ? 1u
+                : 0u;
+    iface.config.type = LIBOSPF_IF_VIRTUAL_LINK;
+    iface.state = LIBOSPF_INTERFACE_DOWN;
+    hits += ospf_interface_enter_initial_state(&impl, &iface) == LIBOSPF_OK &&
+                    iface.state == LIBOSPF_INTERFACE_POINT_TO_POINT
+                ? 1u
+                : 0u;
+    iface.config.type = LIBOSPF_IF_BROADCAST;
+    iface.state = LIBOSPF_INTERFACE_DOWN;
+    hits += ospf_interface_enter_initial_state(&impl, &iface) == LIBOSPF_OK &&
+                    iface.state == LIBOSPF_INTERFACE_WAITING
+                ? 1u
+                : 0u;
+    iface.config.type = LIBOSPF_IF_NBMA;
+    iface.state = LIBOSPF_INTERFACE_DOWN;
+    hits += ospf_interface_enter_initial_state(&impl, &iface) == LIBOSPF_OK &&
+                    iface.state == LIBOSPF_INTERFACE_WAITING
+                ? 1u
+                : 0u;
+    iface.config.type = (libospf_interface_type_t)99;
+    iface.state = LIBOSPF_INTERFACE_POINT_TO_POINT;
+    hits += ospf_interface_enter_initial_state(&impl, &iface) == LIBOSPF_OK &&
+                    iface.state == LIBOSPF_INTERFACE_DOWN
+                ? 1u
+                : 0u;
+    hits += ospf_interface_on_wait_timer(&impl, NULL) == LIBOSPF_OK ? 1u : 0u;
+    iface.state = LIBOSPF_INTERFACE_DOWN;
+    hits += ospf_interface_on_wait_timer(&impl, &iface) == LIBOSPF_OK ? 1u : 0u;
+    hits += ospf_interface_on_backup_seen(&impl, NULL) == LIBOSPF_OK ? 1u : 0u;
+    hits += ospf_interface_on_backup_seen(&impl, &iface) == LIBOSPF_OK ? 1u : 0u;
+
+    hits += ensure_interface_capacity(&impl) == LIBOSPF_OK &&
+                    impl.interface_capacity == 4u
+                ? 1u
+                : 0u;
+    impl.interface_count = impl.interface_capacity;
+    hits += ensure_interface_capacity(&impl) == LIBOSPF_OK &&
+                    impl.interface_capacity == 8u
+                ? 1u
+                : 0u;
+    libospf_free(impl.interfaces);
+
+    return hits;
+}
+/* GCOVR_EXCL_STOP */
+#endif

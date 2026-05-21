@@ -945,6 +945,120 @@ static void test_neighbor_db_summary_append_covers_raw_type_fallback(void)
     libospf_free(neighbor.db_summary);
 }
 
+static void test_neighbor_request_and_retransmission_replace_existing_entries(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    ospf_engine_impl_t *impl;
+    libospf_if_id_t if_id = 0;
+    ospf_neighbor_t *neighbor;
+    libospf_lsa_t request_lsa;
+    libospf_lsa_t retrans_lsa;
+    libospf_addr_t dst = test_ipv4_addr(224, 0, 0, 5);
+    int added = 0;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, add_test_interface(&engine, &if_id));
+    assert_initial_interface_state_event(&engine, if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_LOADING));
+    drain_all_events(&engine);
+    impl = engine.impl;
+    neighbor = find_test_neighbor(&engine, if_id, 0x01010101u);
+    TEST_ASSERT(neighbor != NULL);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_record_request(impl, if_id, 0x01010101u,
+                                                    LIBOSPF_LSA_ROUTER,
+                                                    1u, 1u, &added));
+    TEST_ASSERT(added);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_record_request(impl, if_id, 0x01010101u,
+                                                    LIBOSPF_LSA_ROUTER,
+                                                    1u, 1u, &added));
+    TEST_ASSERT(!added);
+    TEST_ASSERT_EQ_SIZE(1u, neighbor->request_count);
+
+    init_test_lsa(&request_lsa, 1u, 1u, 1u, 0x80000001u, 0x1111u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_on_lsa_received(impl, if_id,
+                                                     0x01010101u,
+                                                     &request_lsa));
+    TEST_ASSERT_EQ_SIZE(0u, neighbor->request_count);
+    TEST_ASSERT(!neighbor->request_pending);
+
+    init_test_lsa(&retrans_lsa, 2u, 2u, 1u, 0x80000001u, 0x2222u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_record_retransmission(
+                           impl, if_id, 0x01010101u, &retrans_lsa, &dst,
+                           1000u));
+    TEST_ASSERT_EQ_SIZE(1u, neighbor->retrans_count);
+    retrans_lsa.age = 2u;
+    retrans_lsa.sequence = 0x80000002u;
+    retrans_lsa.checksum = 0x3333u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_record_retransmission(
+                           impl, if_id, 0x01010101u, &retrans_lsa, &dst,
+                           2000u));
+    TEST_ASSERT_EQ_SIZE(1u, neighbor->retrans_count);
+    TEST_ASSERT_EQ_INT(2u, neighbor->retransmissions[0].age);
+    TEST_ASSERT_EQ_INT(0x80000002u, neighbor->retransmissions[0].sequence);
+
+    libospf_engine_destroy(&engine);
+}
+
+static void test_neighbor_deadline_and_restart_exchange_edge_cases(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_neighbor_t *neighbor;
+    ospf_interface_t *iface;
+    int started = 1;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, add_test_interface(&engine, &if_id));
+    assert_initial_interface_state_event(&engine, if_id);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_test_neighbor_advance(
+                           &engine, if_id, 0x01010101u,
+                           LIBOSPF_NEIGHBOR_FULL));
+    drain_all_events(&engine);
+    neighbor = find_test_neighbor(&engine, if_id, 0x01010101u);
+    iface = find_test_interface(&engine, if_id);
+    TEST_ASSERT(neighbor != NULL);
+    TEST_ASSERT(iface != NULL);
+
+    neighbor->dead_deadline_ms = UINT64_MAX;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_on_deadline(engine.impl, neighbor,
+                                                 UINT64_MAX - 1u));
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_FULL, neighbor->state);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_on_deadline(engine.impl, neighbor,
+                                                 UINT64_MAX));
+    TEST_ASSERT_EQ_INT(LIBOSPF_NEIGHBOR_DOWN, neighbor->state);
+    TEST_ASSERT(neighbor->dead_deadline_ms == UINT64_MAX);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_restart_exchange(engine.impl, if_id,
+                                                     0x01010101u));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_neighbor_recalculate_adjacency(
+                           engine.impl, iface, neighbor, 77u, &started));
+    TEST_ASSERT_EQ_INT(0, started);
+
+    libospf_engine_destroy(&engine);
+}
+
 static void test_neighbor_hello_saturates_deadline_and_records_ipv4_source(void)
 {
     libospf_engine_t engine;
@@ -1230,6 +1344,11 @@ static void test_neighbor_adjacency_recalculation_drops_non_dr_adjacency(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_neighbor_static_branch_helper(void)
+{
+    TEST_ASSERT(ospf_neighbor_test_static_branch_coverage() > 0u);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -1265,6 +1384,10 @@ int main(void)
          test_neighbor_retransmission_list_matches_ack_instances},
         {"neighbor DB summary append covers raw type fallback",
          test_neighbor_db_summary_append_covers_raw_type_fallback},
+        {"neighbor request and retransmission replace existing entries",
+         test_neighbor_request_and_retransmission_replace_existing_entries},
+        {"neighbor deadline and restart exchange edge cases",
+         test_neighbor_deadline_and_restart_exchange_edge_cases},
         {"neighbor Hello saturates deadline and records IPv4 source",
          test_neighbor_hello_saturates_deadline_and_records_ipv4_source},
         {"neighbor remove for interface downs only matching neighbors",
@@ -1277,6 +1400,7 @@ int main(void)
          test_neighbor_adjacency_broadcast_dr_bdr_rules},
         {"neighbor adjacency recalculation drops non-DR adjacency",
          test_neighbor_adjacency_recalculation_drops_non_dr_adjacency},
+        {"neighbor static branch helper", test_neighbor_static_branch_helper},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

@@ -92,6 +92,12 @@ static void test_engine_add_interface_and_initial_deadline(void)
     libospf_engine_destroy(&engine);
 }
 
+static void test_engine_static_branch_coverage_helper(void)
+{
+    TEST_ASSERT(libospf_engine_test_static_branch_coverage() > 0u);
+    TEST_ASSERT(ospf_interface_test_static_branch_coverage() > 0u);
+}
+
 static void assert_initial_interface_state_event(
     libospf_engine_t *engine, libospf_if_id_t if_id,
     libospf_interface_state_t new_state)
@@ -4042,6 +4048,8 @@ int main(void)
     const test_case_t tests[] = {
         {"engine add interface and initial deadline",
          test_engine_add_interface_and_initial_deadline},
+        {"engine static branch coverage helper",
+         test_engine_static_branch_coverage_helper},
         {"point-to-point interface starts point-to-point",
          test_p2p_interface_starts_point_to_point},
         {"broadcast interface starts waiting",

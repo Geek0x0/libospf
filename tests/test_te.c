@@ -130,6 +130,16 @@ static libospf_err_t te_payload_callback(void *arg, libospf_lsa_t *lsa)
     return libospf_te_lsa_set_payload(lsa, ctx->payload, ctx->payload_len);
 }
 
+static libospf_err_t te_invalid_payload_callback(void *arg, libospf_lsa_t *lsa)
+{
+    (void)arg;
+
+    lsa->body = NULL;
+    lsa->body_len = 1u;
+    lsa->adv_router = 0x01020304u;
+    return LIBOSPF_OK;
+}
+
 static void test_link_tlv_allows_empty_value_and_parses_without_padding(void)
 {
     uint8_t buf[4];
@@ -169,6 +179,9 @@ static void test_tlv_writer_rejects_invalid_arguments_and_short_buffer(void)
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
                        libospf_te_tlv_link(NULL, 1, buf, sizeof(buf),
                                            &written));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_te_tlv_link(value, (size_t)UINT16_MAX + 1u,
+                                           buf, sizeof(buf), &written));
     TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BUFFER,
                        libospf_te_tlv_router_address(0x0a000001u, short_buf,
                                                      sizeof(short_buf),
@@ -230,6 +243,21 @@ static void test_te_lsa_payload_setter_handles_empty_and_invalid_payloads(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_te_lsa_payload_setter_rejects_oversized_payload(void)
+{
+    uint8_t payload = 0;
+    libospf_lsa_t lsa;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_BAD_LEN,
+                       libospf_te_lsa_set_payload(
+                           &lsa, &payload, UINT16_MAX - 20u + 1u));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0, lsa.body_len);
+
+    libospf_lsa_destroy(&lsa);
+}
+
 static void test_te_originate_rejects_invalid_instance_and_missing_output(void)
 {
     libospf_opaque_registry_t registry;
@@ -249,6 +277,57 @@ static void test_te_originate_rejects_invalid_instance_and_missing_output(void)
                                                    0x80000001u, 1u, 0x02u,
                                                    NULL));
 
+    libospf_lsa_destroy(&lsa);
+    libospf_opaque_registry_destroy(&registry);
+}
+
+static void test_te_originate_rejects_invalid_scope_and_missing_registration(void)
+{
+    libospf_opaque_registry_t registry;
+    libospf_lsa_t lsa;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_opaque_registry_init(&registry));
+    libospf_lsa_init(&lsa);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_opaque_originate(
+                           &registry, LIBOSPF_LSA_SCOPE_AS, 1u,
+                           0x80000001u, 1u, 0x02u, &lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_te_opaque_originate(
+                           &registry, LIBOSPF_LSA_SCOPE_AREA, 1u,
+                           0x80000001u, 1u, 0x02u, &lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOT_FOUND,
+                       libospf_te_opaque_originate(
+                           &registry, LIBOSPF_LSA_SCOPE_LINK, 1u,
+                           0x80000001u, 1u, 0x02u, &lsa));
+
+    libospf_lsa_destroy(&lsa);
+    libospf_opaque_registry_destroy(&registry);
+}
+
+static void test_te_originate_propagates_checksum_validation_errors(void)
+{
+    libospf_opaque_registry_t registry;
+    libospf_opaque_registration_t registration;
+    libospf_lsa_t lsa;
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_opaque_registry_init(&registry));
+
+    memset(&registration, 0, sizeof(registration));
+    registration.scope = LIBOSPF_LSA_SCOPE_AREA;
+    registration.opaque_type = LIBOSPF_TE_OPAQUE_TYPE;
+    registration.callbacks.originate = te_invalid_payload_callback;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_opaque_register(&registry, &registration));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_te_opaque_originate(
+                           &registry, LIBOSPF_LSA_SCOPE_AREA, 1u,
+                           0x80000001u, 1u, 0x02u, &lsa));
+
+    lsa.body_len = 0u;
     libospf_lsa_destroy(&lsa);
     libospf_opaque_registry_destroy(&registry);
 }
@@ -322,8 +401,14 @@ static const test_case_t tests[] = {
      test_parse_rejects_invalid_offsets_and_null_arguments},
     {"TE LSA payload setter handles empty and invalid payloads",
      test_te_lsa_payload_setter_handles_empty_and_invalid_payloads},
+    {"TE LSA payload setter rejects oversized payload",
+     test_te_lsa_payload_setter_rejects_oversized_payload},
     {"TE originate rejects invalid instance and missing output",
      test_te_originate_rejects_invalid_instance_and_missing_output},
+    {"TE originate rejects invalid scope and missing registration",
+     test_te_originate_rejects_invalid_scope_and_missing_registration},
+    {"TE originate propagates checksum validation errors",
+     test_te_originate_propagates_checksum_validation_errors},
     {"TE originate helper uses opaque registration",
      test_te_originate_helper_uses_opaque_registration},
 };

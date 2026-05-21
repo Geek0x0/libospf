@@ -127,6 +127,7 @@ LIBOSPF_API libospf_err_t
 libospf_engine_test_schedule_lsa_refresh(libospf_engine_t *engine,
                                          uint64_t now_ms,
                                          uint64_t delay_ms);
+LIBOSPF_API unsigned int libospf_engine_test_static_branch_coverage(void);
 LIBOSPF_API libospf_err_t
 libospf_engine_lsdb_snapshot_filtered(
     const libospf_engine_t *engine, const libospf_lsdb_filter_t *filter,

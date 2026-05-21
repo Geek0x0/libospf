@@ -1,5 +1,6 @@
 #include "test_main.h"
 #include "internal.h"
+#include "fixtures/alloc_tracker.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -519,6 +520,82 @@ static void test_v3_intra_area_prefix_lsa_rejects_oversized_encoded_body(void)
     TEST_ASSERT_EQ_SIZE(0u, lsa.body_len);
 
     libospf_lsa_destroy(&lsa);
+}
+
+static void test_v3_origin_builders_report_allocation_failure(void)
+{
+    static const uint8_t link_local[16] = {
+        0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x5e, 0xff, 0xfe, 0x00, 0x53, 0x01,
+    };
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    ospf_interface_t iface;
+    test_v3_prefix_t prefix;
+    libospf_lsa_t lsa;
+
+    alloc_tracker_reset(&tracker);
+    tracker.fail_after = 1;
+    allocator.malloc_fn = alloc_tracker_malloc;
+    allocator.calloc_fn = alloc_tracker_calloc;
+    allocator.realloc_fn = alloc_tracker_realloc;
+    allocator.free_fn = alloc_tracker_free;
+    allocator.ctx = &tracker;
+
+    memset(&iface, 0, sizeof(iface));
+    iface.id = 7u;
+    iface.config.interface_id = 77u;
+    iface.config.type = LIBOSPF_IF_POINT_TO_POINT;
+    iface.config.cost = 10u;
+    iface.config.ipv6_prefix.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    iface.config.ipv6_prefix.bytes.ipv6[0] = 0x20;
+    iface.config.ipv6_prefix.bytes.ipv6[1] = 0x01;
+    iface.config.ipv6_prefix_len = 64u;
+    set_prefix(&prefix, 64u, 0x20u, 7u, 0x20u);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_NOMEM,
+        ospf_origin_build_v3_router_lsa(0x02020202u, &iface, NULL, 0u,
+                                        &lsa));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0u, lsa.body_len);
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_NOMEM,
+                       ospf_origin_build_v3_network_lsa(0x02020202u, &iface,
+                                                        NULL, 0u, &lsa));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0u, lsa.body_len);
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_NOMEM,
+        ospf_origin_build_v3_link_lsa(0x02020202u, 77u, 9u, 0x000013u,
+                                      link_local, &prefix, 1u, &lsa));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0u, lsa.body_len);
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_NOMEM,
+        ospf_origin_build_v3_intra_area_prefix_lsa(
+            0x02020202u, 0u, 0x2001u, 0u, 0x02020202u, &prefix, 1u,
+            &lsa));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0u, lsa.body_len);
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_NOMEM,
+        ospf_origin_build_v3_intra_area_prefix_lsa_for_iface(
+            0x02020202u, &iface, 0x2001u, 0u, 0x02020202u, &lsa));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0u, lsa.body_len);
+
+    libospf_allocator_reset();
 }
 
 static void test_v3_link_lsas_flood_only_on_matching_interface(void)
@@ -1320,6 +1397,8 @@ int main(void)
          test_v3_intra_area_prefix_lsa_rejects_invalid_prefix_length},
         {"v3 intra-area-prefix lsa rejects oversized encoded body",
          test_v3_intra_area_prefix_lsa_rejects_oversized_encoded_body},
+        {"v3 origin builders report allocation failure",
+         test_v3_origin_builders_report_allocation_failure},
         {"v3 link lsas flood only on matching interface",
          test_v3_link_lsas_flood_only_on_matching_interface},
         {"v3 link LSAs with same id coexist per interface",

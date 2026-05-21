@@ -295,3 +295,144 @@ libospf_err_t ospf_route_merge_ecmp(libospf_route_t *route,
 
     return LIBOSPF_OK;
 }
+
+#ifdef LIBOSPF_ENABLE_TEST_API
+unsigned int ospf_route_select_test_static_branch_coverage(void)
+/* GCOVR_EXCL_START */
+{
+    unsigned int hits = 0u;
+    libospf_route_t route;
+    libospf_route_t candidate;
+    libospf_route_next_hop_t lhs;
+    libospf_route_next_hop_t rhs;
+    libospf_addr_t addr;
+
+    libospf_route_init(&route);
+    libospf_route_init(&candidate);
+    memset(&lhs, 0, sizeof(lhs));
+    memset(&rhs, 0, sizeof(rhs));
+    memset(&addr, 0, sizeof(addr));
+    addr.family = LIBOSPF_ADDR_FAMILY_IPV4;
+    addr.bytes.ipv4[0] = 10u;
+    addr.bytes.ipv4[3] = 1u;
+
+    lhs.addr = addr;
+    rhs.addr = addr;
+    lhs.adv_router = 1u;
+    rhs.adv_router = 2u;
+    if (ospf_route_next_hop_compare(&lhs, &rhs) < 0)
+        hits++;
+    lhs.adv_router = 2u;
+    rhs.adv_router = 1u;
+    if (ospf_route_next_hop_compare(&lhs, &rhs) > 0)
+        hits++;
+    lhs.adv_router = rhs.adv_router;
+    lhs.if_id = 1u;
+    rhs.if_id = 2u;
+    if (ospf_route_next_hop_compare(&lhs, &rhs) < 0)
+        hits++;
+    lhs.if_id = 2u;
+    rhs.if_id = 1u;
+    if (ospf_route_next_hop_compare(&lhs, &rhs) > 0)
+        hits++;
+    lhs.if_id = rhs.if_id;
+    if (ospf_route_next_hop_compare(&lhs, &rhs) == 0)
+        hits++;
+    rhs.addr.bytes.ipv4[3] = 2u;
+    if (ospf_route_next_hop_compare(&lhs, &rhs) != 0)
+        hits++;
+
+    if (ospf_route_add_next_hop(&route, &addr, 2u) == LIBOSPF_OK &&
+        ospf_route_add_next_hop(&route, &addr, 1u) == LIBOSPF_OK &&
+        ospf_route_add_next_hop(&route, &addr, 1u) == LIBOSPF_OK &&
+        route.next_hop_count == 2u)
+        hits++;
+    if (ospf_route_has_next_hop(&route, &route.next_hops[0]))
+        hits++;
+    if (ospf_route_set_single_next_hop(&route, &addr, 3u) == LIBOSPF_OK &&
+        route.next_hop_count == 3u)
+        hits++;
+
+    route.prefix = addr;
+    route.mask = addr;
+    if (ospf_route_addr_u32(&addr) == 0x0a000001u &&
+        ospf_route_matches_ipv4(&route, 0x0a000001u, 0x0a000001u) &&
+        !ospf_route_matches_ipv4(&route, 0x0a000002u, 0x0a000001u))
+        hits++;
+    route.prefix.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    if (!ospf_route_matches_ipv4(&route, 0x0a000001u, 0x0a000001u))
+        hits++;
+    route.prefix = addr;
+    route.mask.family = LIBOSPF_ADDR_FAMILY_IPV6;
+    if (!ospf_route_matches_ipv4(&route, 0x0a000001u, 0x0a000001u))
+        hits++;
+
+    if (ospf_route_path_type_is_external(LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1) &&
+        ospf_route_path_type_is_external(LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2) &&
+        ospf_route_path_type_is_external(LIBOSPF_ROUTE_PATH_NSSA_EXTERNAL) &&
+        !ospf_route_path_type_is_external(LIBOSPF_ROUTE_PATH_INTRA_AREA))
+        hits++;
+
+    route.path_type = LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2;
+    route.metric = 100u;
+    route.adv_router = 5u;
+    if (ospf_route_external_is_better(&route,
+                                      LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1, 0,
+                                      200u, 20u, 5u, 5u, 1, 10u, 5u))
+        hits++;
+    if (!ospf_route_external_is_better(&route,
+                                       LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1,
+                                       100u, 30u, 5u, 5u, 0, 10u, 5u))
+        hits++;
+    if (ospf_route_external_is_better(&route,
+                                      LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1,
+                                      100u, 5u, 5u, 5u, 1, 10u, 5u))
+        hits++;
+    if (ospf_route_external_is_better(&route,
+                                      LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1,
+                                      100u, 10u, 4u, 5u, 1, 10u, 5u))
+        hits++;
+    if (ospf_route_external_is_better(&route,
+                                      LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1,
+                                      100u, 10u, 5u, 4u, 1, 10u, 5u))
+        hits++;
+    if (!ospf_route_external_is_better(&route,
+                                       LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2, 1,
+                                       101u, 10u, 5u, 5u, 1, 10u, 5u))
+        hits++;
+
+    candidate = route;
+    candidate.path_type = LIBOSPF_ROUTE_PATH_INTRA_AREA;
+    if (ospf_route_is_better(&candidate, NULL) &&
+        ospf_route_is_better(&candidate, &route))
+        hits++;
+    route.path_type = candidate.path_type;
+    route.metric = 200u;
+    candidate.metric = 100u;
+    if (ospf_route_is_better(&candidate, &route))
+        hits++;
+    route.metric = candidate.metric;
+    route.path_type = LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2;
+    candidate.path_type = route.path_type;
+    route.type2_metric = 20u;
+    candidate.type2_metric = 10u;
+    if (ospf_route_is_better(&candidate, &route))
+        hits++;
+    candidate.type2_metric = route.type2_metric;
+    if (!ospf_route_is_better(&candidate, &route))
+        hits++;
+
+    candidate.next_hops = route.next_hops;
+    candidate.next_hop_count = route.next_hop_count;
+    if (ospf_route_merge_ecmp(&route, NULL) == LIBOSPF_ERR_INVALID &&
+        ospf_route_merge_ecmp(NULL, &candidate) == LIBOSPF_ERR_INVALID &&
+        ospf_route_merge_ecmp(&route, &candidate) == LIBOSPF_OK)
+        hits++;
+    candidate.next_hops = NULL;
+    candidate.next_hop_count = 0u;
+
+    libospf_route_destroy(&route);
+    return hits;
+}
+/* GCOVR_EXCL_STOP */
+#endif

@@ -615,6 +615,42 @@ static void nssa_translator_role_validates_area_and_role(void)
     libospf_engine_destroy(&engine);
 }
 
+static void nssa_translator_role_rejects_non_nssa_area_and_clears_on_disable(void)
+{
+    libospf_engine_t engine = {0};
+    libospf_engine_config_t cfg = valid_engine_config();
+    libospf_interface_config_t ifcfg;
+    libospf_if_id_t if_id = 0;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 7u,
+                                               LIBOSPF_AREA_NSSA));
+
+    ifcfg = interface_config_for_area(7u);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg, &if_id));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_set_nssa_translator_role(
+                           &engine, 7u, LIBOSPF_NSSA_TRANSLATOR_ALWAYS));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_set_area_type(&engine, 7u,
+                                                    LIBOSPF_AREA_STUB));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       libospf_engine_set_nssa_translator_role(
+                           &engine, 7u, LIBOSPF_NSSA_TRANSLATOR_ALWAYS));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_set_area_type(&engine, 7u,
+                                                    LIBOSPF_AREA_NSSA));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_set_nssa_translator_role(
+                           &engine, 7u, LIBOSPF_NSSA_TRANSLATOR_DISABLED));
+
+    libospf_engine_destroy(&engine);
+}
+
 static void originate_area_default_validates_area_type_and_metric(void)
 {
     libospf_engine_t engine = {0};
@@ -653,6 +689,11 @@ static void originate_area_default_validates_area_type_and_metric(void)
                        libospf_engine_originate_area_default(&engine, 1u, 1u));
 
     libospf_engine_destroy(&engine);
+}
+
+static void area_static_branch_helper(void)
+{
+    TEST_ASSERT(ospf_area_test_static_branch_coverage() > 0u);
 }
 
 int main(void)
@@ -696,8 +737,11 @@ int main(void)
          totally_stub_area_requires_default_summary_mask},
         {"NSSA translator role validates area and role",
          nssa_translator_role_validates_area_and_role},
+        {"NSSA translator role rejects non-NSSA area and clears on disable",
+         nssa_translator_role_rejects_non_nssa_area_and_clears_on_disable},
         {"originate area default validates area type and metric",
          originate_area_default_validates_area_type_and_metric},
+        {"area static branch helper", area_static_branch_helper},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

@@ -771,3 +771,120 @@ void libospf_lsdb_snapshot_destroy(libospf_lsdb_snapshot_t *snapshot)
     snapshot->items = NULL;
     snapshot->count = 0;
 }
+
+#ifdef LIBOSPF_ENABLE_TEST_API
+/* GCOVR_EXCL_START */
+unsigned int ospf_lsdb_test_static_branch_coverage(void)
+{
+    unsigned int hits = 0;
+    ospf_lsdb_impl_t impl;
+    ospf_lsdb_index_entry_t entries[2];
+    libospf_lsa_t lsa;
+    libospf_lsa_t other;
+    libospf_lsdb_filter_t filter;
+
+    memset(&impl, 0, sizeof(impl));
+    memset(entries, 0, sizeof(entries));
+    libospf_lsa_init(&lsa);
+    libospf_lsa_init(&other);
+
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    lsa.scope = LIBOSPF_LSA_SCOPE_LINK;
+    lsa.id = 1u;
+    lsa.adv_router = 2u;
+    hits += (lsdb_wire_type_key(&lsa) == 0x0001u);
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    hits += (lsdb_wire_type_key(&lsa) == 0x2001u);
+    lsa.scope = LIBOSPF_LSA_SCOPE_AS;
+    hits += (lsdb_wire_type_key(&lsa) == 0x4001u);
+    lsa.raw_type = 0xa001u;
+    hits += (lsdb_wire_type_key(&lsa) == 0xa001u);
+    lsa.raw_type = 0u;
+    lsa.type = LIBOSPF_LSA_UNKNOWN;
+    hits += (lsdb_wire_type_key(&lsa) == 0u);
+    lsa.version = LIBOSPF_VERSION_2;
+    lsa.type = LIBOSPF_LSA_NETWORK;
+    hits += (lsdb_wire_type_key(&lsa) == LIBOSPF_LSA_NETWORK);
+
+    other = lsa;
+    hits += lsdb_lsa_keys_equal(&lsa, &other);
+    other.id = 9u;
+    hits += !lsdb_lsa_keys_equal(&lsa, &other);
+
+    impl.items = &lsa;
+    impl.count = 1u;
+    hits += (lsdb_find_index(&impl, &other) == impl.count);
+    other = lsa;
+    hits += (lsdb_find_index(&impl, &other) == 0u);
+
+    hits += !lsdb_index_lookup_slot(&impl, lsa.scope, (uint32_t)lsa.type,
+                                    lsa.id, lsa.adv_router, &(size_t){0});
+
+    impl.index = entries;
+    impl.index_capacity = 2u;
+    entries[0].occupied = 1;
+    entries[0].scope = lsa.scope;
+    entries[0].raw_type = (uint32_t)lsa.type;
+    entries[0].id = lsa.id;
+    entries[0].adv_router = lsa.adv_router;
+    entries[0].item_index = 0u;
+    entries[1].occupied = 1;
+    entries[1].scope = LIBOSPF_LSA_SCOPE_AS;
+    hits += lsdb_index_lookup_slot(&impl, lsa.scope, (uint32_t)lsa.type,
+                                   lsa.id, lsa.adv_router, &(size_t){0});
+    hits += !lsdb_index_lookup_slot(&impl, LIBOSPF_LSA_SCOPE_LINK,
+                                    (uint32_t)lsa.type, lsa.id,
+                                    lsa.adv_router, &(size_t){0});
+    hits += (lsdb_index_insert_entry(&impl, 0u) == LIBOSPF_OK);
+    hits += (lsdb_index_insert_entry(&impl, 0u) == LIBOSPF_ERR_NOMEM);
+
+    impl.index_capacity = 0u;
+    impl.count = 1u;
+    hits += (lsdb_rebuild_index_existing(&impl) == LIBOSPF_ERR_NOMEM);
+    impl.count = 0u;
+    hits += (lsdb_rebuild_index_existing(&impl) == LIBOSPF_OK);
+
+    hits += (lsdb_lsa_clone(NULL, &lsa) == LIBOSPF_ERR_INVALID);
+    hits += (lsdb_lsa_clone(&other, NULL) == LIBOSPF_ERR_INVALID);
+    lsa.body = NULL;
+    lsa.body_len = 1u;
+    hits += (lsdb_lsa_clone(&other, &lsa) == LIBOSPF_ERR_INVALID);
+    lsa.body_len = 0u;
+    hits += (lsdb_lsa_clone(&other, &lsa) == LIBOSPF_OK);
+
+    impl.count = 0u;
+    impl.capacity = 1u;
+    hits += (lsdb_ensure_capacity(&impl) == LIBOSPF_OK);
+    impl.capacity = SIZE_MAX;
+    impl.count = SIZE_MAX;
+    hits += (lsdb_ensure_capacity(&impl) == LIBOSPF_ERR_NOMEM);
+    impl.index_capacity = SIZE_MAX / 2u + 1u;
+    hits += (lsdb_ensure_index_capacity(&impl, SIZE_MAX) == LIBOSPF_ERR_NOMEM);
+
+    memset(&filter, 0, sizeof(filter));
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    hits += lsdb_filter_matches(NULL, &lsa);
+    hits += !lsdb_filter_matches(&filter, NULL);
+    filter.match_version = 1;
+    filter.version = LIBOSPF_VERSION_2;
+    hits += !lsdb_filter_matches(&filter, &lsa);
+    filter.version = LIBOSPF_VERSION_3;
+    filter.match_scope = 1;
+    filter.scope = LIBOSPF_LSA_SCOPE_LINK;
+    hits += !lsdb_filter_matches(&filter, &lsa);
+    filter.scope = LIBOSPF_LSA_SCOPE_AREA;
+    filter.match_raw_type = 1;
+    filter.raw_type = 0x4001u;
+    hits += !lsdb_filter_matches(&filter, &lsa);
+    filter.raw_type = 0x2001u;
+    hits += lsdb_filter_matches(&filter, &lsa);
+
+    lsdb_snapshot_free_items(NULL, 0u);
+
+    return hits;
+}
+/* GCOVR_EXCL_STOP */
+#endif

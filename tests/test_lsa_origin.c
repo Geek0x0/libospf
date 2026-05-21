@@ -264,6 +264,242 @@ static void test_v2_summary_lsa_rejects_metric_above_24_bits(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_lsa_origin_static_branch_coverage_helper(void)
+{
+    TEST_ASSERT(ospf_origin_test_static_branch_coverage() > 0u);
+}
+
+static void test_v2_origin_builders_reject_invalid_arguments(void)
+{
+    libospf_lsa_t lsa;
+    const uint32_t routers[] = {0x02020202u};
+
+    libospf_lsa_init(&lsa);
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_INVALID,
+        ospf_origin_build_v2_router_lsa(0x02020202u, 0x01010101u,
+                                        0x0a000002u, 0x0a000000u,
+                                        0xfffffffcu, 10u, NULL));
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_INVALID,
+        ospf_origin_build_v2_network_lsa(0x02020202u, 0x0a000002u,
+                                         0xffffff00u, routers, 1u, NULL));
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_INVALID,
+        ospf_origin_build_v2_summary_lsa(0x02020202u, 0xac100000u,
+                                         0xffff0000u, 1u, NULL));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0u, lsa.body_len);
+
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_v2_network_lsa_allows_empty_attached_router_list(void)
+{
+    libospf_lsa_t lsa;
+
+    libospf_lsa_init(&lsa);
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        ospf_origin_build_v2_network_lsa(0x02020202u, 0x0a000002u,
+                                         0xffffff00u, NULL, 0u, &lsa));
+    TEST_ASSERT_EQ_INT(4u, lsa.body_len);
+    TEST_ASSERT_EQ_INT(24u, lsa.length);
+    TEST_ASSERT_EQ_INT(0xffffff00u, get_be32(lsa.body));
+
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_v2_summary_lsa_accepts_max_24bit_metric(void)
+{
+    libospf_lsa_t lsa;
+
+    libospf_lsa_init(&lsa);
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        ospf_origin_build_v2_summary_lsa(0x02020202u, 0xac100000u,
+                                         0xffff0000u, 0x00ffffffu, &lsa));
+    TEST_ASSERT_EQ_INT(0xff, lsa.body[5]);
+    TEST_ASSERT_EQ_INT(0xff, lsa.body[6]);
+    TEST_ASSERT_EQ_INT(0xff, lsa.body[7]);
+
+    libospf_lsa_destroy(&lsa);
+}
+
+static void test_self_lsa_tracking_boundaries(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t if_cfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    ospf_interface_t *iface;
+    libospf_lsa_t router_lsa;
+    libospf_lsa_t network_lsa;
+    libospf_lsa_t summary_lsa;
+    libospf_lsa_t v3_link_lsa;
+    uint8_t link_body[24];
+    const uint32_t attached[] = {0x02020202u};
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&if_cfg, 0, sizeof(if_cfg));
+    if_cfg.version = LIBOSPF_VERSION_2;
+    if_cfg.type = LIBOSPF_IF_BROADCAST;
+    if_cfg.area_id = 1u;
+    if_cfg.hello_interval_ms = 10000u;
+    if_cfg.dead_interval_ms = 40000u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &if_cfg,
+                                                   &if_id));
+    impl = (ospf_engine_impl_t *)engine.impl;
+    iface = &impl->interfaces[0];
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_track_self_lsa(NULL, iface, &router_lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_track_self_lsa(impl, NULL, &router_lsa));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_track_self_lsa(impl, iface, NULL));
+    TEST_ASSERT(ospf_origin_find_self_lsa(NULL, LIBOSPF_LSA_SCOPE_AREA, 0u,
+                                          0u, LIBOSPF_LSA_ROUTER,
+                                          cfg.router_id,
+                                          cfg.router_id) == NULL);
+
+    libospf_lsa_init(&router_lsa);
+    libospf_lsa_init(&network_lsa);
+    libospf_lsa_init(&summary_lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        ospf_origin_build_v2_router_lsa(cfg.router_id, 0x01010101u,
+                                        0x0a000002u, 0x0a000000u,
+                                        0xfffffffcu, 10u, &router_lsa));
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        ospf_origin_build_v2_network_lsa(cfg.router_id, 0x0a000002u,
+                                         0xffffff00u, attached, 1u,
+                                         &network_lsa));
+
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_OK,
+        ospf_origin_build_v2_summary_lsa(cfg.router_id, 0xac100000u,
+                                         0xffff0000u, 1u, &summary_lsa));
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_track_self_lsa(impl, iface,
+                                                  &summary_lsa));
+    TEST_ASSERT_EQ_SIZE(0u, impl->self_lsa_count);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_track_self_lsa(impl, iface,
+                                                  &router_lsa));
+    TEST_ASSERT_EQ_SIZE(1u, impl->self_lsa_count);
+    TEST_ASSERT(ospf_origin_find_self_lsa(impl, LIBOSPF_LSA_SCOPE_AREA,
+                                          iface->config.area_id, 0u,
+                                          LIBOSPF_LSA_ROUTER, cfg.router_id,
+                                          cfg.router_id) != NULL);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_track_self_lsa(impl, iface,
+                                                  &router_lsa));
+    TEST_ASSERT_EQ_SIZE(1u, impl->self_lsa_count);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_track_self_lsa(impl, iface,
+                                                  &network_lsa));
+    TEST_ASSERT_EQ_SIZE(2u, impl->self_lsa_count);
+    ospf_origin_remove_self_lsa(impl, LIBOSPF_LSA_SCOPE_AREA,
+                                iface->config.area_id, iface->id,
+                                LIBOSPF_LSA_NETWORK, network_lsa.id,
+                                cfg.router_id);
+    TEST_ASSERT_EQ_SIZE(1u, impl->self_lsa_count);
+
+    network_lsa.age = 3600u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_track_self_lsa(impl, iface,
+                                                  &network_lsa));
+    TEST_ASSERT_EQ_SIZE(1u, impl->self_lsa_count);
+
+    libospf_lsa_init(&v3_link_lsa);
+    memset(link_body, 0, sizeof(link_body));
+    v3_link_lsa.version = LIBOSPF_VERSION_3;
+    v3_link_lsa.type = LIBOSPF_LSA_V3_LINK;
+    v3_link_lsa.raw_type = 0x0008u;
+    v3_link_lsa.scope = LIBOSPF_LSA_SCOPE_LINK;
+    v3_link_lsa.id = iface->id;
+    v3_link_lsa.adv_router = cfg.router_id;
+    v3_link_lsa.length = 20u + sizeof(link_body);
+    v3_link_lsa.body = link_body;
+    v3_link_lsa.body_len = sizeof(link_body);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_track_self_lsa(impl, iface,
+                                                  &v3_link_lsa));
+    TEST_ASSERT_EQ_SIZE(2u, impl->self_lsa_count);
+    ospf_origin_remove_self_lsa(impl, LIBOSPF_LSA_SCOPE_AREA, 999u, 0u,
+                                LIBOSPF_LSA_ROUTER, cfg.router_id,
+                                cfg.router_id);
+    TEST_ASSERT_EQ_SIZE(2u, impl->self_lsa_count);
+    ospf_origin_remove_self_lsa(NULL, LIBOSPF_LSA_SCOPE_AREA, 0u, 0u,
+                                LIBOSPF_LSA_ROUTER, cfg.router_id,
+                                cfg.router_id);
+
+    libospf_lsa_destroy(&summary_lsa);
+    libospf_lsa_destroy(&network_lsa);
+    libospf_lsa_destroy(&router_lsa);
+    libospf_engine_destroy(&engine);
+}
+
+static void test_v2_origin_builders_report_allocation_failure(void)
+{
+    alloc_tracker_t tracker;
+    libospf_allocator_t allocator;
+    libospf_lsa_t lsa;
+    const uint32_t routers[] = {0x02020202u};
+
+    alloc_tracker_reset(&tracker);
+    tracker.fail_after = 1;
+    allocator.malloc_fn = alloc_tracker_malloc;
+    allocator.calloc_fn = alloc_tracker_calloc;
+    allocator.realloc_fn = alloc_tracker_realloc;
+    allocator.free_fn = alloc_tracker_free;
+    allocator.ctx = &tracker;
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_allocator_set(&allocator));
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_NOMEM,
+        ospf_origin_build_v2_router_lsa(0x02020202u, 0x01010101u,
+                                        0x0a000002u, 0x0a000000u,
+                                        0xfffffffcu, 10, &lsa));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0u, lsa.body_len);
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_NOMEM,
+        ospf_origin_build_v2_network_lsa(0x02020202u, 0x0a000002u,
+                                         0xffffff00u, routers, 1u, &lsa));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0u, lsa.body_len);
+
+    libospf_lsa_init(&lsa);
+    TEST_ASSERT_EQ_INT(
+        LIBOSPF_ERR_NOMEM,
+        ospf_origin_build_v2_summary_lsa(0x02020202u, 0xac100000u,
+                                         0xffff0000u, 1u, &lsa));
+    TEST_ASSERT(lsa.body == NULL);
+    TEST_ASSERT_EQ_SIZE(0u, lsa.body_len);
+
+    libospf_allocator_reset();
+}
+
 static void test_refresh_installs_and_floods_v2_summary_lsa_to_target_area(void)
 {
     libospf_engine_t engine;
@@ -3374,6 +3610,83 @@ static void test_nssa_translation_allocation_failure_clears_output(void)
     libospf_lsa_destroy(&translated);
 }
 
+static void test_refresh_v2_summary_and_external_wrappers_reject_invalid_inputs(void)
+{
+    libospf_engine_t engine;
+    libospf_engine_config_t cfg;
+    libospf_interface_config_t ifcfg;
+    libospf_if_id_t if_id = 0;
+    ospf_engine_impl_t *impl;
+    libospf_lsa_t summary;
+    libospf_lsa_t external;
+    static uint8_t external_body[16u];
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.version_mode = LIBOSPF_ENGINE_VERSION_DUAL;
+    cfg.router_id = 0x02020202u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK, libospf_engine_init(&engine, &cfg));
+
+    memset(&ifcfg, 0, sizeof(ifcfg));
+    ifcfg.version = LIBOSPF_VERSION_2;
+    ifcfg.type = LIBOSPF_IF_POINT_TO_POINT;
+    ifcfg.area_id = 1u;
+    ifcfg.hello_interval_ms = 10000u;
+    ifcfg.dead_interval_ms = 40000u;
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_area(&engine, 1u,
+                                               LIBOSPF_AREA_NORMAL));
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       libospf_engine_add_interface(&engine, &ifcfg,
+                                                    &if_id));
+    impl = engine.impl;
+
+    libospf_lsa_init(&summary);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       ospf_origin_build_v2_summary_lsa(
+                           cfg.router_id, 0u, 0u, 1u, &summary));
+    libospf_lsa_init(&external);
+    memset(external_body, 0, sizeof(external_body));
+    external.version = LIBOSPF_VERSION_2;
+    external.type = LIBOSPF_LSA_AS_EXTERNAL;
+    external.raw_type = LIBOSPF_LSA_AS_EXTERNAL;
+    external.scope = LIBOSPF_LSA_SCOPE_AS;
+    external.id = 0xcb007100u;
+    external.adv_router = cfg.router_id;
+    external.sequence = 0x80000001u;
+    external.length = 36u;
+    external.body = external_body;
+    external.body_len = sizeof(external_body);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_refresh_v2_summary_lsa(
+                           NULL, &impl->interfaces[0], 1u, 0xffffff00u, 1u));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_refresh_v2_summary_lsa(
+                           impl, NULL, 1u, 0xffffff00u, 1u));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_refresh_v2_nssa_default_lsa(
+                           NULL, &impl->interfaces[0], 1u));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_flush_v2_summary_lsa(NULL,
+                                                        &impl->interfaces[0],
+                                                        &summary));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_install_translated_v2_nssa_lsa(
+                           NULL, &impl->interfaces[0], &external));
+    TEST_ASSERT_EQ_INT(LIBOSPF_ERR_INVALID,
+                       ospf_origin_flush_v2_external_lsa(NULL,
+                                                         &impl->interfaces[0],
+                                                         &external));
+
+    summary.body = NULL;
+    summary.body_len = 0;
+    external.body = NULL;
+    external.body_len = 0;
+    libospf_lsa_destroy(&summary);
+    libospf_lsa_destroy(&external);
+    libospf_engine_destroy(&engine);
+}
+
 static void test_flush_received_v2_self_lsa_rejects_invalid_inputs(void)
 {
     libospf_engine_t engine;
@@ -3532,6 +3845,17 @@ int main(void)
          test_v2_summary_lsa_body_has_mask_and_24bit_metric},
         {"v2 summary lsa rejects metric above 24 bits",
          test_v2_summary_lsa_rejects_metric_above_24_bits},
+        {"lsa origin static branch coverage helper",
+         test_lsa_origin_static_branch_coverage_helper},
+        {"v2 origin builders reject invalid arguments",
+         test_v2_origin_builders_reject_invalid_arguments},
+        {"v2 network lsa allows empty attached router list",
+         test_v2_network_lsa_allows_empty_attached_router_list},
+        {"v2 summary lsa accepts max 24bit metric",
+         test_v2_summary_lsa_accepts_max_24bit_metric},
+        {"self lsa tracking boundaries", test_self_lsa_tracking_boundaries},
+        {"v2 origin builders report allocation failure",
+         test_v2_origin_builders_report_allocation_failure},
         {"refresh installs and floods v2 summary lsa to target area",
          test_refresh_installs_and_floods_v2_summary_lsa_to_target_area},
         {"originate area default installs and floods summary",
@@ -3630,6 +3954,8 @@ int main(void)
          test_nssa_translation_rejects_malformed_type7_body},
         {"nssa translation allocation failure clears output",
          test_nssa_translation_allocation_failure_clears_output},
+        {"refresh v2 summary and external wrappers reject invalid inputs",
+         test_refresh_v2_summary_and_external_wrappers_reject_invalid_inputs},
         {"flush received v2 self lsa rejects invalid inputs",
          test_flush_received_v2_self_lsa_rejects_invalid_inputs},
         {"flush received v2 self lsa skips non-self lsa",

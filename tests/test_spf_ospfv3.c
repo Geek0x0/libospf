@@ -1,6 +1,8 @@
 #include <libospf/alloc.h>
 #include <libospf/spf.h>
 
+#include "spf_internal.h"
+
 #include "fixtures/alloc_tracker.h"
 #include "test_main.h"
 
@@ -1561,6 +1563,145 @@ static void test_spf_v3_external_accepts_forwarding_tag_and_ref_type(void)
     libospf_spf_destroy(&spf);
 }
 
+static void test_spf_v3_intra_prefix_accepts_default_and_partial_prefix(void)
+{
+    const uint32_t remote_router = 0x02020202u;
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t remote_lsa;
+    libospf_lsa_t remote_link_lsa;
+    libospf_lsa_t prefix_lsa;
+    uint8_t root_links[16];
+    uint8_t remote_links[16];
+    uint8_t root_body[20];
+    uint8_t remote_body[20];
+    uint8_t next_hop[16] = {0};
+    uint8_t default_prefix[16] = {0};
+    uint8_t partial_prefix[16] = {0};
+    uint8_t prefix_entries[20];
+    uint8_t link_body[24];
+    uint8_t prefix_body[32];
+    const libospf_lsa_t *items[4];
+    libospf_route_t route = {0};
+    size_t offset = 0u;
+
+    set_v6(next_hop, 0xfe80u, 0u, 0u, 0u, 0u, 0u, 0u, 0x96u);
+    set_v6(partial_prefix, 0x2001u, 0x0db8u, 0x9600u, 0u, 0u, 0u, 0u,
+           0u);
+    partial_prefix[6] = 0xaau;
+    offset += put_prefix_entry(prefix_entries + offset, 0u, 1u,
+                               default_prefix);
+    offset += put_prefix_entry(prefix_entries + offset, 65u, 2u,
+                               partial_prefix);
+    put_router_link(root_links, OSPF_V3_ROUTER_LINK_P2P, 100u, 296u,
+                    remote_router, 5u);
+    put_router_link(remote_links, OSPF_V3_ROUTER_LINK_P2P, 296u, 100u,
+                    v3_cfg.router_id, 5u);
+    make_router_lsa(&root_lsa, v3_cfg.router_id, root_links,
+                    sizeof(root_links), root_body, sizeof(root_body));
+    make_router_lsa(&remote_lsa, remote_router, remote_links,
+                    sizeof(remote_links), remote_body, sizeof(remote_body));
+    make_link_lsa(&remote_link_lsa, 296u, remote_router, next_hop, NULL, 0u,
+                  0u, link_body, sizeof(link_body));
+    make_intra_area_prefix_lsa(
+        &prefix_lsa, 96u, remote_router, OSPF_V3_ROUTER_LSA_RAW_TYPE, 0u,
+        remote_router, prefix_entries, offset, 2u, prefix_body,
+        sizeof(prefix_body));
+
+    items[0] = &root_lsa;
+    items[1] = &remote_lsa;
+    items[2] = &remote_link_lsa;
+    items[3] = &prefix_lsa;
+    run_snapshot(items, sizeof(items) / sizeof(items[0]), &spf);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_v6(&spf, default_prefix, &route));
+    TEST_ASSERT_EQ_INT(0, route.prefix_len);
+    TEST_ASSERT_EQ_INT(6, route.metric);
+    TEST_ASSERT(v6_equals(&route.next_hops[0].addr, next_hop));
+    libospf_route_destroy(&route);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_v6(&spf, partial_prefix, &route));
+    TEST_ASSERT_EQ_INT(65, route.prefix_len);
+    TEST_ASSERT_EQ_INT(7, route.metric);
+    TEST_ASSERT_EQ_INT(0x80, route.mask.bytes.ipv6[8]);
+    TEST_ASSERT_EQ_INT(0, route.prefix.bytes.ipv6[8]);
+
+    libospf_route_destroy(&route);
+    libospf_spf_destroy(&spf);
+}
+
+static void test_spf_v3_inter_area_and_external_accept_large_metrics(void)
+{
+    const uint32_t abr_router = 0x02020202u;
+    libospf_spf_context_t spf = {0};
+    libospf_lsa_t root_lsa;
+    libospf_lsa_t abr_lsa;
+    libospf_lsa_t abr_link_lsa;
+    libospf_lsa_t inter_area_lsa;
+    libospf_lsa_t external_lsa;
+    uint8_t root_links[16];
+    uint8_t abr_links[16];
+    uint8_t root_body[20];
+    uint8_t abr_body[20];
+    uint8_t link_body[24];
+    uint8_t next_hop[16] = {0};
+    uint8_t inter_prefix[16] = {0};
+    uint8_t external_prefix[16] = {0};
+    uint8_t inter_area_data[16];
+    uint8_t inter_area_body[16];
+    uint8_t external_data[16];
+    uint8_t external_body[16];
+    const libospf_lsa_t *items[5];
+    libospf_route_t route = {0};
+
+    set_v6(next_hop, 0xfe80u, 0u, 0u, 0u, 0u, 0u, 0u, 0x97u);
+    set_v6(inter_prefix, 0x2001u, 0x0db8u, 0x97u, 0u, 0u, 0u, 0u, 0u);
+    set_v6(external_prefix, 0x2001u, 0x0db8u, 0x98u, 0u, 0u, 0u, 0u,
+           0u);
+    put_inter_area_prefix_body(inter_area_data, 0xffffffu, 64u,
+                               inter_prefix);
+    put_external_prefix_body(external_data, 0xffffffu, 0, 64u,
+                             external_prefix);
+    put_router_link(root_links, OSPF_V3_ROUTER_LINK_P2P, 100u, 297u,
+                    abr_router, UINT16_MAX);
+    put_router_link(abr_links, OSPF_V3_ROUTER_LINK_P2P, 297u, 100u,
+                    v3_cfg.router_id, UINT16_MAX);
+    make_router_lsa(&root_lsa, v3_cfg.router_id, root_links,
+                    sizeof(root_links), root_body, sizeof(root_body));
+    make_router_lsa(&abr_lsa, abr_router, abr_links, sizeof(abr_links),
+                    abr_body, sizeof(abr_body));
+    make_link_lsa(&abr_link_lsa, 297u, abr_router, next_hop, NULL, 0u, 0u,
+                  link_body, sizeof(link_body));
+    make_inter_area_prefix_lsa(&inter_area_lsa, 97u, abr_router,
+                               inter_area_data, sizeof(inter_area_data),
+                               inter_area_body, sizeof(inter_area_body));
+    make_external_prefix_lsa(&external_lsa, LIBOSPF_LSA_V3_AS_EXTERNAL,
+                             OSPF_V3_AS_EXTERNAL_LSA_RAW_TYPE,
+                             LIBOSPF_LSA_SCOPE_AS, 98u, abr_router,
+                             external_data, sizeof(external_data),
+                             external_body, sizeof(external_body));
+
+    items[0] = &root_lsa;
+    items[1] = &abr_lsa;
+    items[2] = &abr_link_lsa;
+    items[3] = &inter_area_lsa;
+    items[4] = &external_lsa;
+    run_snapshot(items, sizeof(items) / sizeof(items[0]), &spf);
+
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_v6(&spf, inter_prefix, &route));
+    TEST_ASSERT_EQ_INT(0x100fffeu, route.metric);
+    libospf_route_destroy(&route);
+    TEST_ASSERT_EQ_INT(LIBOSPF_OK,
+                       pop_route_for_v6(&spf, external_prefix, &route));
+    TEST_ASSERT_EQ_INT(0x100fffeu, route.metric);
+
+    libospf_route_destroy(&route);
+    libospf_spf_destroy(&spf);
+}
+
 static void test_spf_v3_rejects_router_lsa_with_trailing_bytes(void)
 {
     libospf_lsa_t router_lsa;
@@ -1730,6 +1871,11 @@ static void test_spf_v3_run_allocation_failure_does_not_emit_routes(void)
     }
 }
 
+static void test_spf_v3_static_branch_helper(void)
+{
+    TEST_ASSERT(ospf_spf_v3_test_static_branch_coverage() > 0u);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -1783,6 +1929,10 @@ int main(void)
          test_spf_v3_inter_area_prefix_accepts_host_route},
         {"spf v3 external accepts forwarding tag and ref type",
          test_spf_v3_external_accepts_forwarding_tag_and_ref_type},
+        {"spf v3 intra prefix accepts default and partial prefix",
+         test_spf_v3_intra_prefix_accepts_default_and_partial_prefix},
+        {"spf v3 inter-area and external accept large metrics",
+         test_spf_v3_inter_area_and_external_accept_large_metrics},
         {"spf v3 rejects Router-LSA with trailing bytes",
          test_spf_v3_rejects_router_lsa_with_trailing_bytes},
         {"spf v3 rejects Network-LSA with partial attached router",
@@ -1795,6 +1945,7 @@ int main(void)
          test_spf_v3_rejects_external_lsa_with_extra_bytes},
         {"spf v3 run allocation failure does not emit routes",
          test_spf_v3_run_allocation_failure_does_not_emit_routes},
+        {"spf v3 static branch helper", test_spf_v3_static_branch_helper},
     };
 
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));

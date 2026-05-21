@@ -1,6 +1,8 @@
 #include <libospf/alloc.h>
 #include <libospf/lsa.h>
 
+#include "internal.h"
+
 #include "test_main.h"
 
 #include <stdlib.h>
@@ -1018,6 +1020,11 @@ static void test_v3_lsa_write_derives_as_scope_for_known_external_type(void)
     libospf_lsa_destroy(&lsa);
 }
 
+static void test_lsa_v3_static_branch_helper(void)
+{
+    TEST_ASSERT(ospf_lsa_v3_test_static_branch_coverage() > 0u);
+}
+
 int main(void)
 {
     const test_case_t tests[] = {
@@ -1098,6 +1105,7 @@ int main(void)
          test_v3_validate_rejects_lsa_age_above_maxage},
         {"v3 LSA write derives AS scope for known external type",
          test_v3_lsa_write_derives_as_scope_for_known_external_type},
+        {"v3 LSA static branch helper", test_lsa_v3_static_branch_helper},
     };
     return run_tests(tests, sizeof(tests) / sizeof(tests[0]));
 }

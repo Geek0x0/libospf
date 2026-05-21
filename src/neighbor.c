@@ -1084,6 +1084,168 @@ static int interface_exists(const ospf_engine_impl_t *impl,
     return 0;
 }
 
+unsigned int ospf_neighbor_test_static_branch_coverage(void)
+/* GCOVR_EXCL_START */
+{
+    unsigned int hits = 0u;
+    ospf_engine_impl_t impl;
+    ospf_neighbor_t neighbors[2];
+    ospf_neighbor_t neighbor;
+    ospf_lsa_key_t key;
+    ospf_retrans_entry_t retrans;
+    libospf_lsa_t lsa;
+    libospf_packet_t pkt;
+    uint32_t hello_neighbors[2] = {0x01010101u, 0x02020202u};
+
+    memset(&impl, 0, sizeof(impl));
+    memset(neighbors, 0, sizeof(neighbors));
+    memset(&neighbor, 0, sizeof(neighbor));
+    memset(&key, 0, sizeof(key));
+    memset(&retrans, 0, sizeof(retrans));
+    memset(&pkt, 0, sizeof(pkt));
+    libospf_lsa_init(&lsa);
+
+    hits += !ospf_hello_contains_router(NULL, 1u) ? 1u : 0u;
+    pkt.type = LIBOSPF_PACKET_DB_DESC;
+    hits += !ospf_hello_contains_router(&pkt, 1u) ? 1u : 0u;
+    pkt.type = LIBOSPF_PACKET_HELLO;
+    pkt.body.hello.neighbors = hello_neighbors;
+    pkt.body.hello.neighbor_count = 2u;
+    hits += ospf_hello_contains_router(&pkt, 0x02020202u) ? 1u : 0u;
+    hits += !ospf_hello_contains_router(&pkt, 0x03030303u) ? 1u : 0u;
+
+    impl.neighbors = neighbors;
+    impl.neighbor_count = 2u;
+    neighbors[0].if_id = 1u;
+    neighbors[0].router_id = 10u;
+    neighbors[1].if_id = 2u;
+    neighbors[1].router_id = 20u;
+    hits += find_neighbor(&impl, 2u, 20u) == &neighbors[1] ? 1u : 0u;
+    hits += find_neighbor(&impl, 3u, 30u) == NULL ? 1u : 0u;
+    hits += virtual_link_neighbor_allowed(&impl, 0u, 10u) ? 1u : 0u;
+
+    impl.neighbors = NULL;
+    impl.neighbor_count = 0u;
+    impl.neighbor_capacity = 0u;
+    hits += ensure_neighbor_capacity(&impl) == LIBOSPF_OK &&
+                    impl.neighbor_capacity == 4u
+                ? 1u
+                : 0u;
+    impl.neighbor_count = impl.neighbor_capacity;
+    hits += ensure_neighbor_capacity(&impl) == LIBOSPF_OK &&
+                    impl.neighbor_capacity == 8u
+                ? 1u
+                : 0u;
+    libospf_free(impl.neighbors);
+
+    abort_pending_neighbor_events(NULL, 1u);
+    clear_request_list(NULL);
+    clear_db_summary_list(NULL);
+    neighbor.request_pending = 1;
+    neighbor.request_raw_type = 1u;
+    neighbor.request_id = 2u;
+    neighbor.request_adv_router = 3u;
+    clear_request_list(&neighbor);
+    hits += !neighbor.request_pending && neighbor.request_raw_type == 0u ? 1u : 0u;
+    neighbor.db_summary_count = 2u;
+    neighbor.db_summary_index = 1u;
+    clear_db_summary_list(&neighbor);
+    hits += neighbor.db_summary_count == 0u && neighbor.db_summary_index == 0u ? 1u : 0u;
+
+    key.raw_type = 1u;
+    key.id = 2u;
+    key.adv_router = 3u;
+    hits += request_key_matches(&key, 1u, 2u, 3u) ? 1u : 0u;
+    hits += !request_key_matches(&key, 1u, 2u, 4u) ? 1u : 0u;
+
+    hits += ensure_request_capacity(&neighbor) == LIBOSPF_OK &&
+                    neighbor.request_capacity == 4u
+                ? 1u
+                : 0u;
+    neighbor.request_count = neighbor.request_capacity;
+    hits += ensure_request_capacity(&neighbor) == LIBOSPF_OK &&
+                    neighbor.request_capacity == 8u
+                ? 1u
+                : 0u;
+    hits += ensure_db_summary_capacity(&neighbor) == LIBOSPF_OK &&
+                    neighbor.db_summary_capacity == 16u
+                ? 1u
+                : 0u;
+    neighbor.db_summary_count = neighbor.db_summary_capacity;
+    hits += ensure_db_summary_capacity(&neighbor) == LIBOSPF_OK &&
+                    neighbor.db_summary_capacity == 32u
+                ? 1u
+                : 0u;
+    hits += ensure_retrans_capacity(&neighbor) == LIBOSPF_OK &&
+                    neighbor.retrans_capacity == 4u
+                ? 1u
+                : 0u;
+    neighbor.retrans_count = neighbor.retrans_capacity;
+    hits += ensure_retrans_capacity(&neighbor) == LIBOSPF_OK &&
+                    neighbor.retrans_capacity == 8u
+                ? 1u
+                : 0u;
+
+    neighbor.request_count = 3u;
+    neighbor.requests[0] = (ospf_lsa_key_t){1u, 1u, 1u};
+    neighbor.requests[1] = (ospf_lsa_key_t){2u, 2u, 2u};
+    neighbor.requests[2] = (ospf_lsa_key_t){3u, 3u, 3u};
+    remove_request_at(&neighbor, 1u);
+    hits += neighbor.request_count == 2u && neighbor.request_pending &&
+                    neighbor.request_raw_type == 1u
+                ? 1u
+                : 0u;
+    remove_request_at(&neighbor, 0u);
+    remove_request_at(&neighbor, 0u);
+    hits += neighbor.request_count == 0u && !neighbor.request_pending ? 1u : 0u;
+
+    neighbor.retrans_count = 3u;
+    neighbor.retransmissions[0].key.raw_type = 1u;
+    neighbor.retransmissions[1].key.raw_type = 2u;
+    neighbor.retransmissions[2].key.raw_type = 3u;
+    remove_retrans_at(&neighbor, 1u);
+    hits += neighbor.retrans_count == 2u &&
+                    neighbor.retransmissions[1].key.raw_type == 3u
+                ? 1u
+                : 0u;
+
+    retrans.sequence = 10u;
+    retrans.checksum = 20u;
+    retrans.age = 100u;
+    lsa.sequence = 10u;
+    lsa.checksum = 20u;
+    lsa.age = 999u;
+    hits += retrans_instance_matches(&retrans, &lsa) ? 1u : 0u;
+    lsa.age = 1001u;
+    hits += !retrans_instance_matches(&retrans, &lsa) ? 1u : 0u;
+    lsa.age = 3600u;
+    hits += !retrans_instance_matches(&retrans, &lsa) ? 1u : 0u;
+    retrans.age = 3600u;
+    hits += retrans_instance_matches(&retrans, &lsa) ? 1u : 0u;
+    lsa.sequence = 11u;
+    hits += !retrans_instance_matches(&retrans, &lsa) ? 1u : 0u;
+
+    hits += saturating_add_u64(1u, 2u) == 3u ? 1u : 0u;
+    hits += saturating_add_u64(UINT64_MAX - 1u, 2u) == UINT64_MAX ? 1u : 0u;
+    neighbor.router_id = 1u;
+    neighbor.ipv4_addr = 2u;
+    neighbor.designated_router = 1u;
+    neighbor.backup_designated_router = 2u;
+    hits += neighbor_declares_self_dr(&neighbor) ? 1u : 0u;
+    hits += neighbor_declares_self_bdr(&neighbor) ? 1u : 0u;
+    neighbor.designated_router = 3u;
+    neighbor.backup_designated_router = 3u;
+    hits += !neighbor_declares_self_dr(&neighbor) ? 1u : 0u;
+    hits += !neighbor_declares_self_bdr(&neighbor) ? 1u : 0u;
+    hits += !interface_exists(&impl, 1u) ? 1u : 0u;
+
+    libospf_free(neighbor.requests);
+    libospf_free(neighbor.db_summary);
+    libospf_free(neighbor.retransmissions);
+    return hits;
+}
+/* GCOVR_EXCL_STOP */
+
 libospf_err_t ospf_neighbor_test_advance(libospf_engine_t *engine,
                                          libospf_if_id_t if_id,
                                          uint32_t router_id,

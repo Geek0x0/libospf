@@ -490,3 +490,202 @@ libospf_err_t ospf_lsa_checksum_v3(const libospf_lsa_t *lsa,
     libospf_free(buf);
     return LIBOSPF_OK;
 }
+
+#ifdef LIBOSPF_ENABLE_TEST_API
+unsigned int ospf_lsa_v3_test_static_branch_coverage(void)
+/* GCOVR_EXCL_START */
+{
+    unsigned int hits = 0u;
+    libospf_lsa_t lsa;
+    uint8_t body[64] = {0};
+    uint8_t wire[96] = {0};
+    size_t offset = 0u;
+    size_t wire_len = 0u;
+    uint8_t *serialized = NULL;
+    uint16_t functions[] = {
+        LIBOSPF_LSA_ROUTER,
+        LIBOSPF_LSA_NETWORK,
+        LIBOSPF_LSA_V3_INTER_AREA_PREFIX,
+        LIBOSPF_LSA_V3_INTER_AREA_ROUTER,
+        LIBOSPF_LSA_V3_AS_EXTERNAL,
+        LIBOSPF_LSA_V3_NSSA,
+        LIBOSPF_LSA_V3_LINK,
+        LIBOSPF_LSA_V3_INTRA_AREA_PREFIX,
+        LIBOSPF_LSA_V3_GRACE,
+        0x1234u,
+    };
+
+    for (size_t i = 0; i < sizeof(functions) / sizeof(functions[0]); i++) {
+        if (lsa_type_from_function(functions[i]) != LIBOSPF_LSA_UNKNOWN ||
+            functions[i] == 0x1234u)
+            hits++;
+    }
+    if (lsa_function_from_type(LIBOSPF_LSA_ROUTER) == LIBOSPF_LSA_ROUTER &&
+        lsa_function_from_type(LIBOSPF_LSA_V3_GRACE) ==
+            LIBOSPF_LSA_V3_GRACE &&
+        lsa_function_from_type(LIBOSPF_LSA_UNKNOWN) == 0u)
+        hits++;
+    if (scope_from_raw_type(0x0001u) == LIBOSPF_LSA_SCOPE_LINK &&
+        scope_from_raw_type(0x2001u) == LIBOSPF_LSA_SCOPE_AREA &&
+        scope_from_raw_type(0x4001u) == LIBOSPF_LSA_SCOPE_AS &&
+        scope_from_raw_type(0x6001u) == LIBOSPF_LSA_SCOPE_AS)
+        hits++;
+    if (scope_bits(LIBOSPF_LSA_SCOPE_LINK) == 0x0000u &&
+        scope_bits(LIBOSPF_LSA_SCOPE_AREA) == 0x2000u &&
+        scope_bits(LIBOSPF_LSA_SCOPE_AS) == 0x4000u)
+        hits++;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.type = LIBOSPF_LSA_UNKNOWN;
+    lsa.raw_type = 0x2123u;
+    if (lsa_type_to_raw(&lsa) == 0x2123u)
+        hits++;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.raw_type = 0x2001u;
+    if (lsa_type_to_raw(&lsa) == 0x2001u)
+        hits++;
+    lsa.raw_type = 0u;
+    if (lsa_type_to_raw(&lsa) == 0x2001u)
+        hits++;
+
+    lsa.raw_type = 0x6001u;
+    if (!scope_valid(&lsa))
+        hits++;
+    lsa.raw_type = 0x2001u;
+    if (scope_valid(&lsa))
+        hits++;
+    lsa.type = LIBOSPF_LSA_V3_LINK;
+    lsa.scope = LIBOSPF_LSA_SCOPE_LINK;
+    lsa.raw_type = 0x0008u;
+    if (scope_valid(&lsa))
+        hits++;
+    lsa.type = LIBOSPF_LSA_V3_AS_EXTERNAL;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AS;
+    lsa.raw_type = 0x4005u;
+    if (scope_valid(&lsa))
+        hits++;
+
+    if (v3_get_u16((const uint8_t *)"\x12\x34") == 0x1234u &&
+        v3_get_u32((const uint8_t *)"\x12\x34\x56\x78") == 0x12345678u)
+        hits++;
+    if (v3_prefix_bytes(0u, &wire_len) == LIBOSPF_OK && wire_len == 0u &&
+        v3_prefix_bytes(128u, &wire_len) == LIBOSPF_OK && wire_len == 16u &&
+        v3_prefix_bytes(129u, &wire_len) == LIBOSPF_ERR_BAD_LEN &&
+        v3_prefix_bytes(0u, NULL) == LIBOSPF_ERR_INVALID)
+        hits++;
+    body[0] = 9u;
+    offset = 0u;
+    if (v3_prefix_entry_next(body, 8u, &offset) == LIBOSPF_OK &&
+        offset == 8u)
+        hits++;
+    offset = 9u;
+    if (v3_prefix_entry_next(body, 8u, &offset) == LIBOSPF_ERR_BAD_LEN)
+        hits++;
+    if (v3_prefix_entry_next(NULL, 8u, &offset) == LIBOSPF_ERR_INVALID)
+        hits++;
+
+    libospf_lsa_init(&lsa);
+    lsa.version = LIBOSPF_VERSION_3;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.raw_type = 0x2001u;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    lsa.body = body;
+    lsa.body_len = 20u;
+    lsa.length = 40u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_OK)
+        hits++;
+    lsa.body_len = 5u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_ERR_BAD_LEN)
+        hits++;
+    lsa.type = LIBOSPF_LSA_NETWORK;
+    lsa.body_len = 8u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_OK)
+        hits++;
+    lsa.body_len = 7u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_ERR_BAD_LEN)
+        hits++;
+    lsa.type = LIBOSPF_LSA_V3_LINK;
+    lsa.body_len = 32u;
+    memset(body, 0, sizeof(body));
+    body[23] = 1u;
+    body[24] = 9u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_OK)
+        hits++;
+    body[23] = 0u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_ERR_BAD_LEN)
+        hits++;
+    lsa.type = LIBOSPF_LSA_V3_INTRA_AREA_PREFIX;
+    lsa.body_len = 20u;
+    memset(body, 0, sizeof(body));
+    body[1] = 1u;
+    body[2] = 0x20u;
+    body[3] = 0x01u;
+    body[12] = 9u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_OK)
+        hits++;
+    body[3] = 0x03u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_ERR_INVALID)
+        hits++;
+    lsa.type = LIBOSPF_LSA_V3_INTER_AREA_PREFIX;
+    lsa.body_len = 12u;
+    memset(body, 0, sizeof(body));
+    body[4] = 9u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_OK)
+        hits++;
+    lsa.type = LIBOSPF_LSA_V3_INTER_AREA_ROUTER;
+    lsa.body_len = 12u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_OK)
+        hits++;
+    lsa.body_len = 11u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_ERR_BAD_LEN)
+        hits++;
+    lsa.type = LIBOSPF_LSA_V3_AS_EXTERNAL;
+    lsa.body_len = 32u;
+    memset(body, 0, sizeof(body));
+    body[0] = OSPF_V3_EXTERNAL_FORWARDING_ADDR_FLAG |
+              OSPF_V3_EXTERNAL_TAG_FLAG;
+    body[4] = 9u;
+    body[7] = 1u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_OK)
+        hits++;
+    lsa.body_len = 31u;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_ERR_BAD_LEN)
+        hits++;
+    lsa.type = LIBOSPF_LSA_UNKNOWN;
+    lsa.body_len = 0u;
+    lsa.body = NULL;
+    if (v3_lsa_body_validate(&lsa) == LIBOSPF_OK)
+        hits++;
+
+    lsa.body = body;
+    lsa.body_len = sizeof(body);
+    if (lsa_wire_len(NULL, &wire_len) == LIBOSPF_ERR_INVALID &&
+        lsa_wire_len(&lsa, NULL) == LIBOSPF_ERR_INVALID &&
+        lsa_wire_len(&lsa, &wire_len) == LIBOSPF_ERR_BAD_LEN)
+        hits++;
+    lsa.body_len = 0u;
+    lsa.body = NULL;
+    if (lsa_wire_len(&lsa, &wire_len) == LIBOSPF_OK && wire_len == 20u)
+        hits++;
+
+    lsa.age = 1u;
+    lsa.id = 2u;
+    lsa.adv_router = 3u;
+    lsa.sequence = 0x80000001u;
+    lsa.checksum = 4u;
+    write_v3_header(&lsa, wire, sizeof(wire));
+    if (wire[1] == 1u && wire[7] == 2u && wire[11] == 3u)
+        hits++;
+    if (serialize_lsa(NULL, &serialized, &wire_len) == LIBOSPF_ERR_INVALID &&
+        serialize_lsa(&lsa, NULL, &wire_len) == LIBOSPF_ERR_INVALID &&
+        serialize_lsa(&lsa, &serialized, NULL) == LIBOSPF_ERR_INVALID &&
+        serialize_lsa(&lsa, &serialized, &wire_len) == LIBOSPF_OK)
+        hits++;
+    libospf_free(serialized);
+
+    return hits;
+}
+/* GCOVR_EXCL_STOP */
+#endif

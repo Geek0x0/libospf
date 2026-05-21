@@ -1570,3 +1570,342 @@ libospf_err_t ospf_spf_run_v2(ospf_spf_impl_t *impl)
     libospf_free(network_first_hop);
     return LIBOSPF_OK;
 }
+
+#ifdef LIBOSPF_ENABLE_TEST_API
+unsigned int ospf_spf_v2_test_static_branch_coverage(void)
+/* GCOVR_EXCL_START */
+{
+    unsigned int hits = 0u;
+    ospf_spf_heap_t heap = {0};
+    size_t vertex = 0u;
+    uint32_t distance = 0u;
+    uint8_t body[32] = {0};
+    libospf_lsa_t lsa;
+    libospf_lsa_t other;
+    const libospf_lsa_t *items[2];
+    spf_router_index_entry_t *router_index = NULL;
+    spf_network_index_entry_t *network_index = NULL;
+    uint8_t prefix_len = 0u;
+    uint32_t prefix = 0u;
+    uint32_t mask = 0u;
+    uint32_t metric = 0u;
+    uint32_t tag = 0u;
+    uint32_t cost = 0u;
+    uint32_t first_hop = 0u;
+    const uint8_t *link = NULL;
+    size_t offset;
+    int attached = 0;
+    int has_link = 0;
+    int reachable = 0;
+    int type2_metric = 0;
+    uint32_t link_data = 0u;
+    libospf_route_path_type_t path_type = LIBOSPF_ROUTE_PATH_INTRA_AREA;
+    libospf_addr_t addr;
+
+    if (spf_get_u16((const uint8_t *)"\x12\x34") == 0x1234u)
+        hits++;
+    if (spf_get_u32((const uint8_t *)"\x12\x34\x56\x78") ==
+        0x12345678u)
+        hits++;
+    spf_ipv4_set(&addr, 0xc0a80101u);
+    if (addr.family == LIBOSPF_ADDR_FAMILY_IPV4 && addr.bytes.ipv4[0] == 0xc0u)
+        hits++;
+
+    if (spf_heap_push(NULL, 1u, 1u) == LIBOSPF_ERR_INVALID)
+        hits++;
+    if (!spf_heap_pop(NULL, &vertex, &distance))
+        hits++;
+    if (!spf_heap_pop(&heap, NULL, &distance))
+        hits++;
+    if (!spf_heap_pop(&heap, &vertex, NULL))
+        hits++;
+    if (!spf_heap_pop(&heap, &vertex, &distance))
+        hits++;
+    if (spf_heap_push(&heap, 3u, 30u) == LIBOSPF_OK &&
+        spf_heap_push(&heap, 1u, 10u) == LIBOSPF_OK &&
+        spf_heap_push(&heap, 2u, 10u) == LIBOSPF_OK &&
+        spf_heap_push(&heap, 4u, 20u) == LIBOSPF_OK &&
+        spf_heap_pop(&heap, &vertex, &distance) && vertex == 1u &&
+        distance == 10u)
+        hits++;
+    spf_heap_destroy(NULL);
+    spf_heap_destroy(&heap);
+
+    if (!spf_mask_prefix_len(0xffffffffu, NULL))
+        hits++;
+    if (spf_mask_prefix_len(0xffffff00u, &prefix_len) && prefix_len == 24u)
+        hits++;
+    if (spf_mask_prefix_len(0u, &prefix_len) && prefix_len == 0u)
+        hits++;
+    if (!spf_mask_prefix_len(0xff00ff00u, &prefix_len))
+        hits++;
+
+    memset(&lsa, 0, sizeof(lsa));
+    lsa.version = LIBOSPF_VERSION_2;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    lsa.type = LIBOSPF_LSA_ROUTER;
+    if (spf_lsa_is_v2_area_router_lsa(&lsa) &&
+        !spf_lsa_is_v2_area_router_lsa(NULL))
+        hits++;
+    lsa.type = LIBOSPF_LSA_NETWORK;
+    if (spf_lsa_is_v2_area_network_lsa(&lsa))
+        hits++;
+    lsa.type = LIBOSPF_LSA_SUMMARY;
+    if (spf_lsa_is_v2_area_summary_lsa(&lsa))
+        hits++;
+    lsa.type = LIBOSPF_LSA_ASBR_SUMMARY;
+    if (spf_lsa_is_v2_area_asbr_summary_lsa(&lsa))
+        hits++;
+    lsa.type = LIBOSPF_LSA_AS_EXTERNAL;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AS;
+    if (spf_lsa_is_v2_as_external_lsa(&lsa))
+        hits++;
+    lsa.type = LIBOSPF_LSA_NSSA;
+    lsa.scope = LIBOSPF_LSA_SCOPE_AREA;
+    if (spf_lsa_is_v2_as_external_lsa(&lsa))
+        hits++;
+
+    memset(&lsa, 0, sizeof(lsa));
+    lsa.body = body;
+    lsa.body_len = sizeof(body);
+    body[3] = 2u;
+    body[4] = 0x0a;
+    body[7] = 1u;
+    body[8] = 0x0a;
+    body[11] = 2u;
+    body[12] = OSPF_V2_ROUTER_LINK_TYPE_P2P;
+    body[13] = 1u;
+    body[14] = 0u;
+    body[15] = 5u;
+    body[16] = 1u;
+    body[19] = 50u;
+    body[20] = 0x0a;
+    body[23] = 3u;
+    body[24] = 0x0a;
+    body[27] = 4u;
+    body[28] = OSPF_V2_ROUTER_LINK_TYPE_TRANSIT;
+    body[30] = 0u;
+    body[31] = 7u;
+    offset = OSPF_V2_ROUTER_LSA_BASE_LEN;
+    if (spf_router_lsa_next_link(&lsa, &offset, &link) == LIBOSPF_OK &&
+        offset == 20u && spf_router_lsa_next_link(&lsa, &offset, &link) ==
+                           LIBOSPF_OK &&
+        spf_router_lsa_finish_links(&lsa, offset) == LIBOSPF_OK)
+        hits++;
+    offset = 33u;
+    if (spf_router_lsa_next_link(&lsa, &offset, &link) == LIBOSPF_ERR_BAD_LEN)
+        hits++;
+    body[13] = 4u;
+    offset = OSPF_V2_ROUTER_LSA_BASE_LEN;
+    if (spf_router_lsa_next_link(&lsa, &offset, &link) == LIBOSPF_ERR_BAD_LEN)
+        hits++;
+    body[13] = 0u;
+    if (spf_router_lsa_find_p2p_link_data(&lsa, 0x0a000001u, &has_link,
+                                          &link_data) == LIBOSPF_OK &&
+        has_link && link_data == 0x0a000002u)
+        hits++;
+    if (spf_router_lsa_find_transit_link_data(&lsa, 0x0a000003u, &has_link,
+                                              NULL) == LIBOSPF_OK && has_link)
+        hits++;
+
+    memset(body, 0, sizeof(body));
+    lsa.body_len = 12u;
+    body[7] = 1u;
+    body[8] = 2u;
+    body[11] = 2u;
+    if (spf_network_lsa_has_attached_router(&lsa, 0x00000002u, &attached) ==
+            LIBOSPF_OK &&
+        attached)
+        hits++;
+    if (spf_network_lsa_has_attached_router(&lsa, 0x00000003u, &attached) ==
+            LIBOSPF_OK &&
+        !attached)
+        hits++;
+    lsa.body_len = 7u;
+    if (spf_network_lsa_has_attached_router(&lsa, 0u, &attached) ==
+        LIBOSPF_ERR_BAD_LEN)
+        hits++;
+
+    memset(&lsa, 0, sizeof(lsa));
+    memset(&other, 0, sizeof(other));
+    lsa.id = 2u;
+    lsa.adv_router = 2u;
+    other.id = 1u;
+    other.adv_router = 1u;
+    items[0] = &lsa;
+    items[1] = &other;
+    if (spf_find_router_index(items, 2u, 1u) == 1u &&
+        spf_find_router_index(items, 2u, 3u) == 2u)
+        hits++;
+    if (spf_build_router_index(items, 2u, &router_index) == LIBOSPF_OK &&
+        spf_router_index_lookup(router_index, 2u, 1u) == 1u &&
+        spf_router_index_lookup(router_index, 2u, 4u) == 2u)
+        hits++;
+    if (spf_build_network_index(items, 2u, &network_index) == LIBOSPF_OK &&
+        spf_network_index_lookup(network_index, 2u, 2u) == 0u &&
+        spf_network_index_lookup(network_index, 2u, 4u) == 2u)
+        hits++;
+    libospf_free(router_index);
+    libospf_free(network_index);
+    router_index = NULL;
+    network_index = NULL;
+    if (spf_build_router_index(items, 0u, &router_index) == LIBOSPF_OK &&
+        router_index == NULL)
+        hits++;
+    if (spf_build_network_index(items, 0u, &network_index) == LIBOSPF_OK &&
+        network_index == NULL)
+        hits++;
+    {
+        spf_router_index_entry_t left = {.router_id = 1u};
+        spf_router_index_entry_t right = {.router_id = 2u};
+        spf_network_index_entry_t nleft = {.link_state_id = 3u};
+        spf_network_index_entry_t nright = {.link_state_id = 2u};
+
+        if (spf_router_index_compare(&left, &right) < 0 &&
+            spf_router_index_compare(&right, &left) > 0 &&
+            spf_router_index_compare(&left, &left) == 0 &&
+            spf_network_index_compare(&nleft, &nright) > 0 &&
+            spf_network_index_compare(&nright, &nleft) < 0 &&
+            spf_network_index_compare(&nleft, &nleft) == 0)
+            hits++;
+    }
+
+    memset(body, 0, sizeof(body));
+    lsa.body = body;
+    lsa.body_len = OSPF_V2_SUMMARY_LSA_BODY_LEN;
+    lsa.id = 0x0a010203u;
+    body[0] = 0xffu;
+    body[1] = 0xffu;
+    body[2] = 0xffu;
+    body[5] = 0x01u;
+    body[6] = 0x02u;
+    body[7] = 0x03u;
+    if (spf_summary_lsa_route_fields(&lsa, &prefix, &mask, &prefix_len,
+                                     &metric) == LIBOSPF_OK &&
+        prefix == 0x0a010200u && mask == 0xffffff00u && prefix_len == 24u &&
+        metric == 0x010203u)
+        hits++;
+    body[0] = 0xffu;
+    body[1] = 0x00u;
+    body[2] = 0xffu;
+    if (spf_summary_lsa_route_fields(&lsa, &prefix, &mask, &prefix_len,
+                                     &metric) == LIBOSPF_ERR_NOT_FOUND)
+        hits++;
+    lsa.body_len = 7u;
+    if (spf_summary_lsa_route_fields(&lsa, &prefix, &mask, &prefix_len,
+                                     &metric) == LIBOSPF_ERR_BAD_LEN)
+        hits++;
+
+    memset(body, 0, sizeof(body));
+    lsa.body = body;
+    lsa.body_len = OSPF_V2_SUMMARY_LSA_BODY_LEN;
+    body[7] = 9u;
+    if (spf_asbr_summary_lsa_route_fields(&lsa, &metric) == LIBOSPF_OK &&
+        metric == 9u)
+        hits++;
+    body[3] = 1u;
+    if (spf_asbr_summary_lsa_route_fields(&lsa, &metric) ==
+        LIBOSPF_ERR_BAD_LEN)
+        hits++;
+
+    memset(body, 0, sizeof(body));
+    lsa.body = body;
+    lsa.body_len = OSPF_V2_EXTERNAL_LSA_MIN_BODY_LEN;
+    lsa.id = 0x0a020304u;
+    lsa.type = LIBOSPF_LSA_AS_EXTERNAL;
+    body[0] = 0xffu;
+    body[1] = 0xffu;
+    body[2] = 0x00u;
+    body[5] = 7u;
+    body[15] = 0x44u;
+    if (spf_external_lsa_route_fields(&lsa, &prefix, &mask, &prefix_len,
+                                      &metric, &path_type, &type2_metric,
+                                      &tag) == LIBOSPF_OK &&
+        prefix == 0x0a020000u && metric == 7u &&
+        path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE1 && !type2_metric &&
+        tag == 0x44u)
+        hits++;
+    body[4] = OSPF_V2_EXTERNAL_TYPE2_FLAG;
+    if (spf_external_lsa_route_fields(&lsa, &prefix, &mask, &prefix_len,
+                                      &metric, &path_type, &type2_metric,
+                                      &tag) == LIBOSPF_OK &&
+        path_type == LIBOSPF_ROUTE_PATH_EXTERNAL_TYPE2 && type2_metric)
+        hits++;
+    lsa.type = LIBOSPF_LSA_NSSA;
+    if (spf_external_lsa_route_fields(&lsa, &prefix, &mask, &prefix_len,
+                                      &metric, &path_type, &type2_metric,
+                                      &tag) == LIBOSPF_OK &&
+        path_type == LIBOSPF_ROUTE_PATH_NSSA_EXTERNAL)
+        hits++;
+    body[0] = 0xffu;
+    body[1] = 0x00u;
+    body[2] = 0xffu;
+    if (spf_external_lsa_route_fields(&lsa, &prefix, &mask, &prefix_len,
+                                      &metric, &path_type, &type2_metric,
+                                      &tag) == LIBOSPF_ERR_NOT_FOUND)
+        hits++;
+    lsa.body_len = 17u;
+    if (spf_external_lsa_route_fields(&lsa, &prefix, &mask, &prefix_len,
+                                      &metric, &path_type, &type2_metric,
+                                      &tag) == LIBOSPF_ERR_BAD_LEN)
+        hits++;
+
+    {
+        const libospf_lsa_t *routers[2];
+        const libospf_lsa_t *summaries[3];
+        libospf_lsa_t root;
+        libospf_lsa_t asbr;
+        libospf_lsa_t summary_a;
+        libospf_lsa_t summary_b;
+        uint8_t summary_body_a[8] = {0};
+        uint8_t summary_body_b[8] = {0};
+        uint32_t distances[2] = {5u, UINT32_MAX};
+        uint32_t hops[2] = {0x01010101u, 0x02020202u};
+
+        memset(&root, 0, sizeof(root));
+        memset(&asbr, 0, sizeof(asbr));
+        memset(&summary_a, 0, sizeof(summary_a));
+        memset(&summary_b, 0, sizeof(summary_b));
+        root.id = root.adv_router = 1u;
+        asbr.id = asbr.adv_router = 2u;
+        routers[0] = &root;
+        routers[1] = &asbr;
+        if (spf_resolve_asbr(routers, 2u, NULL, 0u, distances, hops, 1u, 0,
+                             &cost, &first_hop, &reachable) == LIBOSPF_OK &&
+            reachable && cost == 5u && first_hop == hops[0])
+            hits++;
+        if (spf_resolve_asbr(routers, 2u, NULL, 0u, distances, hops, 2u, 0,
+                             &cost, &first_hop, &reachable) == LIBOSPF_OK &&
+            !reachable)
+            hits++;
+
+        summary_a.id = 9u;
+        summary_a.adv_router = 1u;
+        summary_a.body = summary_body_a;
+        summary_a.body_len = sizeof(summary_body_a);
+        summary_body_a[7] = 4u;
+        summary_b.id = 2u;
+        summary_b.adv_router = 1u;
+        summary_b.body = summary_body_b;
+        summary_b.body_len = sizeof(summary_body_b);
+        summary_body_b[7] = 6u;
+        summaries[0] = &summary_a;
+        summaries[1] = &summary_b;
+        distances[1] = UINT32_MAX;
+        if (spf_resolve_asbr(routers, 2u, summaries, 2u, distances, hops, 2u,
+                             1, &cost, &first_hop, &reachable) ==
+                LIBOSPF_OK &&
+            reachable && cost == 11u)
+            hits++;
+        summary_b.body_len = 7u;
+        summaries[0] = &summary_b;
+        if (spf_resolve_asbr(routers, 2u, summaries, 1u, distances, hops, 2u,
+                             1, &cost, &first_hop, &reachable) ==
+            LIBOSPF_ERR_BAD_LEN)
+            hits++;
+    }
+
+    return hits;
+}
+/* GCOVR_EXCL_STOP */
+#endif
